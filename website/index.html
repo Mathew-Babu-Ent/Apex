@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="Apex Financial OS &amp; POS — Bahrain-ready Point of Sale, 10% NBR VAT Invoicing, AVCO Inventory, and 3-decimal BHD Double-Entry Accounting for Windows laptops and Web.">
+  <title>Apex Financial OS &amp; POS | Bahrain Retail, Inventory &amp; Accounting Software</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="config.js" defer></script>
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <a href="#main-heading" class="skip-link visually-hidden">Skip to main content</a>
+
+  <header class="site-header" id="siteHeader">
+    <div class="header-inner">
+      <a class="site-logo" href="#top" aria-current="page">
+        <svg role="img" width="32" height="32" viewBox="0 0 32 32" class="brand-mark">
+          <title>Apex Financial OS Logo</title>
+          <rect width="32" height="32" rx="8" fill="#1d4ed8"></rect>
+          <path d="M16 7L24 23H20.2L16 14.3L11.8 23H8L16 7Z" fill="#ffffff"></path>
+          <circle cx="16" cy="21" r="2.2" fill="#f59e0b"></circle>
+        </svg>
+        <span class="brand-text">
+          <strong>Apex</strong>
+          <small>Financial OS</small>
+        </span>
+      </a>
+
+      <nav class="site-nav" aria-label="Primary">
+        <button
+          class="menu-button"
+          type="button"
+          popovertarget="site-menu"
+          popovertargetaction="toggle"
+          aria-controls="site-menu"
+        >
+          <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <line x1="4" y1="7" x2="20" y2="7"></line>
+            <line x1="4" y1="12" x2="20" y2="12"></line>
+            <line x1="4" y1="17" x2="20" y2="17"></line>
+          </svg>
+          <span>Menu</span>
+        </button>
+
+        <ul id="site-menu" class="site-menu" popover="auto">
+          <li><a href="#features">Features</a></li>
+          <li><a href="#comparison">Compare Plans</a></li>
+          <li><a href="#pricing">Pricing (BHD)</a></li>
+          <li><a href="#security">Security</a></li>
+          <li><a href="#faq">FAQ</a></li>
+          <li class="menu-cta"><a href="#download" class="nav-cta-download">Download v1.0</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero" aria-labelledby="main-heading">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <p class="eyebrow">Built for Bahrain SMEs &bull; 3-Decimal BHD &bull; 10% NBR VAT</p>
+          <h1 id="main-heading" tabindex="-1">Run Your Business From Counter POS to Balance Sheet.</h1>
+          <p class="lead">
+            A unified Windows desktop &amp; cloud financial operating system combining fast cashier checkout,
+            NBR-compliant tax invoicing, AVCO inventory valuation, and immutable double-entry ledgers in exact <code>0.000 BHD</code> fils precision.
+          </p>
+
+          <div id="download" class="hero-actions">
+            <a id="download-btn" class="btn btn-primary" href="#download-info">
+              <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="7 10 12 15 17 10"></polyline>
+                <line x1="12" y1="15" x2="12" y2="3"></line>
+              </svg>
+              <span id="download-btn-label">Download for Windows (ApexSetup.exe)</span>
+            </a>
+
+            <a id="webapp-btn" class="btn btn-secondary" href="#pricing">
+              Explore Plans &amp; Pricing
+            </a>
+          </div>
+
+          <div id="download-info" class="release-pill" role="status" aria-live="polite">
+            <span class="badge-verified">Ed25519 Signed</span>
+            <span id="release-meta-text">Windows 10 / 11 (x64) &bull; Version 1.0.0 &bull; Cryptographically verified updater</span>
+            <button id="copy-sha-btn" type="button" class="sha-copy-btn" hidden>Copy SHA-256</button>
+          </div>
+          <p id="release-sha-display" class="release-sha" hidden></p>
+        </div>
+
+        <figure class="hero-visual" aria-labelledby="preview-caption">
+          <div class="mock-window">
+            <div class="mock-topbar">
+              <span class="dot red"></span>
+              <span class="dot amber"></span>
+              <span class="dot green"></span>
+              <span class="mock-title">Apex.exe &mdash; Live Counter POS &amp; General Ledger</span>
+            </div>
+            <div class="mock-body">
+              <div class="mock-kpis">
+                <div class="kpi-box">
+                  <span class="kpi-label">Daily Gross Sales</span>
+                  <strong class="kpi-value">1,482.500 BHD</strong>
+                </div>
+                <div class="kpi-box">
+                  <span class="kpi-label">NBR Output VAT (10%)</span>
+                  <strong class="kpi-value">134.773 BHD</strong>
+                </div>
+                <div class="kpi-box">
+                  <span class="kpi-label">Trial Balance Diff</span>
+                  <strong class="kpi-value ok-text">0.000 BHD Balanced</strong>
+                </div>
+              </div>
+              <div class="mock-ledger-preview">
+                <div class="ledger-head">
+                  <span>Atomic Posting #JV-2026-0419</span>
+                  <span class="ledger-tag">PostgreSQL Committed</span>
+                </div>
+                <div class="ledger-line"><span>1010 Cash Drawer</span><span>Dr 55.000 BHD</span></div>
+                <div class="ledger-line"><span>4010 Sales Revenue</span><span>Cr 50.000 BHD</span></div>
+                <div class="ledger-line"><span>2100 Output VAT Payable</span><span>Cr 5.000 BHD</span></div>
+                <div class="ledger-line"><span>5010 COGS / 1300 Inventory</span><span>28.400 / 28.400 BHD</span></div>
+              </div>
+            </div>
+          </div>
+          <figcaption id="preview-caption" class="visually-hidden">Preview showing live POS revenue, 10% NBR VAT output, and balanced double-entry BHD journal lines.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section id="features" class="section" aria-labelledby="features-heading">
+      <div class="container">
+        <div class="section-head">
+          <h2 id="features-heading">Six Core Engines Inside One Desktop App</h2>
+          <p>Designed around real retail shifts, multi-staff permissions, and strict financial audit integrity.</p>
+        </div>
+
+        <div class="feature-grid">
+          <article class="feature-card reveal-item">
+            <span class="feature-tag">Point of Sale</span>
+            <h3>Counter POS &amp; Register Shifts</h3>
+            <p>Split Cash + BenefitPay/Card tenders, barcode scanning, open/close float reconciliation, and supervisor-only register override.</p>
+            <span class="feature-footer">Zero Mid-Shift Lockout Guarantee</span>
+          </article>
+
+          <article class="feature-card reveal-item">
+            <span class="feature-tag">Bahrain Tax Compliance</span>
+            <h3>10% NBR VAT &amp; A4 Invoicing</h3>
+            <p>Splits Output VAT (<code>2100</code>) and Recoverable Input VAT (<code>2110</code>) automatically in exact 3-decimal fils with gapless invoice numbering.</p>
+            <span class="feature-footer">ROUND_HALF_UP Decimal Engine</span>
+          </article>
+
+          <article class="feature-card reveal-item">
+            <span class="feature-tag">Stock &amp; Purchasing</span>
+            <h3>AVCO Inventory &amp; Supplier Bills</h3>
+            <p>Recalculates Moving Weighted Average cost on every vendor shipment receipt and relieves COGS immediately on every sale.</p>
+            <span class="feature-footer">Real-Time Low Stock Alerts</span>
+          </article>
+
+          <article class="feature-card reveal-item">
+            <span class="feature-tag">Double-Entry Core</span>
+            <h3>Immutable BHD General Ledger</h3>
+            <p>Every invoice, expense, bill payment, and POS sale posts atomically inside database transactions backed by a PostgreSQL balance trigger.</p>
+            <span class="feature-footer">Compensating Reversal Audit Trail</span>
+          </article>
+
+          <article class="feature-card reveal-item">
+            <span class="feature-tag">Safe Patching</span>
+            <h3>Signed Ed25519 Auto-Updates</h3>
+            <p>Installers are verified locally via Ed25519 + SHA-256 before running. Urgent security fixes give a clear 72-hour grace timer before login/new-shift lock.</p>
+            <span class="feature-footer">Includes Offline JSON Ledger Backup</span>
+          </article>
+
+          <article class="feature-card reveal-item">
+            <span class="feature-tag">Team Access</span>
+            <h3>Granular RBAC &amp; TOTP MFA</h3>
+            <p>Isolate company tenants, assign custom staff roles, set contractor access expiry dates, and require 6-digit authenticator codes on sign-in.</p>
+            <span class="feature-footer">Windows DPAPI Token Protection</span>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="comparison" class="section section-alt" aria-labelledby="comparison-heading">
+      <div class="container">
+        <div class="section-head">
+          <h2 id="comparison-heading">Plan Capability Comparison</h2>
+          <p>Compare features across Bahrain business sizes &mdash; scroll horizontally on tablets or view stacked cards on phones.</p>
+        </div>
+
+        <div tabindex="0" role="region" aria-labelledby="comparison-caption" class="table-wrapper">
+          <table class="comparison-table">
+            <caption id="comparison-caption">Comparison of Apex Financial OS editions</caption>
+            <thead>
+              <tr>
+                <th scope="col">Capability</th>
+                <th scope="col">Starter</th>
+                <th scope="col">Growth</th>
+                <th scope="col">Enterprise</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">POS Terminals &amp; Staff Users</th>
+                <td>1 Terminal &bull; 3 Staff</td>
+                <td>5 Terminals &bull; 15 Staff</td>
+                <td>Unlimited Terminals &amp; Staff</td>
+              </tr>
+              <tr>
+                <th scope="row">3-Decimal BHD Double-Entry &amp; NBR VAT</th>
+                <td>Included</td>
+                <td>Included</td>
+                <td>Included + Multi-Branch</td>
+              </tr>
+              <tr>
+                <th scope="row">AVCO Inventory &amp; Supplier Bills</th>
+                <td>Up to 1,000 SKUs</td>
+                <td>Unlimited SKUs</td>
+                <td>Unlimited + Multi-Warehouse</td>
+              </tr>
+              <tr>
+                <th scope="row">TOTP 2FA &amp; Contractor Expiry</th>
+                <td>Included</td>
+                <td>Included</td>
+                <td>Included + Custom Audit Export</td>
+              </tr>
+              <tr>
+                <th scope="row">Signed Auto-Updates &amp; Cloud Sync</th>
+                <td>Included</td>
+                <td>Included</td>
+                <td>Priority Rollout + SLA</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="pricing" class="section" aria-labelledby="pricing-heading">
+      <div class="container">
+        <div class="section-head">
+          <h2 id="pricing-heading">Simple Monthly Bahrain Dinar Pricing</h2>
+          <p>Transparent subscriptions with zero hidden per-invoice fees.</p>
+        </div>
+
+        <div class="pricing-grid">
+          <article class="price-card reveal-item">
+            <h3>Starter</h3>
+            <p class="price-tag"><strong>19.000 BHD</strong> <span>/ month</span></p>
+            <p class="price-desc">Ideal for single-counter cafes, boutiques, and solo service shops.</p>
+            <ul>
+              <li>1 Windows POS register + cloud backup</li>
+              <li>10% NBR VAT tax invoices &amp; quotes</li>
+              <li>Real-time Profit &amp; Loss + Balance Sheet</li>
+            </ul>
+            <a href="#download" class="btn btn-secondary">Download V1 Installer</a>
+          </article>
+
+          <article class="price-card price-featured reveal-item">
+            <p class="popular-badge">Most Popular</p>
+            <h3>Growth</h3>
+            <p class="price-tag"><strong>45.000 BHD</strong> <span>/ month</span></p>
+            <p class="price-desc">Built for growing Bahrain retail stores, clinics, and F&amp;B teams.</p>
+            <ul>
+              <li>Up to 5 registers &amp; 15 RBAC staff accounts</li>
+              <li>AVCO stock tracking &amp; vendor purchase bills</li>
+              <li>TOTP 2FA &amp; contractor access schedules</li>
+            </ul>
+            <a href="#download" class="btn btn-primary">Download V1 Installer</a>
+          </article>
+
+          <article class="price-card reveal-item">
+            <h3>Enterprise</h3>
+            <p class="price-tag"><strong>95.000 BHD</strong> <span>/ month</span></p>
+            <p class="price-desc">For multi-branch groups needing priority onboarding and custom controls.</p>
+            <ul>
+              <li>Unlimited terminals, staff &amp; SKUs</li>
+              <li>Dedicated migration &amp; custom chart mapping</li>
+              <li>Full immutable journal edit &amp; audit exports</li>
+            </ul>
+            <a href="#download" class="btn btn-secondary">Download V1 Installer</a>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="security" class="section section-alt" aria-labelledby="security-heading">
+      <div class="container security-banner reveal-item">
+        <div>
+          <h2 id="security-heading">Engineered Around STRIDE, DREAD &amp; OWASP ASVS</h2>
+          <p>
+            Your business data never mixes with any other company. Every foreign key is tenant-verified server-side,
+            desktop credentials stay encrypted inside Windows Credential Manager (DPAPI), and every release update carries
+            both an Ed25519 signature and a SHA-256 fingerprint.
+          </p>
+        </div>
+        <ul class="security-points">
+          <li>Zero hard-coded secrets or demo bypass logins</li>
+          <li>72-hour critical security update protection</li>
+          <li>Offline JSON ledger safety snapshot on demand</li>
+        </ul>
+      </div>
+    </section>
+
+    <section id="faq" class="section accordion" aria-labelledby="faq-heading">
+      <div class="container faq-container">
+        <div class="section-head">
+          <h2 id="faq-heading">Frequently Asked Questions</h2>
+          <p>Quick answers before installing Apex V1 on your shop laptop.</p>
+        </div>
+
+        <details open>
+          <summary>What happens during a 3-day critical security update while my cashier is scanning items?</summary>
+          <div class="faq-answer">
+            <p>
+              Apex follows a <strong>Zero Mid-Shift Interruption</strong> policy. If the 72-hour window expires while a register shift is open,
+              the cashier sees a top warning banner and finishes every customer checkout normally. The update lock only applies cleanly on app launch,
+              sign-in, or right before opening the next shift.
+            </p>
+          </div>
+        </details>
+
+        <details>
+          <summary>Can I export a backup of my accounting records if I miss an update window?</summary>
+          <div class="faq-answer">
+            <p>
+              Yes. Even if the lock overlay activates past Day 3, you can click <strong>Export Offline Backup (.json)</strong> right on the lock screen
+              to save your synced ledger, chart of accounts, products, customers, and invoices onto your computer.
+            </p>
+          </div>
+        </details>
+
+        <details>
+          <summary>Does Apex support Bahrain 3-decimal BHD and 10% NBR VAT out of the box?</summary>
+          <div class="faq-answer">
+            <p>
+              Yes. Every currency calculation uses exact 3-decimal arithmetic (<code>ROUND_HALF_UP</code>) down to the single fil, and separates
+              Output VAT Payable (<code>2100</code>) from Input VAT Recoverable (<code>2110</code>) automatically.
+            </p>
+          </div>
+        </details>
+
+        <details>
+          <summary>What laptop specs do I need to run Apex Windows V1?</summary>
+          <div class="faq-answer">
+            <p>
+              Any Windows 10 or Windows 11 (64-bit) laptop or counter PC with internet access and ~150 MB of disk space.
+            </p>
+          </div>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <p><strong>Apex Financial OS</strong> &mdash; Precision Bahrain Accounting, Inventory &amp; Point of Sale.</p>
+      <p class="footer-note">&copy; <span id="copyright-year">2026</span> Apex Financial Systems. All releases Ed25519 verified.</p>
+    </div>
+  </footer>
+</body>
+</html>

@@ -10,7 +10,7 @@
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "prisma:seed": "tsx prisma/seed.ts",
-    "seed:admin": "tsx prisma/seed-admin.ts",
+    "seed:admin": "node prisma/seed-admin.mjs",
     "prisma:clean": "tsx prisma/clean-demo-data.ts",
     "prisma:studio": "prisma studio",
     "test": "vitest run"

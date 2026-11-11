@@ -32,7 +32,9 @@ const SESSION_KEYS = {
   ADMIN_API_KEY: 'apex_admin_api_key_session',
 };
 
-const DEFAULT_BACKEND_URL = 'http://localhost:3000';
+const DEFAULT_BACKEND_URL =
+  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL) ||
+  'http://localhost:3000';
 
 /**
  * Restrict backend base URLs to explicit http/https origins (STRIDE: Tampering / SSRF-in-client).

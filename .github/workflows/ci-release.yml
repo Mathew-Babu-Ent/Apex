@@ -125,6 +125,8 @@ jobs:
           "tag=v$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "severity=$sev" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "grace_hours=$grace" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          $dlRepo = if ("${{ vars.APEX_DOWNLOADS_REPO }}".Trim()) { "${{ vars.APEX_DOWNLOADS_REPO }}".Trim() } else { "${{ github.repository }}" }
+          "downloads_repo=$dlRepo" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           $eof = "APEX_NOTES_EOF"
           "notes<<$eof" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           $notes | Out-File -FilePath $env:GITHUB_OUTPUT -Append
@@ -156,7 +158,8 @@ jobs:
         run: |
           $ver = "${{ steps.meta.outputs.version }}"
           $tag = "${{ steps.meta.outputs.tag }}"
-          $url = "https://github.com/${{ github.repository }}/releases/download/$tag/ApexSetup-$ver.exe"
+          $dlRepo = "${{ steps.meta.outputs.downloads_repo }}"
+          $url = "https://github.com/$dlRepo/releases/download/$tag/ApexSetup-$ver.exe"
           $publishArgs = @()
           if ("${{ secrets.APEX_API_BASE_URL }}" -and "${{ secrets.APEX_ADMIN_API_KEY }}") {
             $publishArgs = @('--publish-url', "${{ secrets.APEX_API_BASE_URL }}")
@@ -172,9 +175,11 @@ jobs:
             --out "installer/output/manifest.json" `
             @publishArgs
 
-      - name: Publish Installer & Signed Manifest to GitHub Releases
+      - name: Publish Installer & Signed Manifest to Public Downloads Repo (or Current Repo)
         uses: softprops/action-gh-release@v2
         with:
+          repository: ${{ steps.meta.outputs.downloads_repo }}
+          token: ${{ secrets.APEX_DOWNLOADS_TOKEN || secrets.GITHUB_TOKEN }}
           tag_name: ${{ steps.meta.outputs.tag }}
           name: "Apex Financial OS ${{ steps.meta.outputs.tag }}"
           body: "${{ steps.meta.outputs.notes }}"

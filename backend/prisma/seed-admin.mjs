@@ -8,16 +8,29 @@ const prisma = new PrismaClient();
  * Bootstrap or update a Platform Super-Admin operator for admin-panel login.
  * Usage:
  *   PLATFORM_ADMIN_EMAIL=owner@apex.bh PLATFORM_ADMIN_PASSWORD=StrongPassword123! npm run seed:admin
+ * Pass --if-missing in container entrypoints so restarts do not overwrite existing passwords.
  */
 async function main() {
   const email = (process.env.PLATFORM_ADMIN_EMAIL || 'admin@apex.bh').trim().toLowerCase();
   const password = process.env.PLATFORM_ADMIN_PASSWORD?.trim();
   const fullName = process.env.PLATFORM_ADMIN_NAME?.trim() || 'Apex Platform Owner';
+  const ifMissingOnly = process.argv.includes('--if-missing');
 
   if (!password || password.length < 12) {
     throw new Error(
       'PLATFORM_ADMIN_PASSWORD environment variable is required and must be at least 12 characters.'
     );
+  }
+
+  if (ifMissingOnly) {
+    const existing = await prisma.platformAdmin.findUnique({
+      where: { email },
+      select: { id: true, email: true },
+    });
+    if (existing) {
+      console.log(`Platform Super-Admin already exists: ${existing.email} (${existing.id})`);
+      return;
+    }
   }
 
   const passwordHash = await bcrypt.hash(password, 12);

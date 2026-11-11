@@ -1924,15 +1924,18 @@ function buildAdminHeaders(extra: Record&lt;string, string&gt; = {}): Record&lt;
               <tr><td><code>frontend/windows/CMakeLists.txt</code> &amp; <code>Runner.rc</code></td><td>Brands Windows executable cleanly as <code>Apex.exe</code> (<code>Apex Financial OS</code>).</td></tr>
               <tr><td><code>installer/apex.iss</code></td><td>Inno Setup 6 compiler configuration building LZMA2-compressed <code>ApexSetup-&lt;ver&gt;.exe</code> with Desktop shortcut &amp; safe app-close upgrade support.</td></tr>
               <tr><td><code>scripts/sign-release.mjs</code></td><td>Generates Ed25519 keypairs (<code>--keygen</code>), hashes installers (SHA-256), signs canonical manifest payloads, verifies signatures (<code>--verify</code>), and publishes to backend.</td></tr>
-              <tr><td><code>.github/workflows/ci-release.yml</code></td><td>Automated CI (Backend Vitest, Admin Build/Lint, Web-Testing Vitest, Flutter Analyze/Test) + tag/dispatch Windows installer build &amp; signed release upload.</td></tr>
+              <tr><td><code>.github/workflows/ci-release.yml</code></td><td>Automated CI (Backend Vitest, Admin Build/Lint, Web-Testing Vitest, Flutter Analyze/Test) + tag/dispatch Windows installer build, Ed25519 signing, and upload to optional public <code>vars.APEX_DOWNLOADS_REPO</code>.</td></tr>
+              <tr><td><code>backend/Dockerfile</code> &amp; <code>railway.json</code></td><td>Multi-stage Node 22 Alpine container running <code>npx prisma migrate deploy</code> (all 34 tables + SQL balance trigger) cleanly before booting Fastify on <code>/health</code>.</td></tr>
+              <tr><td><code>admin-panel/Dockerfile</code> &amp; <code>server.mjs</code></td><td>Static Vite build served by a zero-dependency Node SPA server respecting dynamic cloud <code>PORT</code> and <code>VITE_API_BASE_URL</code>.</td></tr>
+              <tr><td><code>website/</code> (<code>index.html</code>, <code>server.mjs</code>, <code>Dockerfile</code>)</td><td>Fast public marketing &amp; installer portal displaying BHD pricing, responsive comparison table, FAQ accordion, and live Ed25519 release link + SHA-256 checksum from <code>/api/v1/releases/latest</code>.</td></tr>
             </tbody>
           </table>
         </div>
 
         <h2>V1 Production Architecture &amp; Deployment Checklist</h2>
         <ul>
-          <li><strong>Implemented V1 Architecture:</strong> Windows Desktop &amp; Web Flutter client connects live to Fastify + PostgreSQL with DPAPI/Keychain token persistence, Ed25519 + SHA-256 updater verification, offline JSON ledger backup, and deduplicated <code>web-testing/</code> serverless bridge.</li>
-          <li><strong>Operator Provisioning Before First Tag (<code>v1.0.0</code>):</strong> Seed initial <code>PlatformAdmin</code> (<code>npm run seed:admin</code>), generate Ed25519 keys (<code>node scripts/sign-release.mjs --keygen</code>), configure production secrets (<code>JWT_SECRET</code>, <code>ADMIN_JWT_SECRET</code>, <code>ADMIN_API_KEY</code>, GitHub Actions Secrets <code>APEX_RELEASE_PRIVATE_KEY</code>/<code>APEX_RELEASE_PUBLIC_KEY</code>/<code>APEX_API_BASE_URL</code>/<code>APEX_ADMIN_API_KEY</code>), and push tag <code>v1.0.0</code>.</li>
+          <li><strong>Implemented V1 Architecture:</strong> Windows Desktop &amp; Web Flutter client connects live to Fastify + PostgreSQL with DPAPI/Keychain token persistence, Ed25519 + SHA-256 updater verification, offline JSON ledger backup, deduplicated <code>web-testing/</code> bridge, Railway-ready containers for <code>backend/</code> + <code>admin-panel/</code> + <code>website/</code>, and complete 34-table Prisma migrations + balance trigger.</li>
+          <li><strong>Operator Provisioning Before First Tag (<code>v1.0.0</code>):</strong> Deploy <code>backend/</code> + PostgreSQL + Redis + <code>admin-panel/</code> + <code>website/</code> on Railway, seed initial <code>PlatformAdmin</code> (<code>npm run seed:admin</code>), generate Ed25519 keys (<code>node scripts/sign-release.mjs --keygen</code>), configure Secrets &amp; optional Public Downloads Repo (<code>APEX_DOWNLOADS_REPO</code> + <code>APEX_DOWNLOADS_TOKEN</code>), and push tag <code>v1.0.0</code>.</li>
         </ul>
       </section>
 
