@@ -1,14 +1,20 @@
 import { PrismaClient } from '@prisma/client';
 import { TenantContextHolder } from '../context/tenant.context.js';
+import { loadBackendEnv, resolvePrismaDatasourceUrl } from '../config/env.js';
+
+loadBackendEnv();
 
 // Base Prisma Client
 const globalForPrisma = globalThis as unknown as {
   prisma: PrismaClient | undefined;
 };
 
+const datasourceUrl = resolvePrismaDatasourceUrl(process.env.DATABASE_URL);
+
 export const rawPrisma =
   globalForPrisma.prisma ??
   new PrismaClient({
+    ...(datasourceUrl ? { datasources: { db: { url: datasourceUrl } } } : {}),
     log: process.env.NODE_ENV === 'development' ? ['query', 'error', 'warn'] : ['error'],
   });
 

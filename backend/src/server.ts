@@ -1,6 +1,8 @@
-import 'dotenv/config';
+import { loadBackendEnv } from './core/config/env.js';
 import { buildApp } from './app.js';
 import { rawPrisma } from './core/database/prisma.client.js';
+
+loadBackendEnv();
 
 const PORT = parseInt(process.env.PORT || '3000', 10);
 const HOST = process.env.HOST || '0.0.0.0';

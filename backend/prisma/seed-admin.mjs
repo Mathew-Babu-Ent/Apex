@@ -1,8 +1,12 @@
-import 'dotenv/config';
 import bcrypt from 'bcrypt';
 import { PrismaClient } from '@prisma/client';
+import { loadBackendEnv, resolvePrismaDatasourceUrl } from '../dist/core/config/env.js';
 
-const prisma = new PrismaClient();
+loadBackendEnv();
+const datasourceUrl = resolvePrismaDatasourceUrl(process.env.DATABASE_URL);
+const prisma = new PrismaClient(
+  datasourceUrl ? { datasources: { db: { url: datasourceUrl } } } : undefined
+);
 
 /**
  * Bootstrap or update a Platform Super-Admin operator for admin-panel login.

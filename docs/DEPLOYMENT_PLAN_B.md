@@ -64,10 +64,10 @@ When launching **Apex Financial OS & POS V1**, keeping infrastructure costs at z
    - On GitHub, create **Public** repo `apex-downloads` with **`Add a README file`** checked.
    - Generate a Fine-Grained Personal Access Token scoped **only** to `apex-downloads` with `Contents: Read and write` (`90 days` or `1 year` expiration).
 3. **Provision Neon PostgreSQL (`$0`):**
-   - Create project `apex-v1` on `neon.tech` and copy its `?sslmode=require` connection string.
+   - Create project `apex-v1` on `neon.tech` and copy both its pooled (`-pooler`) `?sslmode=require` connection string (`DATABASE_URL`) and direct unpooled `?sslmode=require` connection string (`DATABASE_URL_UNPOOLED` for Prisma Migrate).
 4. **Provision Render Backend (`$0` Free Tier):**
    - Connect private `apex` repo -> **Root Directory:** `backend` -> **Runtime:** `Docker`.
-   - Set environment variables: `NODE_ENV=production`, `DATABASE_URL` (Neon), `JWT_SECRET`, `ADMIN_JWT_SECRET`, `ADMIN_API_KEY`, `APEX_RELEASE_PRIVATE_KEY`, `PLATFORM_ADMIN_EMAIL`, `PLATFORM_ADMIN_PASSWORD` (`12+` chars), `PLATFORM_ADMIN_NAME`.
+   - Set environment variables: `NODE_ENV=production`, `DATABASE_URL` (Neon pooled), `DATABASE_URL_UNPOOLED` (Neon direct), `JWT_SECRET`, `ADMIN_JWT_SECRET`, `ADMIN_API_KEY`, `APEX_RELEASE_PRIVATE_KEY`, `PLATFORM_ADMIN_EMAIL`, `PLATFORM_ADMIN_PASSWORD` (`12+` chars), `PLATFORM_ADMIN_NAME`.
    - Confirm `https://<backend>.onrender.com/health` returns `"status":"ok"` and `"database":{"status":"connected"}`.
 5. **Deploy Websites on Cloudflare Pages (`$0` Forever):**
    - **Admin Panel:** Root `admin-panel` | Build `npm run build` | Output `dist` | Env `VITE_API_BASE_URL=https://<backend>.onrender.com`.

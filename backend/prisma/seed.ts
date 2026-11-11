@@ -1,7 +1,12 @@
 import { PrismaClient, AccountCategory, NormalBalance, MembershipStatus } from '@prisma/client';
 import bcrypt from 'bcrypt';
+import { loadBackendEnv, resolvePrismaDatasourceUrl } from '../src/core/config/env.js';
 
-const prisma = new PrismaClient();
+loadBackendEnv();
+const datasourceUrl = resolvePrismaDatasourceUrl(process.env.DATABASE_URL);
+const prisma = new PrismaClient(
+  datasourceUrl ? { datasources: { db: { url: datasourceUrl } } } : undefined
+);
 
 export const SYSTEM_PERMISSIONS = [
   // Company Management

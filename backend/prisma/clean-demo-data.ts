@@ -1,6 +1,11 @@
 import { PrismaClient } from '@prisma/client';
+import { loadBackendEnv, resolvePrismaDatasourceUrl } from '../src/core/config/env.js';
 
-const prisma = new PrismaClient();
+loadBackendEnv();
+const datasourceUrl = resolvePrismaDatasourceUrl(process.env.DATABASE_URL);
+const prisma = new PrismaClient(
+  datasourceUrl ? { datasources: { db: { url: datasourceUrl } } } : undefined
+);
 
 async function main() {
   console.log('🧹 Purging demo data from Apex Backend database...');
