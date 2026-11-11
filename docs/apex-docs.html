@@ -1928,14 +1928,15 @@ function buildAdminHeaders(extra: Record&lt;string, string&gt; = {}): Record&lt;
               <tr><td><code>backend/Dockerfile</code> &amp; <code>railway.json</code></td><td>Multi-stage Node 22 Alpine container running <code>npx prisma migrate deploy</code> (all 34 tables + SQL balance trigger) cleanly before booting Fastify on <code>/health</code>.</td></tr>
               <tr><td><code>admin-panel/Dockerfile</code> &amp; <code>server.mjs</code></td><td>Static Vite build served by a zero-dependency Node SPA server respecting dynamic cloud <code>PORT</code> and <code>VITE_API_BASE_URL</code>.</td></tr>
               <tr><td><code>website/</code> (<code>index.html</code>, <code>server.mjs</code>, <code>Dockerfile</code>)</td><td>Fast public marketing &amp; installer portal displaying BHD pricing, responsive comparison table, FAQ accordion, and live Ed25519 release link + SHA-256 checksum from <code>/api/v1/releases/latest</code>.</td></tr>
+              <tr><td><code>docs/DEPLOYMENT_PLAN_B.md</code></td><td>Architecture Decision Record &amp; scaling runbook documenting why Apex chose <strong>Plan B</strong> (Cloudflare Pages <code>$0</code> + Neon <code>$0</code> + Render Free <code>$0</code> -&gt; Render Starter <code>$7/mo</code> -&gt; optional Phase 2 Railway Backend+DB) across Phase 0 to 100 shops.</td></tr>
             </tbody>
           </table>
         </div>
 
-        <h2>V1 Production Architecture &amp; Deployment Checklist</h2>
+        <h2>V1 Production Architecture &amp; Chosen Plan B Rollout</h2>
         <ul>
-          <li><strong>Implemented V1 Architecture:</strong> Windows Desktop &amp; Web Flutter client connects live to Fastify + PostgreSQL with DPAPI/Keychain token persistence, Ed25519 + SHA-256 updater verification, offline JSON ledger backup, deduplicated <code>web-testing/</code> bridge, Railway-ready containers for <code>backend/</code> + <code>admin-panel/</code> + <code>website/</code>, and complete 34-table Prisma migrations + balance trigger.</li>
-          <li><strong>Operator Provisioning Before First Tag (<code>v1.0.0</code>):</strong> Deploy <code>backend/</code> + PostgreSQL + Redis + <code>admin-panel/</code> + <code>website/</code> on Railway, seed initial <code>PlatformAdmin</code> (<code>npm run seed:admin</code>), generate Ed25519 keys (<code>node scripts/sign-release.mjs --keygen</code>), configure Secrets &amp; optional Public Downloads Repo (<code>APEX_DOWNLOADS_REPO</code> + <code>APEX_DOWNLOADS_TOKEN</code>), and push tag <code>v1.0.0</code>.</li>
+          <li><strong>Implemented V1 Architecture:</strong> Windows Desktop &amp; Web Flutter client connects live to Fastify + PostgreSQL with DPAPI/Keychain token persistence, Ed25519 + SHA-256 updater verification, offline JSON ledger backup, deduplicated <code>web-testing/</code> bridge, portable Docker containers for <code>backend/</code> + <code>admin-panel/</code> + <code>website/</code>, and complete 34-table Prisma migrations + balance trigger.</li>
+          <li><strong>Chosen Hosting Strategy (Plan B):</strong> Host static <code>website/</code> &amp; <code>admin-panel/</code> on Cloudflare Pages (<code>$0</code> forever, commercial allowed), Neon PostgreSQL Free (<code>$0</code>, permanent), and Render Free (<code>$0</code> during Phase 0 demos) — upgrading Render Backend to Starter (<code>$7/mo</code>) on Customer #1, and optionally moving only <code>backend/</code> + DB onto Railway around 20–50+ shops. See <code>docs/DEPLOYMENT_PLAN_B.md</code> for full Phase 0–3 cost comparisons and checklist.</li>
         </ul>
       </section>
 
