@@ -55,7 +55,7 @@ describe('Auth Validation & System Permission Bootstrap', () => {
         create: vi.fn().mockResolvedValue({ id: 'mem-1' }),
       },
       account: {
-        create: vi.fn().mockResolvedValue({}),
+        createMany: vi.fn().mockResolvedValue({ count: 19 }),
       },
       permission: {
         findMany: vi
@@ -73,7 +73,7 @@ describe('Auth Validation & System Permission Bootstrap', () => {
         create: vi.fn().mockResolvedValue({}),
       },
       documentSequence: {
-        create: vi.fn().mockResolvedValue({}),
+        createMany: vi.fn().mockResolvedValue({ count: 4 }),
       },
       auditLog: {
         create: vi.fn().mockResolvedValue({}),
@@ -90,6 +90,10 @@ describe('Auth Validation & System Permission Bootstrap', () => {
     });
 
     expect(result.company.id).toBe('comp-1');
+    expect(result.roles).toEqual(['Owner']);
+    expect(result.permissions).toHaveLength(SYSTEM_PERMISSIONS.length);
+    expect(txMock.account.createMany).toHaveBeenCalledTimes(1);
+    expect(txMock.documentSequence.createMany).toHaveBeenCalledTimes(1);
     expect(txMock.permission.createMany).toHaveBeenCalledWith({
       data: [...SYSTEM_PERMISSIONS],
       skipDuplicates: true,

@@ -123,6 +123,8 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
     async (request, reply) => {
       return reply.send({
         context: request.tenantContext,
+        roles: request.tenantContext?.roles ?? [],
+        permissions: request.tenantContext?.permissions ?? [],
       });
     }
   );

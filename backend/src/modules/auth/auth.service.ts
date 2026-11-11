@@ -62,19 +62,17 @@ export class AuthService {
         },
       });
 
-      // 4. Create Standard Chart of Accounts
-      for (const acc of STANDARD_BAHRAIN_ACCOUNTS) {
-        await tx.account.create({
-          data: {
-            companyId: company.id,
-            code: acc.code,
-            name: acc.name,
-            category: acc.category,
-            normalBalance: acc.normalBalance,
-            isSystem: acc.isSystem,
-          },
-        });
-      }
+      // 4. Batch-create Standard Chart of Accounts (single round-trip for cross-region Neon latency)
+      await tx.account.createMany({
+        data: STANDARD_BAHRAIN_ACCOUNTS.map((acc) => ({
+          companyId: company.id,
+          code: acc.code,
+          name: acc.name,
+          category: acc.category,
+          normalBalance: acc.normalBalance,
+          isSystem: acc.isSystem,
+        })),
+      });
 
       // 5. Ensure System Permissions exist on fresh databases and create Owner Role
       let permissions = await tx.permission.findMany();
@@ -148,17 +146,15 @@ export class AuthService {
         },
       });
 
-      // 7. Initialize Document Sequences
-      for (const docType of ['INVOICE', 'RECEIPT', 'JOURNAL_ENTRY', 'PURCHASE_BILL']) {
-        await tx.documentSequence.create({
-          data: {
-            companyId: company.id,
-            docType,
-            year: currentYear,
-            currentValue: 0,
-          },
-        });
-      }
+      // 7. Batch-initialize Document Sequences
+      await tx.documentSequence.createMany({
+        data: ['INVOICE', 'RECEIPT', 'JOURNAL_ENTRY', 'PURCHASE_BILL'].map((docType) => ({
+          companyId: company.id,
+          docType,
+          year: currentYear,
+          currentValue: 0,
+        })),
+      });
 
       // 8. Audit Log
       await tx.auditLog.create({
@@ -184,6 +180,8 @@ export class AuthService {
           email: user.email,
           fullName: user.fullName,
         },
+        roles: ['Owner'],
+        permissions: permissions.map((p) => p.key),
       };
     });
   }
