@@ -4,7 +4,10 @@ import qrcode from 'qrcode';
 import { rawPrisma } from '../../core/database/prisma.client.js';
 import { AppError, BadRequestError, ConflictError, ForbiddenError, UnauthorizedError } from '../../core/errors/app.error.js';
 import { RegisterCompanyInput, LoginInput } from './auth.schemas.js';
-import { STANDARD_BAHRAIN_ACCOUNTS } from '../../core/constants/bahrain-accounts.constant.js';
+import {
+  STANDARD_BAHRAIN_ACCOUNTS,
+  SYSTEM_PERMISSIONS,
+} from '../../core/constants/bahrain-accounts.constant.js';
 
 export class AuthService {
   /**
@@ -73,8 +76,15 @@ export class AuthService {
         });
       }
 
-      // 5. Fetch System Permissions and create Owner Role
-      const permissions = await tx.permission.findMany();
+      // 5. Ensure System Permissions exist on fresh databases and create Owner Role
+      let permissions = await tx.permission.findMany();
+      if (permissions.length < SYSTEM_PERMISSIONS.length) {
+        await tx.permission.createMany({
+          data: [...SYSTEM_PERMISSIONS],
+          skipDuplicates: true,
+        });
+        permissions = await tx.permission.findMany();
+      }
 
       const ownerRole = await tx.role.create({
         data: {

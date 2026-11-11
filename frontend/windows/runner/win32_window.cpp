@@ -134,10 +134,31 @@ bool Win32Window::Create(const std::wstring& title,
   UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
   double scale_factor = dpi / 96.0;
 
+  int window_width = Scale(size.width, scale_factor);
+  int window_height = Scale(size.height, scale_factor);
+  int window_x = Scale(origin.x, scale_factor);
+  int window_y = Scale(origin.y, scale_factor);
+
+  // Clamp initial window bounds to the target monitor work area on DPI-scaled laptops.
+  MONITORINFO monitor_info{};
+  monitor_info.cbSize = sizeof(monitor_info);
+  if (GetMonitorInfo(monitor, &monitor_info)) {
+    const int work_width = monitor_info.rcWork.right - monitor_info.rcWork.left;
+    const int work_height = monitor_info.rcWork.bottom - monitor_info.rcWork.top;
+    if (window_width > work_width) {
+      window_width = work_width;
+      window_x = monitor_info.rcWork.left;
+    }
+    if (window_height > work_height) {
+      window_height = work_height;
+      window_y = monitor_info.rcWork.top;
+    }
+  }
+
   HWND window = CreateWindow(
-      window_class, title.c_str(), (WS_OVERLAPPEDWINDOW ^ WS_THICKFRAME ^ WS_MAXIMIZEBOX),
-      Scale(origin.x, scale_factor), Scale(origin.y, scale_factor),
-      Scale(size.width, scale_factor), Scale(size.height, scale_factor),
+      window_class, title.c_str(), WS_OVERLAPPEDWINDOW,
+      window_x, window_y,
+      window_width, window_height,
       nullptr, nullptr, GetModuleHandle(nullptr), this);
 
   if (!window) {
@@ -181,8 +202,8 @@ Win32Window::MessageHandler(HWND hwnd,
   switch (message) {
     case WM_GETMINMAXINFO: {
       auto info = reinterpret_cast<MINMAXINFO*>(lparam);
-      info->ptMinTrackSize.x = 1280;
-      info->ptMinTrackSize.y = 800;
+      info->ptMinTrackSize.x = 960;
+      info->ptMinTrackSize.y = 640;
       return 0;
     }
 

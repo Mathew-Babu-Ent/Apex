@@ -4,6 +4,7 @@ import helmet from '@fastify/helmet';
 import fastifyJwt from '@fastify/jwt';
 import swagger from '@fastify/swagger';
 import swaggerUi from '@fastify/swagger-ui';
+import { ZodError } from 'zod';
 import { AppError } from './core/errors/app.error.js';
 import { rawPrisma } from './core/database/prisma.client.js';
 import {
@@ -114,6 +115,16 @@ export async function buildApp(): Promise<FastifyInstance> {
         code: error.code,
         message: error.message,
         details: error.details ?? null,
+      });
+    }
+
+    // Zod Request Validation Error (return actionable 400 instead of 500 Internal Server Error)
+    if (error instanceof ZodError) {
+      return reply.status(400).send({
+        status: 400,
+        code: 'VALIDATION_ERROR',
+        message: error.errors[0]?.message || 'Validation failed.',
+        details: error.errors,
       });
     }
 

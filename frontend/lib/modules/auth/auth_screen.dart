@@ -487,9 +487,12 @@ class _AuthScreenState extends State<AuthScreen> {
                                     color: AppColors.secondaryText,
                                   ),
                                   const SizedBox(width: 6),
-                                  Text(
-                                    'Server URL (${scope.apiClient.baseUrl})',
-                                    style: AppTypography.metadata.copyWith(color: AppColors.secondaryText),
+                                  Expanded(
+                                    child: Text(
+                                      'Server URL (${scope.apiClient.baseUrl})',
+                                      style: AppTypography.metadata.copyWith(color: AppColors.secondaryText),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
                                   ),
                                 ],
                               ),

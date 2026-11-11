@@ -26,7 +26,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   FlutterWindow window(project);
   Win32Window::Point origin(10, 10);
-  Win32Window::Size size(1366, 850);
+  Win32Window::Size size(1200, 760);
   if (!window.Create(L"Apex Financial OS", origin, size)) {
     return EXIT_FAILURE;
   }
