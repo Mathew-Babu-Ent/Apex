@@ -1,0 +1,205 @@
+import fastify, { FastifyInstance } from 'fastify';
+import cors from '@fastify/cors';
+import helmet from '@fastify/helmet';
+import fastifyJwt from '@fastify/jwt';
+import swagger from '@fastify/swagger';
+import swaggerUi from '@fastify/swagger-ui';
+import { AppError } from './core/errors/app.error.js';
+import { rawPrisma } from './core/database/prisma.client.js';
+import {
+  buildCorsOriginValidator,
+  resolveJwtSecret,
+} from './core/security/security.middleware.js';
+import { authRoutes } from './modules/auth/auth.controller.js';
+import { rbacRoutes } from './modules/rbac/rbac.controller.js';
+import { membersRoutes } from './modules/members/members.controller.js';
+import { accountingRoutes } from './modules/accounting/accounting.controller.js';
+import { inventoryRoutes } from './modules/inventory/inventory.controller.js';
+import { posRoutes } from './modules/pos/pos.controller.js';
+import { invoicingRoutes } from './modules/invoicing/invoicing.controller.js';
+import { reportsRoutes } from './modules/accounting/reports/reports.controller.js';
+import { analyticsRoutes } from './modules/analytics/analytics.controller.js';
+import { auditRoutes } from './modules/audit/audit.controller.js';
+import { purchasesRoutes } from './modules/purchases/purchases.controller.js';
+import { expensesRoutes } from './modules/expenses/expenses.controller.js';
+import { adminRoutes } from './modules/admin/admin.controller.js';
+import { releasesRoutes } from './modules/releases/releases.controller.js';
+
+export async function buildApp(): Promise<FastifyInstance> {
+  const app = fastify({
+    // Enforce a 1 MiB payload ceiling to mitigate large-body JSON DoS (STRIDE: DoS).
+    bodyLimit: 1_048_576,
+    ajv: {
+      customOptions: {
+        keywords: ['example'],
+      },
+    },
+    logger: {
+      transport:
+        process.env.NODE_ENV === 'development'
+          ? {
+              target: 'pino-pretty',
+              options: {
+                translateTime: 'HH:MM:ss Z',
+                ignore: 'pid,hostname',
+              },
+            }
+          : undefined,
+    },
+  });
+
+  // Security headers, strict CSP (compatible with Swagger UI), and CORS allowlist
+  await app.register(helmet, {
+    frameguard: { action: 'deny' },
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'self'"],
+        scriptSrc: ["'self'", "'unsafe-inline'"],
+        styleSrc: ["'self'", "'unsafe-inline'"],
+        imgSrc: ["'self'", 'data:', 'https:'],
+        objectSrc: ["'none'"],
+        frameAncestors: ["'none'"],
+      },
+    },
+  });
+  await app.register(cors, {
+    origin: buildCorsOriginValidator(),
+    credentials: true,
+  });
+
+  // JWT Authentication (fail-closed in production via resolveJwtSecret)
+  await app.register(fastifyJwt, {
+    secret: resolveJwtSecret(),
+  });
+
+  // Interactive Swagger/OpenAPI Documentation
+  await app.register(swagger, {
+    openapi: {
+      info: {
+        title: 'Apex Financial OS & POS API',
+        description: 'Comprehensive REST API documentation for Apex POS, Accounting, Inventory & Financial Engine',
+        version: '1.0.0',
+      },
+      servers: [
+        {
+          url: 'http://localhost:3000',
+          description: 'Local Development Server',
+        },
+      ],
+      components: {
+        securitySchemes: {
+          bearerAuth: {
+            type: 'http',
+            scheme: 'bearer',
+            bearerFormat: 'JWT',
+          },
+        },
+      },
+    },
+  });
+
+  await app.register(swaggerUi, {
+    routePrefix: '/docs',
+    uiConfig: {
+      docExpansion: 'list',
+      deepLinking: true,
+    },
+  });
+
+  // Global Error Handler (RFC 7807 compliant JSON)
+  app.setErrorHandler((error: any, request, reply) => {
+    if (error instanceof AppError) {
+      return reply.status(error.statusCode).send({
+        status: error.statusCode,
+        code: error.code,
+        message: error.message,
+        details: error.details ?? null,
+      });
+    }
+
+    // Fastify / Ajv Schema Validation Error
+    if (error?.validation) {
+      return reply.status(400).send({
+        status: 400,
+        code: 'VALIDATION_ERROR',
+        message: error.message,
+        details: error.validation,
+      });
+    }
+
+    request.log.error(error);
+    return reply.status(500).send({
+      status: 500,
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'An unexpected internal error occurred.',
+    });
+  });
+
+  // Register API Modules (v1)
+  await app.register(authRoutes, { prefix: '/api/v1/auth' });
+  await app.register(rbacRoutes, { prefix: '/api/v1' });
+  await app.register(membersRoutes, { prefix: '/api/v1/members' });
+  await app.register(accountingRoutes, { prefix: '/api/v1/accounting' });
+  await app.register(inventoryRoutes, { prefix: '/api/v1' });
+  await app.register(posRoutes, { prefix: '/api/v1/pos' });
+  await app.register(invoicingRoutes, { prefix: '/api/v1' });
+  await app.register(purchasesRoutes, { prefix: '/api/v1' });
+  await app.register(expensesRoutes, { prefix: '/api/v1' });
+  await app.register(reportsRoutes, { prefix: '/api/v1/accounting/reports' });
+  await app.register(analyticsRoutes, { prefix: '/api/v1/analytics' });
+  await app.register(auditRoutes, { prefix: '/api/v1' });
+  await app.register(adminRoutes, { prefix: '/api/v1/admin' });
+  await app.register(releasesRoutes, { prefix: '/api/v1/releases' });
+
+  // Healthcheck Route with Live DB Probe
+  app.get(
+    '/health',
+    {
+      schema: {
+        description: 'Healthcheck endpoint verifying database and server readiness',
+        tags: ['System'],
+        response: {
+          200: {
+            type: 'object',
+            properties: {
+              status: { type: 'string' },
+              uptime: { type: 'number' },
+              timestamp: { type: 'string' },
+              database: {
+                type: 'object',
+                properties: {
+                  status: { type: 'string' },
+                  latencyMs: { type: 'number' },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+    async (_request, reply) => {
+      const start = Date.now();
+      let dbStatus = 'connected';
+      let latency = 0;
+
+      try {
+        await rawPrisma.$queryRawUnsafe('SELECT 1');
+        latency = Date.now() - start;
+      } catch {
+        dbStatus = 'disconnected';
+      }
+
+      return reply.send({
+        status: dbStatus === 'connected' ? 'ok' : 'degraded',
+        uptime: process.uptime(),
+        timestamp: new Date().toISOString(),
+        database: {
+          status: dbStatus,
+          latencyMs: latency,
+        },
+      });
+    }
+  );
+
+  return app;
+}

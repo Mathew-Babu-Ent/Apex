@@ -1,0 +1,438 @@
+import 'package:flutter/material.dart';
+import '../../../core/models/apex_models.dart';
+import '../../../core/services/apex_scope.dart';
+import '../../../core/theme/app_colors.dart';
+import '../../../core/theme/app_typography.dart';
+import '../../../core/widgets/app_card.dart';
+import '../../../core/widgets/status_badge.dart';
+
+/// Employee & Member Management Screen adhering to Section 15 of the Blueprint.
+/// Includes multi-role assignment and effective permission preview inspection.
+class MembersScreen extends StatefulWidget {
+  final Function(String moduleKey)? onNavigate;
+
+  const MembersScreen({super.key, this.onNavigate});
+
+  @override
+  State<MembersScreen> createState() => _MembersScreenState();
+}
+
+class _MembersScreenState extends State<MembersScreen> {
+  String _selectedTab = 'All Members';
+  String _searchQuery = '';
+
+  void _openInviteDialog() {
+    final store = ApexScope.of(context).apexStore;
+    final assignableRoles = store.roles.where((r) => r.name != 'Owner').toList();
+    if (assignableRoles.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No non-Owner roles available to assign yet.')),
+      );
+      return;
+    }
+
+    final emailCtrl = TextEditingController();
+    final daysCtrl = TextEditingController();
+    String selectedRole = assignableRoles.first.id;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Invite Company Member', style: AppTypography.sectionHeading),
+        content: SizedBox(
+          width: 420,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: emailCtrl,
+                decoration: const InputDecoration(labelText: 'Member Email Address *'),
+              ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                initialValue: selectedRole,
+                decoration: const InputDecoration(labelText: 'Initial Role Assignment'),
+                items: assignableRoles
+                    .map((r) => DropdownMenuItem(value: r.id, child: Text(r.name, style: AppTypography.body)))
+                    .toList(),
+                onChanged: (val) {
+                  if (val != null) selectedRole = val;
+                },
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: daysCtrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: 'Optional JIT Access Duration (days)',
+                  hintText: 'Leave blank for permanent membership',
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          OutlinedButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          ElevatedButton(
+            onPressed: () async {
+              if (emailCtrl.text.trim().isEmpty) return;
+              Navigator.pop(ctx);
+              final days = int.tryParse(daysCtrl.text.trim());
+              final res = await store.inviteMember(
+                email: emailCtrl.text.trim(),
+                roleId: selectedRole,
+                validDays: days,
+              );
+              if (!mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    res.success && res.inviteToken != null
+                        ? '${res.message} Invite Token: ${res.inviteToken}'
+                        : res.message,
+                  ),
+                  backgroundColor: res.success ? AppColors.success : AppColors.danger,
+                  duration: const Duration(seconds: 6),
+                ),
+              );
+            },
+            child: const Text('Send Invitation'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _viewMemberPermissions(MemberModel member) {
+    final store = ApexScope.of(context).apexStore;
+    final Set<String> grantedKeys = {};
+    for (var rId in member.roleIds) {
+      final matches = store.roles.where((r) => r.id == rId);
+      if (matches.isNotEmpty) {
+        grantedKeys.addAll(matches.first.permissions);
+      }
+    }
+
+    showDialog(
+      context: context,
+      builder: (ctx) => Dialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+        child: Container(
+          width: 550,
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Row(
+                    children: [
+                      CircleAvatar(
+                        radius: 20,
+                        backgroundColor: AppColors.primaryAccentLight,
+                        child: Text(member.initials, style: AppTypography.cardHeading.copyWith(color: AppColors.primaryAccent)),
+                      ),
+                      const SizedBox(width: 12),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(member.name, style: AppTypography.sectionHeading),
+                          Text(member.email, style: AppTypography.metadata),
+                        ],
+                      ),
+                    ],
+                  ),
+                  IconButton(icon: const Icon(Icons.close, size: 18), onPressed: () => Navigator.pop(ctx)),
+                ],
+              ),
+              const SizedBox(height: 16),
+              const Divider(height: 1, color: AppColors.border),
+              const SizedBox(height: 16),
+              Text('Assigned Roles & Effective Access', style: AppTypography.cardHeading),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                children: member.roleIds.map((rId) {
+                  final matches = store.roles.where((r) => r.id == rId);
+                  if (matches.isEmpty) return const SizedBox.shrink();
+                  final role = matches.first;
+                  return Chip(
+                    label: Text(role.name, style: AppTypography.metadata.copyWith(color: Color(role.colorHex), fontWeight: FontWeight.w600)),
+                    backgroundColor: Color(role.colorHex).withValues(alpha: 0.1),
+                    side: BorderSide(color: Color(role.colorHex).withValues(alpha: 0.3)),
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 16),
+              Text('Granted Capabilities (${grantedKeys.length})', style: AppTypography.metadata.copyWith(fontWeight: FontWeight.w600)),
+              const SizedBox(height: 8),
+              SizedBox(
+                height: 220,
+                child: ListView(
+                  children: grantedKeys.map((key) {
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.check_circle, size: 14, color: AppColors.success),
+                          const SizedBox(width: 8),
+                          Text(key, style: AppTypography.body),
+                        ],
+                      ),
+                    );
+                  }).toList(),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final store = ApexScope.of(context).apexStore;
+    final activeCount = store.members.where((m) => m.status.toUpperCase() == 'ACTIVE').length;
+    final pendingCount = store.members.where((m) => m.status.toUpperCase() == 'PENDING').length;
+
+    final filteredMembers = store.members.where((m) {
+      final s = m.status.toUpperCase();
+      if (_selectedTab == 'Active' && s != 'ACTIVE') return false;
+      if (_selectedTab == 'Pending' && s != 'PENDING') return false;
+      if (_selectedTab == 'Suspended' && s != 'SUSPENDED') return false;
+
+      final q = _searchQuery.toLowerCase();
+      return m.name.toLowerCase().contains(q) || m.email.toLowerCase().contains(q);
+    }).toList();
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(28),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Header & Invite Action
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Members', style: AppTypography.pageHeading),
+                  const SizedBox(height: 4),
+                  Text("Manage your company's employees, access, and roles.", style: AppTypography.bodySecondary),
+                ],
+              ),
+              ElevatedButton.icon(
+                onPressed: _openInviteDialog,
+                icon: const Icon(Icons.person_add_outlined, size: 18),
+                label: const Text('Invite Member'),
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 24),
+
+          // Summary Metric Cards (Section 15.1)
+          Row(
+            children: [
+              _buildSmallSummaryCard('Total Members', '${store.members.length}', Icons.groups_outlined),
+              const SizedBox(width: 16),
+              _buildSmallSummaryCard('Active Members', '$activeCount', Icons.verified_user_outlined, color: AppColors.success),
+              const SizedBox(width: 16),
+              _buildSmallSummaryCard('Pending Invitations', '$pendingCount', Icons.mail_outline, color: AppColors.warning),
+              const SizedBox(width: 16),
+              _buildSmallSummaryCard('Suspended', '0', Icons.block, color: AppColors.secondaryText),
+            ],
+          ),
+
+          const SizedBox(height: 24),
+
+          // Search & Filter Tabs
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              // Filter Tabs
+              Row(
+                children: ['All Members', 'Active', 'Pending', 'Suspended'].map((tab) {
+                  final isSelected = _selectedTab == tab;
+                  return Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ChoiceChip(
+                      label: Text(tab),
+                      selected: isSelected,
+                      onSelected: (_) => setState(() => _selectedTab = tab),
+                      backgroundColor: AppColors.surface,
+                      selectedColor: AppColors.primaryAccentLight,
+                      side: BorderSide(color: isSelected ? AppColors.primaryAccent : AppColors.border),
+                      labelStyle: AppTypography.buttonText.copyWith(
+                        color: isSelected ? AppColors.primaryAccent : AppColors.secondaryText,
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+
+              // Search Input
+              SizedBox(
+                width: 280,
+                child: TextField(
+                  onChanged: (val) => setState(() => _searchQuery = val),
+                  decoration: const InputDecoration(
+                    hintText: 'Search members by name or email...',
+                    prefixIcon: Icon(Icons.search, size: 18, color: AppColors.secondaryText),
+                  ),
+                ),
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 16),
+
+          // Members Directory Table
+          AppCard(
+            padding: EdgeInsets.zero,
+            child: Table(
+              columnWidths: const {
+                0: FlexColumnWidth(2.5),
+                1: FlexColumnWidth(2.2),
+                2: FlexColumnWidth(2.2),
+                3: FlexColumnWidth(1.2),
+                4: FlexColumnWidth(1.5),
+                5: FlexColumnWidth(1.2),
+              },
+              children: [
+                TableRow(
+                  decoration: const BoxDecoration(
+                    color: AppColors.surfaceSubtle,
+                    border: Border(bottom: BorderSide(color: AppColors.border, width: 1)),
+                  ),
+                  children: [
+                    Padding(padding: const EdgeInsets.all(14), child: Text('Member', style: AppTypography.tableHeader)),
+                    Padding(padding: const EdgeInsets.all(14), child: Text('Email', style: AppTypography.tableHeader)),
+                    Padding(padding: const EdgeInsets.all(14), child: Text('Assigned Roles', style: AppTypography.tableHeader)),
+                    Padding(padding: const EdgeInsets.all(14), child: Text('Status', style: AppTypography.tableHeader)),
+                    Padding(padding: const EdgeInsets.all(14), child: Text('Last Active', style: AppTypography.tableHeader)),
+                    Padding(padding: const EdgeInsets.all(14), child: Text('Actions', style: AppTypography.tableHeader)),
+                  ],
+                ),
+                ...filteredMembers.map((member) {
+                  return TableRow(
+                    decoration: const BoxDecoration(
+                      border: Border(bottom: BorderSide(color: AppColors.borderSubtle, width: 1)),
+                    ),
+                    children: [
+                      // Member Avatar & Name
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                        child: Row(
+                          children: [
+                            CircleAvatar(
+                              radius: 16,
+                              backgroundColor: AppColors.primaryAccentLight,
+                              child: Text(
+                                member.initials,
+                                style: AppTypography.metadata.copyWith(
+                                  color: AppColors.primaryAccent,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(member.name, style: AppTypography.bodyMedium),
+                            ),
+                          ],
+                        ),
+                      ),
+                      // Email
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+                        child: Text(member.email, style: AppTypography.bodySecondary),
+                      ),
+                      // Assigned Roles (Multi-Role Badges)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                        child: Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          children: member.roleIds.map((rId) {
+                            final matches = store.roles.where((r) => r.id == rId);
+                            if (matches.isEmpty) return const SizedBox.shrink();
+                            final role = matches.first;
+                            return Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: Color(role.colorHex).withValues(alpha: 0.1),
+                                borderRadius: BorderRadius.circular(4),
+                                border: Border.all(color: Color(role.colorHex).withValues(alpha: 0.3)),
+                              ),
+                              child: Text(
+                                role.name,
+                                style: AppTypography.metadata.copyWith(
+                                  color: Color(role.colorHex),
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            );
+                          }).toList(),
+                        ),
+                      ),
+                      // Status Badge
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+                        child: StatusBadge.fromStatus(member.status),
+                      ),
+                      // Last Active
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+                        child: Text(member.lastActive, style: AppTypography.metadata),
+                      ),
+                      // Actions Menu
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                        child: TextButton(
+                          onPressed: () => _viewMemberPermissions(member),
+                          child: Text('Inspect', style: AppTypography.buttonText.copyWith(color: AppColors.primaryAccent)),
+                        ),
+                      ),
+                    ],
+                  );
+                }),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSmallSummaryCard(String title, String count, IconData icon, {Color? color}) {
+    return Expanded(
+      child: Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: AppColors.surface,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: AppColors.border),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: AppTypography.metadata),
+                const SizedBox(height: 6),
+                Text(count, style: AppTypography.sectionHeading.copyWith(color: color ?? AppColors.primaryText)),
+              ],
+            ),
+            Icon(icon, size: 20, color: color ?? AppColors.secondaryText),
+          ],
+        ),
+      ),
+    );
+  }
+}

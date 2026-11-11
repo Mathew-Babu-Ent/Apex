@@ -1,0 +1,43 @@
+import { Coupon } from '../types/coupon';
+
+export const initialCoupons: Coupon[] = [
+  {
+    id: 'coup_bahrain2026',
+    code: 'BAHRAIN2026',
+    description: 'Special Launch Promo for Bahrain National Day - 20% discount for 6 months',
+    discountType: 'PERCENTAGE',
+    discountValue: 20,
+    durationMonths: 6,
+    maxRedemptions: 50,
+    timesRedeemed: 18,
+    validUntil: '2026-12-31T23:59:59Z',
+    isActive: true,
+    createdAt: '2026-10-01T00:00:00Z',
+  },
+  {
+    id: 'coup_tamkeen_startup',
+    code: 'TAMKEEN_STARTUP',
+    description: 'BHD 15.000 subsidy discount voucher for Tamkeen-supported local startups',
+    discountType: 'FIXED_BHD',
+    discountValue: 15.0,
+    durationMonths: 12,
+    maxRedemptions: 100,
+    timesRedeemed: 42,
+    validUntil: '2027-06-30T23:59:59Z',
+    isActive: true,
+    createdAt: '2026-01-15T00:00:00Z',
+  },
+  {
+    id: 'coup_annual_switch',
+    code: 'ANNUAL15',
+    description: 'Extra 15% off when switching from Monthly to Annual upfront billing',
+    discountType: 'PERCENTAGE',
+    discountValue: 15,
+    durationMonths: 12,
+    maxRedemptions: 200,
+    timesRedeemed: 65,
+    validUntil: '2027-12-31T23:59:59Z',
+    isActive: true,
+    createdAt: '2026-03-01T00:00:00Z',
+  },
+];

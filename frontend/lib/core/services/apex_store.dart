@@ -1,0 +1,774 @@
+import 'dart:convert';
+import 'package:flutter/foundation.dart';
+
+import '../config/platform_helper.dart';
+import '../models/apex_models.dart';
+import '../network/api_client.dart';
+import 'auth_service.dart';
+import 'update_service.dart';
+
+/// Central live data store connecting every Flutter module directly to Fastify + PostgreSQL.
+/// Contains zero mock/demo fixtures; all records originate from authenticated API calls.
+class ApexStore extends ChangeNotifier {
+  final ApiClient apiClient;
+  final AuthService authService;
+  final UpdateService updateService;
+
+  bool _isLoading = false;
+  String? _lastError;
+
+  // Active company operational state
+  OwnerDashboardSummary dashboardSummary = OwnerDashboardSummary();
+  List<ProductModel> products = [];
+  List<ProductCategoryModel> productCategories = [];
+  List<SupplierModel> suppliers = [];
+  List<StockMovementModel> stockMovements = [];
+  List<AccountModel> chartOfAccounts = [];
+  List<JournalEntryModel> journalEntries = [];
+  List<InvoiceModel> invoices = [];
+  List<CustomerModel> customers = [];
+  List<PurchaseBillModel> purchaseBills = [];
+  List<ExpenseModel> expenses = [];
+  List<ExpenseCategoryModel> expenseCategories = [];
+  List<RecurringExpenseModel> recurringExpenses = [];
+  List<MemberModel> members = [];
+  List<RoleModel> roles = [];
+  List<PermissionCategory> permissionCatalog = [];
+  List<ActivityLogModel> activityLogs = [];
+  List<Map<String, dynamic>> posSales = [];
+
+  String? activePosSessionId;
+  double activePosOpeningFloat = 0.0;
+
+  ApexStore({
+    required this.apiClient,
+    required this.authService,
+    required this.updateService,
+  });
+
+  bool get isLoading => _isLoading;
+  String? get lastError => _lastError;
+
+  bool canEditRecord(DateTime createdAt, {String? adminOverridePermission}) {
+    if (adminOverridePermission != null && authService.hasPermission(adminOverridePermission)) {
+      return true;
+    }
+    return DateTime.now().difference(createdAt).inMinutes < 30;
+  }
+
+  /// Load initial workspace snapshot cleanly across authorized modules.
+  Future<void> refreshAll({String timeframe = 'this_month'}) async {
+    if (!authService.isAuthenticated) return;
+    _isLoading = true;
+    _lastError = null;
+    notifyListeners();
+
+    try {
+      await Future.wait([
+        loadDashboard(timeframe: timeframe),
+        loadProductsAndInventory(),
+        loadAccounting(),
+        loadInvoicingAndCustomers(),
+        loadPurchases(),
+        loadExpenses(),
+        loadTeamAndRbac(),
+        loadAuditLogs(),
+      ]);
+    } catch (e) {
+      _lastError = e.toString();
+    } finally {
+      _isLoading = false;
+      notifyListeners();
+    }
+  }
+
+  void clearWorkspace() {
+    dashboardSummary = OwnerDashboardSummary();
+    products = [];
+    productCategories = [];
+    suppliers = [];
+    stockMovements = [];
+    chartOfAccounts = [];
+    journalEntries = [];
+    invoices = [];
+    customers = [];
+    purchaseBills = [];
+    expenses = [];
+    expenseCategories = [];
+    recurringExpenses = [];
+    members = [];
+    roles = [];
+    permissionCatalog = [];
+    activityLogs = [];
+    posSales = [];
+    activePosSessionId = null;
+    activePosOpeningFloat = 0.0;
+    updateService.setActiveShiftState(false);
+    notifyListeners();
+  }
+
+  Future<T?> _safeFetch<T>(Future<T> Function() fn) async {
+    try {
+      return await fn();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> loadDashboard({String timeframe = 'this_month'}) async {
+    final res = await _safeFetch(
+      () => apiClient.getJson('/api/v1/analytics/owner-dashboard', query: {'timeframe': timeframe}),
+    );
+    if (res != null) {
+      dashboardSummary = OwnerDashboardSummary.fromJson(res);
+      notifyListeners();
+    }
+  }
+
+  Future<void> loadProductsAndInventory() async {
+    final results = await Future.wait([
+      _safeFetch(() => apiClient.getJson('/api/v1/products')),
+      _safeFetch(() => apiClient.getJson('/api/v1/inventory/categories')),
+      _safeFetch(() => apiClient.getJson('/api/v1/suppliers')),
+      _safeFetch(() => apiClient.getJson('/api/v1/inventory/movements')),
+    ]);
+
+    if (results[0]?['products'] is List) {
+      products = (results[0]!['products'] as List)
+          .whereType<Map<String, dynamic>>()
+          .map(ProductModel.fromJson)
+          .toList();
+    }
+    if (results[1]?['categories'] is List) {
+      productCategories = (results[1]!['categories'] as List)
+          .whereType<Map<String, dynamic>>()
+          .map(ProductCategoryModel.fromJson)
+          .toList();
+    }
+    if (results[2]?['suppliers'] is List) {
+      suppliers = (results[2]!['suppliers'] as List)
+          .whereType<Map<String, dynamic>>()
+          .map(SupplierModel.fromJson)
+          .toList();
+    }
+    if (results[3]?['movements'] is List) {
+      stockMovements = (results[3]!['movements'] as List)
+          .whereType<Map<String, dynamic>>()
+          .map(StockMovementModel.fromJson)
+          .toList();
+    }
+    notifyListeners();
+  }
+
+  Future<void> loadAccounting() async {
+    final results = await Future.wait([
+      _safeFetch(() => apiClient.getJson('/api/v1/accounting/accounts')),
+      _safeFetch(() => apiClient.getJson('/api/v1/accounting/journals')),
+    ]);
+
+    if (results[0]?['accounts'] is List) {
+      chartOfAccounts = (results[0]!['accounts'] as List)
+          .whereType<Map<String, dynamic>>()
+          .map(AccountModel.fromJson)
+          .toList();
+    }
+    if (results[1]?['entries'] is List) {
+      journalEntries = (results[1]!['entries'] as List)
+          .whereType<Map<String, dynamic>>()
+          .map(JournalEntryModel.fromJson)
+          .toList();
+    } else if (results[1]?['journals'] is List) {
+      journalEntries = (results[1]!['journals'] as List)
+          .whereType<Map<String, dynamic>>()
+          .map(JournalEntryModel.fromJson)
+          .toList();
+    }
+    notifyListeners();
+  }
+
+  Future<void> loadInvoicingAndCustomers() async {
+    final results = await Future.wait([
+      _safeFetch(() => apiClient.getJson('/api/v1/invoices')),
+      _safeFetch(() => apiClient.getJson('/api/v1/customers')),
+    ]);
+    if (results[0]?['invoices'] is List) {
+      invoices = (results[0]!['invoices'] as List)
+          .whereType<Map<String, dynamic>>()
+          .map(InvoiceModel.fromJson)
+          .toList();
+    }
+    if (results[1]?['customers'] is List) {
+      customers = (results[1]!['customers'] as List)
+          .whereType<Map<String, dynamic>>()
+          .map(CustomerModel.fromJson)
+          .toList();
+    }
+    notifyListeners();
+  }
+
+  Future<void> loadPurchases() async {
+    final res = await _safeFetch(() => apiClient.getJson('/api/v1/purchases'));
+    if (res?['bills'] is List) {
+      purchaseBills = (res!['bills'] as List)
+          .whereType<Map<String, dynamic>>()
+          .map(PurchaseBillModel.fromJson)
+          .toList();
+      notifyListeners();
+    }
+  }
+
+  Future<void> loadExpenses() async {
+    final results = await Future.wait([
+      _safeFetch(() => apiClient.getJson('/api/v1/expenses')),
+      _safeFetch(() => apiClient.getJson('/api/v1/expenses/categories')),
+      _safeFetch(() => apiClient.getJson('/api/v1/expenses/recurring')),
+    ]);
+
+    if (results[0]?['expenses'] is List) {
+      expenses = (results[0]!['expenses'] as List)
+          .whereType<Map<String, dynamic>>()
+          .map(ExpenseModel.fromJson)
+          .toList();
+    }
+    if (results[1]?['categories'] is List) {
+      expenseCategories = (results[1]!['categories'] as List)
+          .whereType<Map<String, dynamic>>()
+          .map(ExpenseCategoryModel.fromJson)
+          .toList();
+    }
+    if (results[2]?['recurringExpenses'] is List) {
+      recurringExpenses = (results[2]!['recurringExpenses'] as List)
+          .whereType<Map<String, dynamic>>()
+          .map(RecurringExpenseModel.fromJson)
+          .toList();
+    } else if (results[2]?['recurring'] is List) {
+      recurringExpenses = (results[2]!['recurring'] as List)
+          .whereType<Map<String, dynamic>>()
+          .map(RecurringExpenseModel.fromJson)
+          .toList();
+    }
+    notifyListeners();
+  }
+
+  Future<void> loadTeamAndRbac() async {
+    final results = await Future.wait([
+      _safeFetch(() => apiClient.getJson('/api/v1/members')),
+      _safeFetch(() => apiClient.getJson('/api/v1/roles')),
+      _safeFetch(() => apiClient.getJson('/api/v1/permissions')),
+    ]);
+
+    if (results[0]?['members'] is List) {
+      members = (results[0]!['members'] as List)
+          .whereType<Map<String, dynamic>>()
+          .map(MemberModel.fromJson)
+          .toList();
+    }
+    if (results[1]?['roles'] is List) {
+      roles = (results[1]!['roles'] as List)
+          .whereType<Map<String, dynamic>>()
+          .map(RoleModel.fromJson)
+          .toList();
+    }
+
+    final rawPerms = results[2]?['permissions'] ?? results[2]?['grouped'];
+    if (rawPerms is Map) {
+      final cats = <PermissionCategory>[];
+      rawPerms.forEach((catKey, listVal) {
+        if (listVal is List) {
+          cats.add(
+            PermissionCategory(
+              key: catKey.toString().toLowerCase(),
+              title: catKey.toString(),
+              items: listVal
+                  .whereType<Map<String, dynamic>>()
+                  .map(PermissionItem.fromJson)
+                  .toList(),
+            ),
+          );
+        }
+      });
+      permissionCatalog = cats;
+    } else if (rawPerms is List) {
+      final Map<String, List<PermissionItem>> grouped = {};
+      for (final p in rawPerms.whereType<Map<String, dynamic>>()) {
+        final cat = p['category']?.toString() ?? 'General';
+        grouped.putIfAbsent(cat, () => []).add(PermissionItem.fromJson(p));
+      }
+      permissionCatalog = grouped.entries
+          .map((e) => PermissionCategory(key: e.key.toLowerCase(), title: e.key, items: e.value))
+          .toList();
+    }
+    notifyListeners();
+  }
+
+  Future<void> loadAuditLogs() async {
+    final res = await _safeFetch(() => apiClient.getJson('/api/v1/audit/logs', query: {'limit': '100'}));
+    if (res?['logs'] is List) {
+      activityLogs = (res!['logs'] as List)
+          .whereType<Map<String, dynamic>>()
+          .map(ActivityLogModel.fromJson)
+          .toList();
+      notifyListeners();
+    }
+  }
+
+  Future<void> loadPosSales() async {
+    final res = await _safeFetch(() => apiClient.getJson('/api/v1/pos/sales'));
+    if (res?['sales'] is List) {
+      posSales = (res!['sales'] as List).whereType<Map<String, dynamic>>().toList();
+      notifyListeners();
+    }
+  }
+
+  // =========================================================================
+  // MUTATIONS (POS, Inventory, Accounting, Invoicing, Purchases, Expenses, RBAC)
+  // =========================================================================
+
+  Future<({bool success, String message})> openPosShift(double openingFloat) async {
+    try {
+      final res = await apiClient.postJson('/api/v1/pos/sessions/open', {
+        'openingFloat': openingFloat,
+      });
+      final session = res['session'] as Map<String, dynamic>?;
+      activePosSessionId = session?['id']?.toString();
+      activePosOpeningFloat = openingFloat;
+      updateService.setActiveShiftState(activePosSessionId != null);
+      notifyListeners();
+      return (success: true, message: 'POS register shift opened.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message, Map<String, dynamic>? reconciliation})> closePosShift(
+    double closingCash,
+  ) async {
+    if (activePosSessionId == null) {
+      return (success: false, message: 'No active register shift open.', reconciliation: null);
+    }
+    try {
+      final res = await apiClient.postJson(
+        '/api/v1/pos/sessions/$activePosSessionId/close',
+        {'closingCash': closingCash},
+      );
+      activePosSessionId = null;
+      activePosOpeningFloat = 0.0;
+      updateService.setActiveShiftState(false);
+      await Future.wait([loadDashboard(), loadAccounting()]);
+      notifyListeners();
+      return (success: true, message: 'Register shift closed & reconciled.', reconciliation: res);
+    } on ApiException catch (e) {
+      return (success: false, message: e.message, reconciliation: null);
+    }
+  }
+
+  Future<({bool success, String message, Map<String, dynamic>? sale})> checkoutPos({
+    required List<CartItemModel> items,
+    required List<Map<String, dynamic>> payments,
+    String? customerId,
+    double discountTotal = 0.0,
+  }) async {
+    try {
+      final idempotencyKey =
+          'pos_${DateTime.now().microsecondsSinceEpoch}_${items.length}';
+      final res = await apiClient.postJson(
+        '/api/v1/pos/checkout',
+        {
+          if (activePosSessionId != null) 'sessionId': activePosSessionId,
+          if (customerId != null && customerId.isNotEmpty) 'customerId': customerId,
+          'items': items
+              .map((c) => {
+                    'productId': c.product.id,
+                    'quantity': c.quantity,
+                    'discount': c.discount,
+                  })
+              .toList(),
+          'payments': payments,
+          'discountTotal': discountTotal,
+        },
+        extraHeaders: {'idempotency-key': idempotencyKey},
+      );
+      await Future.wait([
+        loadProductsAndInventory(),
+        loadAccounting(),
+        loadDashboard(),
+        loadPosSales(),
+      ]);
+      return (
+        success: true,
+        message: 'Sale ${res['saleNumber'] ?? ''} completed.',
+        sale: res,
+      );
+    } on ApiException catch (e) {
+      return (success: false, message: e.message, sale: null);
+    }
+  }
+
+  Future<({bool success, String message})> createProduct(Map<String, dynamic> body) async {
+    try {
+      await apiClient.postJson('/api/v1/products', body);
+      await Future.wait([loadProductsAndInventory(), loadDashboard()]);
+      return (success: true, message: 'Product added.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> updateProduct(String id, Map<String, dynamic> body) async {
+    try {
+      await apiClient.patchJson('/api/v1/products/$id', body);
+      await loadProductsAndInventory();
+      return (success: true, message: 'Product updated.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> adjustStock({
+    required String productId,
+    required int newQuantity,
+    required String reason,
+    String? note,
+  }) async {
+    try {
+      await apiClient.postJson('/api/v1/inventory/adjust', {
+        'productId': productId,
+        'newQuantity': newQuantity,
+        'reason': reason,
+        if (note != null && note.isNotEmpty) 'note': note,
+      });
+      await Future.wait([loadProductsAndInventory(), loadAccounting()]);
+      return (success: true, message: 'Inventory adjusted.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> recordPurchaseReceipt(Map<String, dynamic> body) async {
+    try {
+      await apiClient.postJson('/api/v1/inventory/purchase-receipt', body);
+      await Future.wait([loadProductsAndInventory(), loadAccounting()]);
+      return (success: true, message: 'Stock receipt recorded (AVCO updated).');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> createSupplier(Map<String, dynamic> body) async {
+    try {
+      await apiClient.postJson('/api/v1/suppliers', body);
+      await loadProductsAndInventory();
+      return (success: true, message: 'Supplier saved.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> createAccount(Map<String, dynamic> body) async {
+    try {
+      await apiClient.postJson('/api/v1/accounting/accounts', body);
+      await loadAccounting();
+      return (success: true, message: 'Ledger account created.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> postManualJournal(Map<String, dynamic> body) async {
+    try {
+      await apiClient.postJson('/api/v1/accounting/journals/manual', body);
+      await Future.wait([loadAccounting(), loadDashboard()]);
+      return (success: true, message: 'Journal entry posted.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> reverseJournal(String id, String reason) async {
+    try {
+      await apiClient.postJson('/api/v1/accounting/journals/$id/reverse', {'reason': reason});
+      await Future.wait([loadAccounting(), loadDashboard()]);
+      return (success: true, message: 'Journal entry reversed.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> transferLiquidity({
+    required String fromCode,
+    required String toCode,
+    required double amount,
+    String? description,
+  }) async {
+    try {
+      await apiClient.postJson('/api/v1/accounting/transfers', {
+        'fromAccountCode': fromCode,
+        'toAccountCode': toCode,
+        'amount': amount,
+        if (description != null && description.isNotEmpty) 'description': description,
+      });
+      await Future.wait([loadAccounting(), loadDashboard()]);
+      return (success: true, message: 'Internal transfer posted.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<Map<String, dynamic>?> fetchFinancialReport(String endpoint, {Map<String, String>? query}) async {
+    return _safeFetch(
+      () => apiClient.getJson('/api/v1/accounting/reports/$endpoint', query: query),
+    );
+  }
+
+  Future<({bool success, String message})> createCustomer(Map<String, dynamic> body) async {
+    try {
+      await apiClient.postJson('/api/v1/customers', body);
+      await loadInvoicingAndCustomers();
+      return (success: true, message: 'Customer created.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> createInvoice(Map<String, dynamic> body) async {
+    try {
+      await apiClient.postJson('/api/v1/invoices', body);
+      await Future.wait([loadInvoicingAndCustomers(), loadAccounting(), loadDashboard()]);
+      return (success: true, message: 'Tax invoice issued.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> updateInvoiceStatus(
+    String invoiceId, {
+    required String status,
+    double? amountPaid,
+  }) async {
+    try {
+      await apiClient.patchJson('/api/v1/invoices/$invoiceId/status', {
+        'status': status,
+        'amountPaid': ?amountPaid,
+      });
+      await Future.wait([loadInvoicingAndCustomers(), loadAccounting(), loadDashboard()]);
+      return (success: true, message: 'Invoice status updated.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> createPurchaseBill(Map<String, dynamic> body) async {
+    try {
+      await apiClient.postJson('/api/v1/purchases', body);
+      await Future.wait([loadPurchases(), loadProductsAndInventory(), loadAccounting(), loadDashboard()]);
+      return (success: true, message: 'Purchase bill recorded.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> payPurchaseBill(String billId, Map<String, dynamic> body) async {
+    try {
+      await apiClient.postJson('/api/v1/purchases/$billId/pay', body);
+      await Future.wait([loadPurchases(), loadAccounting(), loadDashboard()]);
+      return (success: true, message: 'Supplier payment posted.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> createExpense(Map<String, dynamic> body) async {
+    try {
+      await apiClient.postJson('/api/v1/expenses', body);
+      await Future.wait([loadExpenses(), loadAccounting(), loadDashboard()]);
+      return (success: true, message: 'Expense posted.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> createExpenseCategory(String name) async {
+    try {
+      await apiClient.postJson('/api/v1/expenses/categories', {'name': name.trim()});
+      await loadExpenses();
+      return (success: true, message: 'Category added.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> createRecurringExpense(Map<String, dynamic> body) async {
+    try {
+      await apiClient.postJson('/api/v1/expenses/recurring', body);
+      await loadExpenses();
+      return (success: true, message: 'Recurring schedule saved.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> updateRecurringExpense(String id, Map<String, dynamic> body) async {
+    try {
+      await apiClient.patchJson('/api/v1/expenses/recurring/$id', body);
+      await loadExpenses();
+      return (success: true, message: 'Recurring expense updated.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> processDueRecurringExpenses() async {
+    try {
+      final res = await apiClient.postJson('/api/v1/expenses/recurring/process-due', {});
+      await Future.wait([loadExpenses(), loadAccounting(), loadDashboard()]);
+      return (
+        success: true,
+        message: 'Processed ${res['processedCount'] ?? 0} due recurring expenses.',
+      );
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message, String? inviteToken})> inviteMember({
+    required String email,
+    required String roleId,
+    int? validDays,
+  }) async {
+    try {
+      final res = await apiClient.postJson('/api/v1/members/invite', {
+        'email': email.trim(),
+        'roleId': roleId,
+        if (validDays != null && validDays > 0) 'validDays': validDays,
+      });
+      await loadTeamAndRbac();
+      return (
+        success: true,
+        message: 'Invitation created for $email.',
+        inviteToken: res['token']?.toString(),
+      );
+    } on ApiException catch (e) {
+      return (success: false, message: e.message, inviteToken: null);
+    }
+  }
+
+  Future<({bool success, String message})> updateMemberRoles(
+    String memberId,
+    List<String> roleIds,
+  ) async {
+    try {
+      await apiClient.patchJson('/api/v1/members/$memberId/roles', {'roleIds': roleIds});
+      await loadTeamAndRbac();
+      return (success: true, message: 'Member roles updated.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> removeMember(String memberId) async {
+    try {
+      await apiClient.deleteJson('/api/v1/members/$memberId');
+      await loadTeamAndRbac();
+      return (success: true, message: 'Member removed.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> createRole(Map<String, dynamic> body) async {
+    try {
+      await apiClient.postJson('/api/v1/roles', body);
+      await loadTeamAndRbac();
+      return (success: true, message: 'Role created.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> updateRole(String roleId, Map<String, dynamic> body) async {
+    try {
+      await apiClient.patchJson('/api/v1/roles/$roleId', body);
+      await loadTeamAndRbac();
+      return (success: true, message: 'Role updated.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> deleteRole(String roleId) async {
+    try {
+      await apiClient.deleteJson('/api/v1/roles/$roleId');
+      await loadTeamAndRbac();
+      return (success: true, message: 'Role deleted.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  /// Exports a portable JSON backup of all currently loaded accounting & operational records.
+  /// Available even during a Day-3 Critical Update lock so customers never lose access to their data.
+  String buildOfflineBackupJson() {
+    final snapshot = {
+      'exportedAtUtc': DateTime.now().toUtc().toIso8601String(),
+      'company': authService.currentCompany?.toJson(),
+      'accounts': chartOfAccounts
+          .map((a) => {
+                'code': a.code,
+                'name': a.name,
+                'category': a.category,
+                'normalBalance': a.normalBalance,
+                'balance': a.currentBalance,
+              })
+          .toList(),
+      'journals': journalEntries
+          .map((j) => {
+                'reference': j.referenceNumber,
+                'date': j.date.toIso8601String(),
+                'description': j.description,
+                'status': j.status,
+                'lines': j.lines
+                    .map((l) => {
+                          'accountCode': l.accountCode,
+                          'accountName': l.accountName,
+                          'debit': l.debit,
+                          'credit': l.credit,
+                        })
+                    .toList(),
+              })
+          .toList(),
+      'invoices': invoices
+          .map((i) => {
+                'invoiceNumber': i.invoiceNumber,
+                'customerName': i.customerName,
+                'total': i.totalAmount,
+                'paid': i.paidAmount,
+                'status': i.status,
+              })
+          .toList(),
+      'products': products
+          .map((p) => {
+                'sku': p.sku,
+                'name': p.name,
+                'stockQuantity': p.stockQuantity,
+                'purchaseCost': p.purchaseCost,
+                'sellingPrice': p.sellingPrice,
+              })
+          .toList(),
+      'expenses': expenses
+          .map((e) => {
+                'code': e.expenseCode,
+                'category': e.category,
+                'amount': e.amount,
+                'date': e.date.toIso8601String(),
+              })
+          .toList(),
+    };
+    return const JsonEncoder.withIndent('  ').convert(snapshot);
+  }
+
+  Future<String> exportOfflineBackupFile() async {
+    final stamp = DateTime.now().toIso8601String().replaceAll(':', '-').split('.').first;
+    final jsonText = buildOfflineBackupJson();
+    return PlatformHelper.writeBackupJsonFile('apex-ledger-backup-$stamp.json', jsonText);
+  }
+}

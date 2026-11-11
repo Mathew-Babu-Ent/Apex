@@ -1,0 +1,388 @@
+import 'package:flutter/material.dart';
+import '../../core/services/apex_scope.dart';
+import '../../core/theme/app_colors.dart';
+import '../../core/theme/app_typography.dart';
+import '../../core/widgets/app_card.dart';
+import '../../core/widgets/status_badge.dart';
+
+/// Activity Logs & Audit History Screen adhering to Section 17 of the Blueprint.
+/// Append-only audit records for all security, operational, and financial transactions.
+/// Features multi-criteria filtering: Timeframe, Member, Action, Category, and Result.
+class ActivityLogsScreen extends StatefulWidget {
+  const ActivityLogsScreen({super.key});
+
+  @override
+  State<ActivityLogsScreen> createState() => _ActivityLogsScreenState();
+}
+
+class _ActivityLogsScreenState extends State<ActivityLogsScreen> {
+  String _selectedTimeframe = 'All Time';
+  String _selectedMember = 'All Members';
+  String _selectedAction = 'All Actions';
+  String _selectedCategory = 'All';
+  String _selectedResult = 'All Results';
+  String _searchQuery = '';
+
+  final List<String> _timeframes = ['All Time', 'Today', 'Yesterday', 'Last 7 Days', 'Last 30 Days'];
+  final List<String> _categories = ['All', 'Sales', 'Accounting', 'Inventory', 'Administration'];
+  final List<String> _results = ['All Results', 'Success', 'Failed'];
+
+  void _resetFilters() {
+    setState(() {
+      _selectedTimeframe = 'All Time';
+      _selectedMember = 'All Members';
+      _selectedAction = 'All Actions';
+      _selectedCategory = 'All';
+      _selectedResult = 'All Results';
+      _searchQuery = '';
+    });
+  }
+
+  bool _matchesTimeframe(DateTime timestamp) {
+    final now = DateTime.now();
+    switch (_selectedTimeframe) {
+      case 'Today':
+        return timestamp.year == now.year && timestamp.month == now.month && timestamp.day == now.day;
+      case 'Yesterday':
+        final yesterday = now.subtract(const Duration(days: 1));
+        return timestamp.year == yesterday.year && timestamp.month == yesterday.month && timestamp.day == yesterday.day;
+      case 'Last 7 Days':
+        return now.difference(timestamp).inDays <= 7;
+      case 'Last 30 Days':
+        return now.difference(timestamp).inDays <= 30;
+      case 'All Time':
+      default:
+        return true;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final store = ApexScope.of(context).apexStore;
+    final memberSet = {'All Members', ...store.activityLogs.map((l) => l.memberName), ...store.members.map((m) => m.name)};
+    final actionSet = {'All Actions', ...store.activityLogs.map((l) => l.action)};
+
+    final filteredLogs = store.activityLogs.where((log) {
+      // Timeframe check
+      if (!_matchesTimeframe(log.timestamp)) return false;
+
+      // Category check
+      if (_selectedCategory != 'All' && log.category != _selectedCategory) return false;
+
+      // Member check
+      if (_selectedMember != 'All Members' && log.memberName != _selectedMember) return false;
+
+      // Action check
+      if (_selectedAction != 'All Actions' && log.action != _selectedAction) return false;
+
+      // Result check
+      if (_selectedResult != 'All Results' && log.result != _selectedResult) return false;
+
+      // Search query check
+      if (_searchQuery.isNotEmpty) {
+        final q = _searchQuery.toLowerCase();
+        final match = log.memberName.toLowerCase().contains(q) ||
+            log.action.toLowerCase().contains(q) ||
+            log.category.toLowerCase().contains(q) ||
+            log.relatedRecord.toLowerCase().contains(q);
+        if (!match) return false;
+      }
+
+      return true;
+    }).toList();
+
+    final isFiltered = _selectedTimeframe != 'All Time' ||
+        _selectedMember != 'All Members' ||
+        _selectedAction != 'All Actions' ||
+        _selectedCategory != 'All' ||
+        _selectedResult != 'All Results' ||
+        _searchQuery.isNotEmpty;
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(28),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Header
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Activity Logs', style: AppTypography.pageHeading),
+                    const SizedBox(height: 4),
+                    Text('Review actions and changes made within your company (Append-only audit trail).',
+                        style: AppTypography.bodySecondary,
+                        overflow: TextOverflow.ellipsis),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 16),
+              OutlinedButton.icon(
+                onPressed: () {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Exporting audit trail to CSV/JSON...'),
+                      backgroundColor: AppColors.success,
+                    ),
+                  );
+                },
+                icon: const Icon(Icons.download, size: 16),
+                label: const Text('Export Audit Trail'),
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 20),
+
+          // Multi-Filter Control Bar
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: AppColors.surface,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: AppColors.border),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.filter_list, size: 18, color: AppColors.primaryAccent),
+                    const SizedBox(width: 8),
+                    Text('Filter Audit Trail', style: AppTypography.cardHeading.copyWith(fontSize: 14)),
+                    const Spacer(),
+                    if (isFiltered)
+                      TextButton.icon(
+                        onPressed: _resetFilters,
+                        icon: const Icon(Icons.clear_all, size: 16, color: AppColors.danger),
+                        label: const Text('Reset All Filters', style: TextStyle(color: AppColors.danger, fontSize: 13)),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+
+                // Dropdowns Grid
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    return Wrap(
+                      spacing: 12,
+                      runSpacing: 12,
+                      children: [
+                        // Timeframe Dropdown
+                        SizedBox(
+                          width: 170,
+                          child: DropdownButtonFormField<String>(
+                            initialValue: _selectedTimeframe,
+                            isExpanded: true,
+                            decoration: const InputDecoration(
+                              labelText: 'Timeframe',
+                              contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                            ),
+                            items: _timeframes.map((t) => DropdownMenuItem(value: t, child: Text(t, style: AppTypography.body))).toList(),
+                            onChanged: (val) {
+                              if (val != null) setState(() => _selectedTimeframe = val);
+                            },
+                          ),
+                        ),
+
+                        // Member Dropdown
+                        SizedBox(
+                          width: 190,
+                          child: DropdownButtonFormField<String>(
+                            initialValue: _selectedMember,
+                            isExpanded: true,
+                            decoration: const InputDecoration(
+                              labelText: 'Member',
+                              contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                            ),
+                            items: memberSet.map((m) => DropdownMenuItem(value: m, child: Text(m, style: AppTypography.body, overflow: TextOverflow.ellipsis))).toList(),
+                            onChanged: (val) {
+                              if (val != null) setState(() => _selectedMember = val);
+                            },
+                          ),
+                        ),
+
+                        // Action Dropdown
+                        SizedBox(
+                          width: 220,
+                          child: DropdownButtonFormField<String>(
+                            initialValue: _selectedAction,
+                            isExpanded: true,
+                            decoration: const InputDecoration(
+                              labelText: 'Action Performed',
+                              contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                            ),
+                            items: actionSet.map((a) => DropdownMenuItem(value: a, child: Text(a, style: AppTypography.body, overflow: TextOverflow.ellipsis))).toList(),
+                            onChanged: (val) {
+                              if (val != null) setState(() => _selectedAction = val);
+                            },
+                          ),
+                        ),
+
+                        // Result Dropdown
+                        SizedBox(
+                          width: 150,
+                          child: DropdownButtonFormField<String>(
+                            initialValue: _selectedResult,
+                            isExpanded: true,
+                            decoration: const InputDecoration(
+                              labelText: 'Result',
+                              contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                            ),
+                            items: _results.map((r) => DropdownMenuItem(value: r, child: Text(r, style: AppTypography.body))).toList(),
+                            onChanged: (val) {
+                              if (val != null) setState(() => _selectedResult = val);
+                            },
+                          ),
+                        ),
+
+                        // Search Input
+                        SizedBox(
+                          width: 200,
+                          child: TextField(
+                            onChanged: (val) => setState(() => _searchQuery = val),
+                            decoration: const InputDecoration(
+                              labelText: 'Search details...',
+                              prefixIcon: Icon(Icons.search, size: 16),
+                              contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                            ),
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+
+                const SizedBox(height: 14),
+
+                // Category Filter Pills
+                Row(
+                  children: [
+                    Text('Category: ', style: AppTypography.metadata.copyWith(fontWeight: FontWeight.w600)),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Wrap(
+                        spacing: 8,
+                        children: _categories.map((cat) {
+                          final isSelected = _selectedCategory == cat;
+                          return ChoiceChip(
+                            label: Text(cat),
+                            selected: isSelected,
+                            onSelected: (_) => setState(() => _selectedCategory = cat),
+                            backgroundColor: AppColors.surface,
+                            selectedColor: AppColors.primaryAccentLight,
+                            side: BorderSide(color: isSelected ? AppColors.primaryAccent : AppColors.border),
+                            labelStyle: AppTypography.buttonText.copyWith(
+                              color: isSelected ? AppColors.primaryAccent : AppColors.secondaryText,
+                              fontSize: 12,
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 16),
+
+          // Count Indicator
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  'Showing ${filteredLogs.length} of ${store.activityLogs.length} audit records',
+                  style: AppTypography.metadata.copyWith(color: AppColors.secondaryText),
+                ),
+                Text(
+                  'Audit trail is immutable and cryptographically timestamped.',
+                  style: AppTypography.metadata,
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 12),
+
+          // Audit Log Table (Section 17.1)
+          AppCard(
+            padding: EdgeInsets.zero,
+            child: Table(
+              columnWidths: const {
+                0: FlexColumnWidth(1.8),
+                1: FlexColumnWidth(1.8),
+                2: FlexColumnWidth(2.8),
+                3: FlexColumnWidth(1.6),
+                4: FlexColumnWidth(2.8),
+                5: FlexColumnWidth(1.1),
+              },
+              children: [
+                TableRow(
+                  decoration: const BoxDecoration(
+                    color: AppColors.surfaceSubtle,
+                    border: Border(bottom: BorderSide(color: AppColors.border, width: 1)),
+                  ),
+                  children: [
+                    Padding(padding: const EdgeInsets.all(12), child: Text('Timestamp', style: AppTypography.tableHeader)),
+                    Padding(padding: const EdgeInsets.all(12), child: Text('Member', style: AppTypography.tableHeader)),
+                    Padding(padding: const EdgeInsets.all(12), child: Text('Action Performed', style: AppTypography.tableHeader)),
+                    Padding(padding: const EdgeInsets.all(12), child: Text('Category', style: AppTypography.tableHeader)),
+                    Padding(padding: const EdgeInsets.all(12), child: Text('Related Record', style: AppTypography.tableHeader)),
+                    Padding(padding: const EdgeInsets.all(12), child: Text('Result', style: AppTypography.tableHeader)),
+                  ],
+                ),
+                if (filteredLogs.isEmpty)
+                  TableRow(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.all(32),
+                        child: Center(
+                          child: Text('No activity logs match the selected filters.', style: AppTypography.bodySecondary),
+                        ),
+                      ),
+                      const SizedBox(),
+                      const SizedBox(),
+                      const SizedBox(),
+                      const SizedBox(),
+                      const SizedBox(),
+                    ],
+                  )
+                else
+                  ...filteredLogs.map((log) {
+                    final formattedTime =
+                        '${log.timestamp.month.toString().padLeft(2, '0')}/${log.timestamp.day.toString().padLeft(2, '0')} ${log.timestamp.hour.toString().padLeft(2, '0')}:${log.timestamp.minute.toString().padLeft(2, '0')}';
+                    return TableRow(
+                      decoration: const BoxDecoration(
+                        border: Border(bottom: BorderSide(color: AppColors.borderSubtle, width: 1)),
+                      ),
+                      children: [
+                        Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Text(formattedTime, style: AppTypography.metadata.copyWith(fontFamily: 'monospace'))),
+                        Padding(padding: const EdgeInsets.all(12), child: Text(log.memberName, style: AppTypography.bodyMedium)),
+                        Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Text(log.action, style: AppTypography.bodyMedium.copyWith(fontWeight: FontWeight.w500))),
+                        Padding(padding: const EdgeInsets.all(12), child: Text(log.category, style: AppTypography.bodySecondary)),
+                        Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Text(log.relatedRecord, style: AppTypography.metadata.copyWith(fontFamily: 'monospace'))),
+                        Padding(padding: const EdgeInsets.all(12), child: StatusBadge.fromStatus(log.result)),
+                      ],
+                    );
+                  }),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

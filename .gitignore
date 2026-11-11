@@ -1,0 +1,36 @@
+# Dependencies & build artifacts
+node_modules/
+**/node_modules/
+dist/
+build/
+coverage/
+.vercel/
+
+# Environment & cryptographic secrets (NEVER commit real secrets)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+!scripts/test-fixtures/*.pem
+
+# Flutter / Dart build & IDE files
+frontend/.dart_tool/
+frontend/.flutter-plugins
+frontend/.flutter-plugins-dependencies
+frontend/build/
+frontend/windows/flutter/ephemeral/
+frontend/linux/flutter/ephemeral/
+frontend/macos/Flutter/ephemeral/
+**/.packages
+**/.pub-cache/
+
+# Windows installer outputs
+installer/output/
+*.exe
+*.msix
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+*.log

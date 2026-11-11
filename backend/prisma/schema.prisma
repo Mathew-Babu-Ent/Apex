@@ -1,0 +1,811 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+// -------------------------------------------------------------
+// 1. MULTI-TENANCY, IDENTITY & RBAC (8 TABLES)
+// -------------------------------------------------------------
+
+model Company {
+  id               String   @id @default(uuid())
+  name             String
+  legalName        String?  @map("legal_name")
+  crNumber         String?  @map("cr_number") // Bahrain Commercial Registration
+  vatNumber        String?  @map("vat_number") // Bahrain NBR VAT Account Number
+  currency         String   @default("BHD")
+  currencyDecimals Int      @default(3) @map("currency_decimals")
+  country          String   @default("BHR")
+  timezone         String   @default("Asia/Bahrain")
+  address          String?
+  invoiceSettings  Json?    @map("invoice_settings")
+  hasInventory     Boolean  @default(true) @map("has_inventory")
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  memberships        CompanyMembership[]
+  roles              Role[]
+  invitations        Invitation[]
+  accounts           Account[]
+  journalEntries     JournalEntry[]
+  productCategories  ProductCategory[]
+  products           Product[]
+  suppliers          Supplier[]
+  customers          Customer[]
+  posSessions        PosSession[]
+  sales              Sale[]
+  invoices           Invoice[]
+  documentSequences  DocumentSequence[]
+  expenseCategories  ExpenseCategory[]
+  expenses           Expense[]
+  recurringExpenses  RecurringExpense[]
+  purchaseBills      PurchaseBill[]
+  auditLogs          AuditLog[]
+  idempotencyRecords IdempotencyRecord[]
+  outboxEvents       OutboxEvent[]
+
+  @@map("companies")
+}
+
+model User {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  passwordHash String   @map("password_hash")
+  fullName     String   @map("full_name")
+  phone        String?
+  isMfaEnabled Boolean  @default(false) @map("is_mfa_enabled")
+  mfaSecret    String?  @map("mfa_secret")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  memberships       CompanyMembership[]
+  createdJournals   JournalEntry[]      @relation("JournalCreatedBy")
+  reversedJournals  JournalEntry[]      @relation("JournalReversedBy")
+  journalEditAudits JournalEditAudit[]
+  cashierSales      Sale[]              @relation("CashierSales")
+  posSessions       PosSession[]
+  auditLogs         AuditLog[]
+  stockMovements    StockMovement[]     @relation("StockMovementCreatedBy")
+  purchaseBills     PurchaseBill[]
+
+  @@map("users")
+}
+
+enum MembershipStatus {
+  ACTIVE
+  INVITED
+  SUSPENDED
+  EXPIRED
+}
+
+model CompanyMembership {
+  id        String           @id @default(uuid())
+  companyId String           @map("company_id")
+  userId    String           @map("user_id")
+  status    MembershipStatus @default(ACTIVE)
+  expiresAt DateTime?        @map("expires_at") // JIT temporary access (e.g. 60-day external accountant)
+  joinedAt  DateTime         @default(now()) @map("joined_at")
+
+  company Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  user    User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  roles   MembershipRole[]
+
+  @@unique([companyId, userId])
+  @@index([companyId, status])
+  @@map("company_memberships")
+}
+
+model Role {
+  id          String   @id @default(uuid())
+  companyId   String   @map("company_id")
+  name        String
+  description String?
+  colorHex    Int      @default(4937059) @map("color_hex") // 0x4B5563
+  priority    Int      @default(50) // 0 = Owner, 100 = lowest authority
+  isSystem    Boolean  @default(false) @map("is_system")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  company     Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  permissions RolePermission[]
+  memberships MembershipRole[]
+  invitations Invitation[]
+
+  @@unique([companyId, name])
+  @@map("roles")
+}
+
+model Permission {
+  id          String  @id @default(uuid())
+  key         String  @unique // e.g. "sales.create", "accounting.post"
+  category    String // "Sales", "Accounting", "Inventory", etc.
+  label       String
+  description String?
+
+  rolePermissions RolePermission[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId       String @map("role_id")
+  permissionId String @map("permission_id")
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+model MembershipRole {
+  membershipId String @map("membership_id")
+  roleId       String @map("role_id")
+
+  membership CompanyMembership @relation(fields: [membershipId], references: [id], onDelete: Cascade)
+  role       Role              @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@id([membershipId, roleId])
+  @@map("membership_roles")
+}
+
+model Invitation {
+  id                  String    @id @default(uuid())
+  companyId           String    @map("company_id")
+  email               String
+  tokenHash           String    @unique @map("token_hash")
+  roleId              String    @map("role_id")
+  expiresAt           DateTime  @map("expires_at")
+  membershipExpiresAt DateTime? @map("membership_expires_at")
+  usedAt              DateTime? @map("used_at")
+  createdAt           DateTime  @default(now()) @map("created_at")
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  role    Role    @relation(fields: [roleId], references: [id], onDelete: Restrict)
+
+  @@index([companyId, email])
+  @@map("invitations")
+}
+
+// -------------------------------------------------------------
+// 2. ACCOUNTING ENGINE & LEDGER (3 TABLES)
+// -------------------------------------------------------------
+
+enum AccountCategory {
+  ASSET
+  LIABILITY
+  EQUITY
+  REVENUE
+  EXPENSE
+}
+
+enum NormalBalance {
+  DEBIT
+  CREDIT
+}
+
+model Account {
+  id            String          @id @default(uuid())
+  companyId     String          @map("company_id")
+  code          String // e.g. "1010", "4010"
+  name          String
+  category      AccountCategory
+  normalBalance NormalBalance   @map("normal_balance")
+  parentId      String?         @map("parent_id")
+  isActive      Boolean         @default(true) @map("is_active")
+  isSystem      Boolean         @default(false) @map("is_system")
+  createdAt     DateTime        @default(now()) @map("created_at")
+
+  company           Company           @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  parent            Account?          @relation("AccountHierarchy", fields: [parentId], references: [id])
+  children          Account[]         @relation("AccountHierarchy")
+  journalLines      JournalLine[]
+  expenseCategories ExpenseCategory[]
+  purchaseBills     PurchaseBill[]
+
+  @@unique([companyId, code])
+  @@index([companyId, category])
+  @@map("accounts")
+}
+
+enum JournalStatus {
+  DRAFT
+  POSTED
+  REVERSED
+}
+
+model JournalEntry {
+  id              String        @id @default(uuid())
+  companyId       String        @map("company_id")
+  entryNumber     String        @map("entry_number") // JE-2026-0001
+  referenceType   String?       @map("reference_type") // SALE, INVOICE, EXPENSE, MANUAL, REVERSAL, TRANSFER, PURCHASE
+  referenceId     String?       @map("reference_id")
+  transactionDate DateTime      @default(now()) @map("transaction_date") @db.Date
+  postingDate     DateTime      @default(now()) @map("posting_date")
+  description     String
+  status          JournalStatus @default(POSTED)
+  ruleVersion     Int           @default(1) @map("rule_version")
+  createdById     String        @map("created_by")
+  reversedById    String?       @map("reversed_by")
+  reversalPairId  String?       @unique @map("reversal_pair_id")
+  createdAt       DateTime      @default(now()) @map("created_at")
+
+  company       Company            @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  createdBy     User               @relation("JournalCreatedBy", fields: [createdById], references: [id])
+  reversedBy    User?              @relation("JournalReversedBy", fields: [reversedById], references: [id])
+  reversalPair  JournalEntry?      @relation("ReversalPair", fields: [reversalPairId], references: [id])
+  reversedFrom  JournalEntry?      @relation("ReversalPair")
+  lines         JournalLine[]
+  expenses      Expense[]
+  purchaseBills PurchaseBill[]
+  editAudits    JournalEditAudit[]
+
+  @@unique([companyId, entryNumber])
+  @@index([companyId, transactionDate])
+  @@map("journal_entries")
+}
+
+model JournalEditAudit {
+  id               String   @id @default(uuid())
+  journalEntryId   String   @map("journal_entry_id")
+  editedById       String   @map("edited_by_id")
+  timestamp        DateTime @default(now())
+  reasonNote       String   @map("reason_note")
+  previousSnapshot Json     @map("previous_snapshot")
+  newSnapshot      Json     @map("new_snapshot")
+
+  journalEntry JournalEntry @relation(fields: [journalEntryId], references: [id], onDelete: Cascade)
+  editedBy     User         @relation(fields: [editedById], references: [id])
+
+  @@index([journalEntryId, timestamp])
+  @@map("journal_edit_audits")
+}
+
+model JournalLine {
+  id             String  @id @default(uuid())
+  journalEntryId String  @map("journal_entry_id")
+  accountId      String  @map("account_id")
+  debit          Decimal @default(0) @db.Decimal(18, 3)
+  credit         Decimal @default(0) @db.Decimal(18, 3)
+  description    String?
+
+  journalEntry JournalEntry @relation(fields: [journalEntryId], references: [id], onDelete: Cascade)
+  account      Account      @relation(fields: [accountId], references: [id], onDelete: Restrict)
+
+  @@index([accountId])
+  @@index([journalEntryId])
+  @@map("journal_lines")
+}
+
+// -------------------------------------------------------------
+// 3. INVENTORY MANAGEMENT (4 TABLES)
+// -------------------------------------------------------------
+
+model ProductCategory {
+  id        String   @id @default(uuid())
+  companyId String   @map("company_id")
+  name      String
+  parentId  String?  @map("parent_id")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  company  Company           @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  parent   ProductCategory?  @relation("CategoryHierarchy", fields: [parentId], references: [id])
+  children ProductCategory[] @relation("CategoryHierarchy")
+  products Product[]
+
+  @@unique([companyId, name])
+  @@map("product_categories")
+}
+
+model Product {
+  id               String   @id @default(uuid())
+  companyId        String   @map("company_id")
+  categoryId       String?  @map("category_id")
+  name             String
+  sku              String
+  barcode          String?
+  unit             String   @default("pcs")
+  purchaseCost     Decimal  @default(0) @map("purchase_cost") @db.Decimal(18, 3) // Moving AVCO
+  sellingPrice     Decimal  @default(0) @map("selling_price") @db.Decimal(18, 3)
+  stockQuantity    Decimal  @default(0) @map("stock_quantity") @db.Decimal(18, 3)
+  reorderThreshold Decimal  @default(5) @map("reorder_threshold") @db.Decimal(18, 3)
+  taxRate          Decimal  @default(0.10) @map("tax_rate") @db.Decimal(5, 4) // 10% VAT
+  isActive         Boolean  @default(true) @map("is_active")
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  company           Company            @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  category          ProductCategory?   @relation(fields: [categoryId], references: [id])
+  stockMovements    StockMovement[]
+  saleLines         SaleLine[]
+  invoiceLines      InvoiceLine[]
+  purchaseBillItems PurchaseBillItem[]
+
+  @@unique([companyId, sku])
+  @@index([companyId, barcode])
+  @@map("products")
+}
+
+enum StockMovementType {
+  PURCHASE_RECEIPT
+  POS_SALE
+  SALE_RETURN
+  PURCHASE_RETURN
+  MANUAL_ADJUSTMENT
+  DAMAGE_LOSS
+}
+
+model StockMovement {
+  id           String            @id @default(uuid())
+  companyId    String            @map("company_id")
+  productId    String            @map("product_id")
+  movementType StockMovementType @map("movement_type")
+  quantity     Decimal           @db.Decimal(18, 3) // Positive (+in) or Negative (-out)
+  costPerUnit  Decimal           @map("cost_per_unit") @db.Decimal(18, 3)
+  totalCost    Decimal           @map("total_cost") @db.Decimal(18, 3)
+  referenceId  String?           @map("reference_id")
+  supplierId   String?           @map("supplier_id")
+  createdById  String            @map("created_by")
+  timestamp    DateTime          @default(now())
+
+  product   Product   @relation(fields: [productId], references: [id], onDelete: Restrict)
+  supplier  Supplier? @relation(fields: [supplierId], references: [id])
+  createdBy User      @relation("StockMovementCreatedBy", fields: [createdById], references: [id])
+
+  @@index([companyId, productId, timestamp])
+  @@index([supplierId])
+  @@map("stock_movements")
+}
+
+model Supplier {
+  id            String   @id @default(uuid())
+  companyId     String   @map("company_id")
+  name          String
+  contactPerson String?  @map("contact_person")
+  email         String?
+  phone         String?
+  vatNumber     String?  @map("vat_number")
+  address       String?
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  company        Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  expenses       Expense[]
+  purchaseBills  PurchaseBill[]
+  stockMovements StockMovement[]
+
+  @@map("suppliers")
+}
+
+// -------------------------------------------------------------
+// 4. POS, SALES & CUSTOMERS (5 TABLES)
+// -------------------------------------------------------------
+
+model Customer {
+  id        String   @id @default(uuid())
+  companyId String   @map("company_id")
+  name      String
+  email     String?
+  phone     String?
+  crNumber  String?  @map("cr_number")
+  vatNumber String?  @map("vat_number")
+  address   String?
+  createdAt DateTime @default(now()) @map("created_at")
+
+  company  Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  sales    Sale[]
+  invoices Invoice[]
+
+  @@map("customers")
+}
+
+enum PosSessionStatus {
+  OPEN
+  CLOSED
+}
+
+model PosSession {
+  id             String           @id @default(uuid())
+  companyId      String           @map("company_id")
+  cashierId      String           @map("cashier_id")
+  openingFloat   Decimal          @map("opening_float") @db.Decimal(18, 3)
+  closingCash    Decimal?         @map("closing_cash") @db.Decimal(18, 3)
+  expectedCash   Decimal?         @map("expected_cash") @db.Decimal(18, 3)
+  cashDifference Decimal?         @map("cash_difference") @db.Decimal(18, 3)
+  status         PosSessionStatus @default(OPEN)
+  openedAt       DateTime         @default(now()) @map("opened_at")
+  closedAt       DateTime?        @map("closed_at")
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  cashier User    @relation(fields: [cashierId], references: [id])
+  sales   Sale[]
+
+  @@index([companyId, status])
+  @@map("pos_sessions")
+}
+
+enum SaleStatus {
+  COMPLETED
+  VOIDED
+  PARTIALLY_REFUNDED
+  REFUNDED
+}
+
+model Sale {
+  id             String     @id @default(uuid())
+  companyId      String     @map("company_id")
+  sessionId      String?    @map("session_id")
+  customerId     String?    @map("customer_id")
+  receiptNumber  String     @map("receipt_number") // REC-2026-0001
+  subtotal       Decimal    @db.Decimal(18, 3)
+  discountTotal  Decimal    @default(0) @map("discount_total") @db.Decimal(18, 3)
+  taxTotal       Decimal    @map("tax_total") @db.Decimal(18, 3) // 10% VAT
+  total          Decimal    @db.Decimal(18, 3)
+  status         SaleStatus @default(COMPLETED)
+  cashierId      String     @map("cashier_id")
+  idempotencyKey String?    @unique @map("idempotency_key")
+  createdAt      DateTime   @default(now()) @map("created_at")
+
+  company  Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  session  PosSession?   @relation(fields: [sessionId], references: [id])
+  customer Customer?     @relation(fields: [customerId], references: [id])
+  cashier  User          @relation("CashierSales", fields: [cashierId], references: [id])
+  lines    SaleLine[]
+  payments SalePayment[]
+  invoice  Invoice?
+
+  @@unique([companyId, receiptNumber])
+  @@index([companyId, createdAt])
+  @@map("sales")
+}
+
+model SaleLine {
+  id        String  @id @default(uuid())
+  saleId    String  @map("sale_id")
+  productId String  @map("product_id")
+  quantity  Decimal @db.Decimal(18, 3)
+  unitPrice Decimal @map("unit_price") @db.Decimal(18, 3)
+  costPrice Decimal @map("cost_price") @db.Decimal(18, 3) // Cost snapshot for COGS
+  discount  Decimal @default(0) @db.Decimal(18, 3)
+  taxRate   Decimal @default(0.10) @map("tax_rate") @db.Decimal(5, 4)
+  taxAmount Decimal @map("tax_amount") @db.Decimal(18, 3)
+  lineTotal Decimal @map("line_total") @db.Decimal(18, 3)
+
+  sale    Sale    @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id])
+
+  @@map("sale_lines")
+}
+
+model SalePayment {
+  id            String   @id @default(uuid())
+  saleId        String   @map("sale_id")
+  paymentMethod String   @map("payment_method") // CASH, CARD, BENEFIT_PAY, CREDIT
+  amount        Decimal  @db.Decimal(18, 3)
+  reference     String?
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  sale Sale @relation(fields: [saleId], references: [id], onDelete: Cascade)
+
+  @@map("sale_payments")
+}
+
+// -------------------------------------------------------------
+// 5. INVOICING & SEQUENCES (3 TABLES)
+// -------------------------------------------------------------
+
+enum InvoiceStatus {
+  DRAFT
+  ISSUED
+  PARTIALLY_PAID
+  PAID
+  OVERDUE
+  CANCELLED
+}
+
+model Invoice {
+  id            String        @id @default(uuid())
+  companyId     String        @map("company_id")
+  saleId        String?       @unique @map("sale_id")
+  customerId    String        @map("customer_id")
+  invoiceNumber String        @map("invoice_number") // INV-2026-0001
+  issueDate     DateTime      @default(now()) @map("issue_date") @db.Date
+  dueDate       DateTime      @map("due_date") @db.Date
+  subtotal      Decimal       @db.Decimal(18, 3)
+  taxTotal      Decimal       @map("tax_total") @db.Decimal(18, 3)
+  total         Decimal       @db.Decimal(18, 3)
+  amountPaid    Decimal       @default(0) @map("amount_paid") @db.Decimal(18, 3)
+  status        InvoiceStatus @default(ISSUED)
+  pdfUrl        String?       @map("pdf_url")
+  createdAt     DateTime      @default(now()) @map("created_at")
+
+  company  Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  sale     Sale?         @relation(fields: [saleId], references: [id])
+  customer Customer      @relation(fields: [customerId], references: [id])
+  lines    InvoiceLine[]
+
+  @@unique([companyId, invoiceNumber])
+  @@index([companyId, status])
+  @@map("invoices")
+}
+
+model InvoiceLine {
+  id          String  @id @default(uuid())
+  invoiceId   String  @map("invoice_id")
+  productId   String? @map("product_id")
+  description String
+  quantity    Decimal @db.Decimal(18, 3)
+  unitPrice   Decimal @map("unit_price") @db.Decimal(18, 3)
+  taxRate     Decimal @default(0.10) @map("tax_rate") @db.Decimal(5, 4)
+  taxAmount   Decimal @map("tax_amount") @db.Decimal(18, 3)
+  lineTotal   Decimal @map("line_total") @db.Decimal(18, 3)
+
+  invoice Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  product Product? @relation(fields: [productId], references: [id])
+
+  @@map("invoice_lines")
+}
+
+model DocumentSequence {
+  id           String @id @default(uuid())
+  companyId    String @map("company_id")
+  docType      String @map("doc_type") // INVOICE, RECEIPT, JOURNAL_ENTRY
+  year         Int
+  currentValue Int    @default(0) @map("current_value")
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, docType, year])
+  @@map("document_sequences")
+}
+
+// -------------------------------------------------------------
+// 6. EXPENSE & PURCHASES MANAGEMENT (4 TABLES)
+// -------------------------------------------------------------
+
+enum BillStatus {
+  DRAFT
+  PENDING
+  PAID
+  OVERDUE
+  CANCELLED
+}
+
+enum PaymentSource {
+  CASH
+  BANK
+  CREDIT
+}
+
+enum RecurringFrequency {
+  DAILY
+  WEEKLY
+  MONTHLY
+  QUARTERLY
+  YEARLY
+}
+
+enum RecurringStatus {
+  ACTIVE
+  PAUSED
+  CANCELLED
+}
+
+model ExpenseCategory {
+  id               String  @id @default(uuid())
+  companyId        String  @map("company_id")
+  name             String
+  defaultAccountId String? @map("default_account_id")
+
+  company           Company            @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  defaultAccount    Account?           @relation(fields: [defaultAccountId], references: [id])
+  expenses          Expense[]
+  recurringExpenses RecurringExpense[]
+
+  @@unique([companyId, name])
+  @@map("expense_categories")
+}
+
+model Expense {
+  id             String   @id @default(uuid())
+  companyId      String   @map("company_id")
+  categoryId     String   @map("category_id")
+  supplierId     String?  @map("supplier_id")
+  journalEntryId String?  @map("journal_entry_id")
+  amount         Decimal  @db.Decimal(18, 3)
+  taxAmount      Decimal  @default(0) @map("tax_amount") @db.Decimal(18, 3)
+  total          Decimal  @db.Decimal(18, 3)
+  paymentMethod  String   @map("payment_method") // CASH, BANK_TRANSFER, PETTY_CASH
+  expenseDate    DateTime @default(now()) @map("expense_date") @db.Date
+  description    String
+  receiptUrl     String?  @map("receipt_url")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  company      Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  category     ExpenseCategory @relation(fields: [categoryId], references: [id])
+  supplier     Supplier?       @relation(fields: [supplierId], references: [id])
+  journalEntry JournalEntry?   @relation(fields: [journalEntryId], references: [id])
+
+  @@index([companyId, expenseDate])
+  @@map("expenses")
+}
+
+model RecurringExpense {
+  id              String             @id @default(uuid())
+  companyId       String             @map("company_id")
+  title           String
+  categoryId      String             @map("category_id")
+  description     String
+  amount          Decimal            @db.Decimal(18, 3)
+  taxRate         Decimal            @default(0.10) @map("tax_rate") @db.Decimal(5, 4)
+  paymentSource   PaymentSource      @default(BANK) @map("payment_source")
+  frequency       RecurringFrequency @default(MONTHLY)
+  lastExpenseDate DateTime?          @map("last_expense_date") @db.Date
+  nextExpenseDate DateTime           @map("next_expense_date") @db.Date
+  status          RecurringStatus    @default(ACTIVE)
+  createdAt       DateTime           @default(now()) @map("created_at")
+  updatedAt       DateTime           @updatedAt @map("updated_at")
+
+  company  Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  category ExpenseCategory @relation(fields: [categoryId], references: [id])
+
+  @@index([companyId, status, nextExpenseDate])
+  @@map("recurring_expenses")
+}
+
+model PurchaseBill {
+  id               String        @id @default(uuid())
+  companyId        String        @map("company_id")
+  billNumber       String        @map("bill_number") // e.g. BILL-2026-0001
+  supplierId       String        @map("supplier_id")
+  billDate         DateTime      @default(now()) @map("bill_date") @db.Date
+  dueDate          DateTime      @map("due_date") @db.Date
+  subtotal         Decimal       @db.Decimal(18, 3)
+  taxAmount        Decimal       @default(0) @map("tax_amount") @db.Decimal(18, 3)
+  totalAmount      Decimal       @map("total_amount") @db.Decimal(18, 3)
+  paidAmount       Decimal       @default(0) @map("paid_amount") @db.Decimal(18, 3)
+  status           BillStatus    @default(PENDING)
+  paymentSource    PaymentSource @default(CREDIT) @map("payment_source")
+  expenseAccountId String?       @map("expense_account_id")
+  journalEntryId   String?       @map("journal_entry_id")
+  createdById      String        @map("created_by")
+  notes            String?
+  createdAt        DateTime      @default(now()) @map("created_at")
+  updatedAt        DateTime      @updatedAt @map("updated_at")
+
+  company        Company            @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  supplier       Supplier           @relation(fields: [supplierId], references: [id])
+  createdBy      User               @relation(fields: [createdById], references: [id])
+  expenseAccount Account?           @relation(fields: [expenseAccountId], references: [id])
+  journalEntry   JournalEntry?      @relation(fields: [journalEntryId], references: [id])
+  items          PurchaseBillItem[]
+
+  @@unique([companyId, billNumber])
+  @@index([companyId, status])
+  @@index([companyId, billDate])
+  @@map("purchase_bills")
+}
+
+model PurchaseBillItem {
+  id             String  @id @default(uuid())
+  purchaseBillId String  @map("purchase_bill_id")
+  productId      String? @map("product_id")
+  description    String
+  quantity       Decimal @db.Decimal(18, 3)
+  unitCost       Decimal @map("unit_cost") @db.Decimal(18, 3)
+  taxRate        Decimal @default(0.10) @map("tax_rate") @db.Decimal(5, 4)
+  taxAmount      Decimal @default(0) @map("tax_amount") @db.Decimal(18, 3)
+  lineTotal      Decimal @map("line_total") @db.Decimal(18, 3)
+
+  purchaseBill PurchaseBill @relation(fields: [purchaseBillId], references: [id], onDelete: Cascade)
+  product      Product?     @relation(fields: [productId], references: [id])
+
+  @@map("purchase_bill_items")
+}
+
+// -------------------------------------------------------------
+// 7. AUDITING & INFRASTRUCTURE (3 TABLES)
+// -------------------------------------------------------------
+
+model AuditLog {
+  id            String   @id @default(uuid())
+  companyId     String   @map("company_id")
+  userId        String?  @map("user_id")
+  action        String // SALE_CREATED, JOURNAL_REVERSED, PRICE_CHANGED
+  entityType    String   @map("entity_type") // Product, Sale, JournalEntry
+  entityId      String   @map("entity_id")
+  previousState Json?    @map("previous_state")
+  newState      Json?    @map("new_state")
+  ipAddress     String?  @map("ip_address")
+  timestamp     DateTime @default(now())
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  user    User?   @relation(fields: [userId], references: [id])
+
+  @@index([companyId, timestamp])
+  @@map("audit_logs")
+}
+
+model IdempotencyRecord {
+  id             String   @id @default(uuid())
+  companyId      String   @map("company_id")
+  idempotencyKey String   @map("idempotency_key")
+  requestPath    String   @map("request_path")
+  responseCode   Int      @map("response_code")
+  responseBody   Json     @map("response_body")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, idempotencyKey])
+  @@index([createdAt])
+  @@map("idempotency_records")
+}
+
+model OutboxEvent {
+  id           String   @id @default(uuid())
+  companyId    String   @map("company_id")
+  eventType    String   @map("event_type") // INVOICE_GENERATED, WHATSAPP_RECEIPT
+  payload      Json
+  status       String   @default("PENDING") // PENDING, PROCESSING, COMPLETED, FAILED
+  retryCount   Int      @default(0) @map("retry_count")
+  errorMessage String?  @map("error_message")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([status, createdAt])
+  @@map("outbox_events")
+}
+
+// -------------------------------------------------------------
+// 7. PLATFORM SUPER ADMIN & DESKTOP RELEASE MANAGEMENT
+// -------------------------------------------------------------
+
+model PlatformAdmin {
+  id           String    @id @default(uuid())
+  email        String    @unique
+  fullName     String    @map("full_name")
+  passwordHash String    @map("password_hash")
+  isMfaEnabled Boolean   @default(false) @map("is_mfa_enabled")
+  mfaSecret    String?   @map("mfa_secret")
+  isActive     Boolean   @default(true) @map("is_active")
+  lastLoginAt  DateTime? @map("last_login_at")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  publishedReleases AppRelease[]
+
+  @@map("platform_admins")
+}
+
+enum ReleaseSeverity {
+  OPTIONAL
+  RECOMMENDED
+  CRITICAL
+}
+
+model AppRelease {
+  id                 String          @id @default(uuid())
+  platform           String          @default("windows") // windows, macos, web
+  version            String // SemVer e.g. "1.0.1"
+  minRequiredVersion String          @map("min_required_version")
+  severity           ReleaseSeverity @default(OPTIONAL)
+  graceHours         Int             @default(72) @map("grace_hours")
+  lockAfterUtc       DateTime?       @map("lock_after_utc")
+  downloadUrl        String          @map("download_url")
+  sha256             String
+  signature          String // Ed25519 signature over canonical release payload
+  releaseNotes       String?         @map("release_notes")
+  isActive           Boolean         @default(true) @map("is_active")
+  publishedAt        DateTime        @default(now()) @map("published_at")
+  publishedById      String?         @map("published_by_id")
+
+  publishedBy PlatformAdmin? @relation(fields: [publishedById], references: [id], onDelete: SetNull)
+
+  @@unique([platform, version])
+  @@index([platform, isActive, publishedAt])
+  @@map("app_releases")
+}

@@ -1,0 +1,183 @@
+name: Apex CI & Signed Windows V1 Release Pipeline
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - 'v*.*.*'
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release SemVer (e.g. 1.0.1)'
+        required: true
+        default: '1.0.0'
+      severity:
+        description: 'Update urgency policy'
+        type: choice
+        options:
+          - OPTIONAL
+          - RECOMMENDED
+          - CRITICAL
+        default: RECOMMENDED
+      grace_hours:
+        description: 'Hours before CRITICAL lock triggers (default 72 = 3 days)'
+        required: false
+        default: '72'
+      release_notes:
+        description: 'Short changelog shown to customers in the update banner'
+        required: false
+        default: 'Stability improvements and security hardening.'
+
+permissions:
+  contents: write
+
+jobs:
+  backend-and-admin:
+    name: Backend & Admin Control Room Verification
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install, Generate Prisma, Build & Test Backend
+        working-directory: backend
+        run: |
+          npm ci
+          npx prisma generate
+          npm run build
+          npx vitest run src/core/math/decimal.util.test.ts tests/unit
+
+      - name: Build & Lint Admin Control Room
+        working-directory: admin-panel
+        run: |
+          npm ci
+          npm run build
+          npm run lint
+
+      - name: Verify Deduplicated Web Testing Tests
+        working-directory: web-testing
+        run: |
+          npm ci
+          npm run test:backend
+          npm run test:integration
+
+  flutter-verify:
+    name: Flutter Static Analysis & Unit Tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          flutter-version: '3.47.x'
+          cache: true
+
+      - name: Analyze & Test Flutter App
+        working-directory: frontend
+        run: |
+          flutter pub get
+          flutter analyze --no-fatal-infos
+          flutter test
+
+  windows-release:
+    name: Build, Sign & Publish ApexSetup Installer
+    needs: [backend-and-admin, flutter-verify]
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          flutter-version: '3.47.x'
+          cache: true
+
+      - name: Resolve Release Metadata
+        id: meta
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $ver = "${{ inputs.version }}".TrimStart('v')
+            $sev = "${{ inputs.severity }}"
+            $grace = "${{ inputs.grace_hours }}"
+            $notes = "${{ inputs.release_notes }}"
+          } else {
+            $ver = "${{ github.ref_name }}".TrimStart('v')
+            $msg = (git log -1 --pretty=%B).Trim()
+            if ($msg -match '\[CRITICAL\]') { $sev = 'CRITICAL' }
+            elseif ($msg -match '\[RECOMMENDED\]') { $sev = 'RECOMMENDED' }
+            else { $sev = 'OPTIONAL' }
+            $grace = '72'
+            $notes = $msg
+          }
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=v$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "severity=$sev" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "grace_hours=$grace" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          $eof = "APEX_NOTES_EOF"
+          "notes<<$eof" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          $notes | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          $eof | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Build Flutter Windows Release
+        working-directory: frontend
+        shell: pwsh
+        run: |
+          flutter pub get
+          flutter build windows --release --build-name=${{ steps.meta.outputs.version }} `
+            --dart-define=APEX_API_BASE_URL=${{ secrets.APEX_API_BASE_URL }} `
+            --dart-define=APEX_RELEASE_PUBLIC_KEY=${{ secrets.APEX_RELEASE_PUBLIC_KEY }}
+
+      - name: Compile Inno Setup Installer (ApexSetup.exe)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc "/DAppVersion=${{ steps.meta.outputs.version }}" installer\apex.iss
+
+      - name: Sign Release Manifest (Ed25519 + SHA-256)
+        env:
+          APEX_RELEASE_PRIVATE_KEY: ${{ secrets.APEX_RELEASE_PRIVATE_KEY }}
+          APEX_ADMIN_API_KEY: ${{ secrets.APEX_ADMIN_API_KEY }}
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $url = "https://github.com/${{ github.repository }}/releases/download/$tag/ApexSetup-$ver.exe"
+          $publishArgs = @()
+          if ("${{ secrets.APEX_API_BASE_URL }}" -and "${{ secrets.APEX_ADMIN_API_KEY }}") {
+            $publishArgs = @('--publish-url', "${{ secrets.APEX_API_BASE_URL }}")
+          }
+          node scripts/sign-release.mjs `
+            --file "installer/output/ApexSetup-$ver.exe" `
+            --version "$ver" `
+            --min-required "$ver" `
+            --severity "${{ steps.meta.outputs.severity }}" `
+            --grace-hours "${{ steps.meta.outputs.grace_hours }}" `
+            --url "$url" `
+            --notes "${{ steps.meta.outputs.notes }}" `
+            --out "installer/output/manifest.json" `
+            @publishArgs
+
+      - name: Publish Installer & Signed Manifest to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "Apex Financial OS ${{ steps.meta.outputs.tag }}"
+          body: "${{ steps.meta.outputs.notes }}"
+          files: |
+            installer/output/ApexSetup-${{ steps.meta.outputs.version }}.exe
+            installer/output/manifest.json

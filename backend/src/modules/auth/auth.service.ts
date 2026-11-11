@@ -1,0 +1,433 @@
+import bcrypt from 'bcrypt';
+import { authenticator } from 'otplib';
+import qrcode from 'qrcode';
+import { rawPrisma } from '../../core/database/prisma.client.js';
+import { AppError, BadRequestError, ConflictError, ForbiddenError, UnauthorizedError } from '../../core/errors/app.error.js';
+import { RegisterCompanyInput, LoginInput } from './auth.schemas.js';
+import { STANDARD_BAHRAIN_ACCOUNTS } from '../../core/constants/bahrain-accounts.constant.js';
+
+export class AuthService {
+  /**
+   * Register a new company and primary owner atomically.
+   */
+  static async registerCompany(input: RegisterCompanyInput) {
+    const existingUser = await rawPrisma.user.findUnique({
+      where: { email: input.ownerEmail.toLowerCase() },
+    });
+
+    if (existingUser) {
+      throw new ConflictError('A user with this email address already exists.');
+    }
+
+    const passwordHash = await bcrypt.hash(input.ownerPassword, 10);
+    const currentYear = new Date().getFullYear();
+
+    return rawPrisma.$transaction(async (tx) => {
+      // 1. Create Company
+      const company = await tx.company.create({
+        data: {
+          name: input.companyName,
+          legalName: input.legalName || input.companyName,
+          crNumber: input.crNumber,
+          vatNumber: input.vatNumber,
+          address: input.address,
+          currency: 'BHD',
+          currencyDecimals: 3,
+          country: 'BHR',
+          timezone: 'Asia/Bahrain',
+          hasInventory: true,
+        },
+      });
+
+      // 2. Create Owner User
+      const user = await tx.user.create({
+        data: {
+          email: input.ownerEmail.toLowerCase(),
+          passwordHash,
+          fullName: input.ownerFullName,
+          phone: input.ownerPhone,
+          isMfaEnabled: false,
+        },
+      });
+
+      // 3. Create Company Membership
+      const membership = await tx.companyMembership.create({
+        data: {
+          companyId: company.id,
+          userId: user.id,
+          status: 'ACTIVE',
+        },
+      });
+
+      // 4. Create Standard Chart of Accounts
+      for (const acc of STANDARD_BAHRAIN_ACCOUNTS) {
+        await tx.account.create({
+          data: {
+            companyId: company.id,
+            code: acc.code,
+            name: acc.name,
+            category: acc.category,
+            normalBalance: acc.normalBalance,
+            isSystem: acc.isSystem,
+          },
+        });
+      }
+
+      // 5. Fetch System Permissions and create Owner Role
+      const permissions = await tx.permission.findMany();
+
+      const ownerRole = await tx.role.create({
+        data: {
+          companyId: company.id,
+          name: 'Owner',
+          description: 'Full administrative ownership and company management',
+          priority: 0,
+          colorHex: 4937059, // Indigo
+          isSystem: true,
+          permissions: {
+            create: permissions.map((p) => ({ permissionId: p.id })),
+          },
+        },
+      });
+
+      // Also create default template roles (Cashier, Accountant, Manager)
+      const cashierPerms = permissions.filter((p) =>
+        ['sales.view', 'sales.create', 'sales.discount', 'invoicing.view', 'invoicing.create', 'inventory.view'].includes(p.key)
+      );
+      await tx.role.create({
+        data: {
+          companyId: company.id,
+          name: 'Cashier',
+          description: 'Frontline sales and customer checkout',
+          priority: 50,
+          colorHex: 1096065, // Green
+          isSystem: true,
+          permissions: {
+            create: cashierPerms.map((p) => ({ permissionId: p.id })),
+          },
+        },
+      });
+
+      const accountantPerms = permissions.filter(
+        (p) =>
+          p.category === 'Accounting' ||
+          p.category === 'Invoicing' ||
+          p.category === 'Purchases' ||
+          p.category === 'Expenses' ||
+          p.key.startsWith('analytics.')
+      );
+      await tx.role.create({
+        data: {
+          companyId: company.id,
+          name: 'Accountant',
+          description: 'Accounting ledger, purchases, expenses, and financial reports',
+          priority: 30,
+          colorHex: 3900150, // Blue
+          isSystem: true,
+          permissions: {
+            create: accountantPerms.map((p) => ({ permissionId: p.id })),
+          },
+        },
+      });
+
+      // 6. Assign Owner Role to membership
+      await tx.membershipRole.create({
+        data: {
+          membershipId: membership.id,
+          roleId: ownerRole.id,
+        },
+      });
+
+      // 7. Initialize Document Sequences
+      for (const docType of ['INVOICE', 'RECEIPT', 'JOURNAL_ENTRY', 'PURCHASE_BILL']) {
+        await tx.documentSequence.create({
+          data: {
+            companyId: company.id,
+            docType,
+            year: currentYear,
+            currentValue: 0,
+          },
+        });
+      }
+
+      // 8. Audit Log
+      await tx.auditLog.create({
+        data: {
+          companyId: company.id,
+          userId: user.id,
+          action: 'COMPANY_REGISTERED',
+          entityType: 'Company',
+          entityId: company.id,
+          newState: { companyName: company.name, ownerEmail: user.email },
+        },
+      });
+
+      return {
+        company: {
+          id: company.id,
+          name: company.name,
+          currency: company.currency,
+          vatNumber: company.vatNumber,
+        },
+        user: {
+          id: user.id,
+          email: user.email,
+          fullName: user.fullName,
+        },
+      };
+    });
+  }
+
+  /**
+   * Authenticate user with password and return membership & permissions.
+   */
+  static async login(input: LoginInput) {
+    const user = await rawPrisma.user.findUnique({
+      where: { email: input.email.toLowerCase() },
+      include: {
+        memberships: {
+          include: {
+            company: true,
+            roles: {
+              include: {
+                role: {
+                  include: {
+                    permissions: {
+                      include: {
+                        permission: true,
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    if (!user) {
+      throw new UnauthorizedError('Invalid email or password.');
+    }
+
+    const isMatch = await bcrypt.compare(input.password, user.passwordHash);
+    if (!isMatch) {
+      throw new UnauthorizedError('Invalid email or password.');
+    }
+
+    // Enforce TOTP MFA whenever enabled AND backed by an enrolled secret (STRIDE: Spoofing).
+    if (user.isMfaEnabled && user.mfaSecret) {
+      if (!input.totpCode) {
+        throw new UnauthorizedError('Two-factor authentication code (totpCode) is required.');
+      }
+      const isTotpValid = authenticator.check(input.totpCode, user.mfaSecret);
+      if (!isTotpValid) {
+        throw new UnauthorizedError('Invalid two-factor authentication code.');
+      }
+    }
+
+    if (user.memberships.length === 0) {
+      throw new ForbiddenError('You do not belong to any active company workspace.');
+    }
+
+    // Determine target company membership
+    let targetMembership = user.memberships[0];
+
+    if (input.companyId) {
+      const found = user.memberships.find((m) => m.companyId === input.companyId);
+      if (!found) {
+        throw new ForbiddenError('You do not have access to the requested company.');
+      }
+      targetMembership = found;
+    } else if (user.memberships.length > 1) {
+      // Return multiple companies for selection
+      return {
+        requiresCompanySelection: true,
+        companies: user.memberships.map((m) => ({
+          companyId: m.company.id,
+          name: m.company.name,
+          crNumber: m.company.crNumber,
+        })),
+      };
+    }
+
+    // Verify membership status & JIT Expiration
+    if (targetMembership.status !== 'ACTIVE') {
+      throw new ForbiddenError(`Company membership is ${targetMembership.status.toLowerCase()}. Access denied.`);
+    }
+
+    if (targetMembership.expiresAt && targetMembership.expiresAt < new Date()) {
+      throw new ForbiddenError(
+        `Your temporary access to ${targetMembership.company.name} expired on ${targetMembership.expiresAt.toISOString().split('T')[0]}.`
+      );
+    }
+
+    // Resolve roles and permissions
+    const roles: string[] = [];
+    const permissions = new Set<string>();
+
+    for (const mr of targetMembership.roles) {
+      roles.push(mr.role.name);
+      for (const rp of mr.role.permissions) {
+        permissions.add(rp.permission.key);
+      }
+    }
+
+    return {
+      requiresCompanySelection: false,
+      user: {
+        id: user.id,
+        email: user.email,
+        fullName: user.fullName,
+        isMfaEnabled: user.isMfaEnabled,
+      },
+      company: {
+        id: targetMembership.company.id,
+        name: targetMembership.company.name,
+        currency: targetMembership.company.currency,
+        currencyDecimals: targetMembership.company.currencyDecimals,
+        vatNumber: targetMembership.company.vatNumber,
+      },
+      roles,
+      permissions: Array.from(permissions),
+      expiresAt: targetMembership.expiresAt,
+    };
+  }
+
+  /**
+   * Setup TOTP MFA for a user.
+   * Requires current TOTP code before rotating an already-active MFA secret (STRIDE: Tampering).
+   */
+  static async setupMfa(userId: string, currentTotpCode?: string) {
+    const user = await rawPrisma.user.findUnique({ where: { id: userId } });
+    if (!user) throw new BadRequestError('User not found.');
+
+    if (user.isMfaEnabled && user.mfaSecret) {
+      if (!currentTotpCode || !authenticator.check(currentTotpCode, user.mfaSecret)) {
+        throw new ForbiddenError('Valid current TOTP code is required to reconfigure active MFA.');
+      }
+    }
+
+    const secret = authenticator.generateSecret();
+    const otpauth = authenticator.keyuri(user.email, 'Apex Business OS', secret);
+    const qrCodeUrl = await qrcode.toDataURL(otpauth);
+
+    // Save secret temporarily pending verification
+    await rawPrisma.user.update({
+      where: { id: userId },
+      data: { mfaSecret: secret },
+    });
+
+    return {
+      secret,
+      qrCodeUrl,
+    };
+  }
+
+  /**
+   * Verify TOTP token and enable MFA.
+   */
+  static async verifyMfa(userId: string, token: string) {
+    const user = await rawPrisma.user.findUnique({ where: { id: userId } });
+    if (!user || !user.mfaSecret) {
+      throw new BadRequestError('MFA has not been initiated. Please setup MFA first.');
+    }
+
+    const isValid = authenticator.check(token, user.mfaSecret);
+    if (!isValid) {
+      throw new BadRequestError('Invalid TOTP verification code.');
+    }
+
+    await rawPrisma.user.update({
+      where: { id: userId },
+      data: { isMfaEnabled: true },
+    });
+
+    return { success: true, message: 'MFA successfully activated.' };
+  }
+
+  /**
+   * Update current user profile.
+   */
+  static async updateProfile(userId: string, input: { fullName?: string; phone?: string }) {
+    const user = await rawPrisma.user.update({
+      where: { id: userId },
+      data: {
+        ...(input.fullName ? { fullName: input.fullName } : {}),
+        ...(input.phone !== undefined ? { phone: input.phone } : {}),
+      },
+      select: {
+        id: true,
+        email: true,
+        fullName: true,
+        phone: true,
+        isMfaEnabled: true,
+        createdAt: true,
+        updatedAt: true,
+      },
+    });
+
+    return { user };
+  }
+
+  /**
+   * Get company details and invoice settings.
+   */
+  static async getCompanySettings(companyId: string) {
+    const company = await rawPrisma.company.findUnique({
+      where: { id: companyId },
+      select: {
+        id: true,
+        name: true,
+        legalName: true,
+        crNumber: true,
+        vatNumber: true,
+        currency: true,
+        currencyDecimals: true,
+        country: true,
+        timezone: true,
+        address: true,
+        invoiceSettings: true,
+        createdAt: true,
+        updatedAt: true,
+      },
+    });
+
+    if (!company) {
+      throw new BadRequestError('Company not found.');
+    }
+
+    return { company };
+  }
+
+  /**
+   * Update company settings and invoice configuration.
+   */
+  static async updateCompanySettings(
+    companyId: string,
+    input: {
+      name?: string;
+      legalName?: string;
+      crNumber?: string;
+      vatNumber?: string;
+      address?: string;
+      timezone?: string;
+      invoiceSettings?: any;
+    }
+  ) {
+    const company = await rawPrisma.company.update({
+      where: { id: companyId },
+      data: {
+        ...(input.name ? { name: input.name } : {}),
+        ...(input.legalName !== undefined ? { legalName: input.legalName } : {}),
+        ...(input.crNumber !== undefined ? { crNumber: input.crNumber } : {}),
+        ...(input.vatNumber !== undefined ? { vatNumber: input.vatNumber } : {}),
+        ...(input.address !== undefined ? { address: input.address } : {}),
+        ...(input.timezone ? { timezone: input.timezone } : {}),
+        ...(input.invoiceSettings !== undefined ? { invoiceSettings: input.invoiceSettings } : {}),
+      },
+    });
+
+    return { company };
+  }
+}
