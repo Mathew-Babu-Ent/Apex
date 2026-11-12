@@ -381,9 +381,10 @@ describe.sequential('Phase 8: End-to-End MVP System Verification Workflow', () =
     expect(dash.financialSummary.grossRevenue).toBe(70.0);
     expect(dash.financialSummary.costOfGoodsSold).toBe(8.0);
     expect(dash.financialSummary.netProfit).toBe(62.0);
-    expect(dash.liquidity.cashOnHand).toBe(10.0);
+    // Step 3 initial stock purchase (40 * 2.000 = 80.000 BHD Cash out) + Step 5 POS Cash sale (10.000 BHD Cash in) = -70.000 BHD
+    expect(dash.liquidity.cashOnHand).toBe(-70.0);
     expect(dash.liquidity.bankBalance).toBe(12.0);
-    expect(dash.liquidity.totalCashLiquidity).toBe(22.0);
+    expect(dash.liquidity.totalCashLiquidity).toBe(-58.0);
     expect(dash.liquidity.accountsReceivable).toBe(55.0); // From unpaid invoice
     expect(dash.salesMetrics.salesCount).toBe(1);
     expect(dash.topSellingProducts.length).toBeGreaterThanOrEqual(1);

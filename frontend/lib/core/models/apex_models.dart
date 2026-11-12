@@ -389,6 +389,7 @@ class AccountModel {
   String normalBalance;
   double currentBalance;
   final bool isActive;
+  final bool isSystem;
   final DateTime createdAt;
 
   AccountModel({
@@ -400,6 +401,7 @@ class AccountModel {
     required this.normalBalance,
     required this.currentBalance,
     this.isActive = true,
+    this.isSystem = false,
     DateTime? createdAt,
   })  : id = id ?? 'ACC-$code',
         createdAt = createdAt ?? DateTime.now();
@@ -417,6 +419,7 @@ class AccountModel {
       normalBalance: nbRaw == 'CREDIT' ? 'Credit' : 'Debit',
       currentBalance: _toDouble(json['balance'] ?? json['currentBalance']),
       isActive: json['isActive'] != false,
+      isSystem: json['isSystem'] == true,
       createdAt: _toDate(json['createdAt']),
     );
   }
@@ -498,18 +501,32 @@ class JournalEntryModel {
             .map(JournalLineModel.fromJson)
             .toList()
         : <JournalLineModel>[];
+    final auditsList = (json['editAudits'] is List)
+        ? (json['editAudits'] as List)
+            .whereType<Map<String, dynamic>>()
+            .map((a) {
+              final ed = a['editedBy'] is Map ? a['editedBy'] as Map<String, dynamic> : null;
+              return JournalEditRecord(
+                editedBy: ed?['fullName']?.toString() ?? ed?['email']?.toString() ?? 'Accountant',
+                timestamp: _toDate(a['timestamp']),
+                note: a['reasonNote']?.toString() ?? '',
+              );
+            })
+            .toList()
+        : <JournalEditRecord>[];
     final userObj = json['createdBy'] is Map ? json['createdBy'] as Map<String, dynamic> : null;
     final rawStatus = (json['status'] ?? 'POSTED').toString();
     final normalizedStatus = rawStatus[0].toUpperCase() + rawStatus.substring(1).toLowerCase();
     return JournalEntryModel(
       id: json['id']?.toString() ?? '',
       referenceNumber: json['entryNumber']?.toString() ?? json['referenceNumber']?.toString() ?? '',
-      date: _toDate(json['date']),
+      date: _toDate(json['date'] ?? json['transactionDate'] ?? json['postingDate']),
       description: json['description']?.toString() ?? '',
       sourceTransaction: json['referenceType']?.toString() ?? json['sourceTransaction']?.toString() ?? 'MANUAL',
       status: normalizedStatus,
       createdBy: userObj?['fullName']?.toString() ?? json['createdBy']?.toString() ?? 'System',
       lines: linesList,
+      editHistory: auditsList,
     );
   }
 }

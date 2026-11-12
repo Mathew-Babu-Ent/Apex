@@ -1308,28 +1308,28 @@ void _openUnifiedStockLogModal({ProductModel? preselectedProduct}) {
             <tbody>
               <tr>
                 <td data-label="Screen"><code>FinancialOverviewScreen</code><br/><code>modules/finance/financial_overview_screen.dart</code></td>
-                <td data-label="Lines">175</td>
-                <td data-label="Mechanics">Stateless executive summary combining <code>store.dashboardSummary</code> and <code>store.chartOfAccounts</code> into 4 <code>StatCard</code>s (Assets, Revenue, Expenses, Net Profit &amp; Margin %) with <code>onNavigate</code> buttons.</td>
+                <td data-label="Lines">430+</td>
+                <td data-label="Mechanics">Stateful executive financial hub fetching live Profit &amp; Loss, Balance Sheet (<code>A = L + E</code> check), and Trial Balance reports from <code>/api/v1/accounting/reports/*</code> without hardcoded trends.</td>
               </tr>
               <tr>
                 <td data-label="Screen"><code>ChartOfAccountsScreen</code><br/><code>modules/finance/chart_of_accounts_screen.dart</code></td>
-                <td data-label="Lines">362</td>
-                <td data-label="Mechanics">Category-filterable Chart of Accounts viewer plus <code>_AddAccountModal</code> calling <code>POST /api/v1/accounting/accounts</code> with aligned Bahrain account codes.</td>
+                <td data-label="Lines">460+</td>
+                <td data-label="Mechanics">Category-filterable Chart of Accounts viewer with Create (including atomic Opening Balance journal), Edit/Deactivate (<code>PATCH /accounting/accounts/:id</code>), and safe Delete (<code>DELETE /accounting/accounts/:id</code>).</td>
               </tr>
               <tr>
                 <td data-label="Screen"><code>JournalEntriesScreen</code><br/><code>modules/finance/journal_entries_screen.dart</code></td>
-                <td data-label="Lines">572</td>
-                <td data-label="Mechanics">Displays balanced debit/credit entries with permission-gated audit trail (<code>authService.hasPermission('accounting.audit.view')</code>) and immutable reversing entries via <code>store.reverseJournal</code>.</td>
+                <td data-label="Lines">720+</td>
+                <td data-label="Mechanics">Supports manual balanced journal creation (<code>POST /journals/manual</code>), inline editing with revision audit snapshots (<code>PATCH /journals/:id</code>), IFRS reversal (<code>POST /journals/:id/reverse</code>), and permission-gated revision history (<code>accounting.audit.view</code>).</td>
               </tr>
               <tr>
                 <td data-label="Screen"><code>AccountsLedgerScreen</code><br/><code>modules/finance/accounts_screen.dart</code></td>
-                <td data-label="Lines">991</td>
-                <td data-label="Mechanics">Account cards with <code>ACC-XXXX</code> badges, <code>_CreateAccountModal</code>, and drill-down ledger subpage filtering live journal lines for <code>_selectedAccount</code>.</td>
+                <td data-label="Lines">680+</td>
+                <td data-label="Mechanics">Account cards with <code>ACC-XXXX</code> badges, working Create/Edit/Delete ledger controls, and T-Account drilldown with exact source filtering &amp; reversal actions.</td>
               </tr>
               <tr>
                 <td data-label="Screen"><code>BankingScreen</code><br/><code>modules/finance/banking_screen.dart</code></td>
-                <td data-label="Lines">627</td>
-                <td data-label="Mechanics">Tracks live Cash/Bank/Petty Cash (<code>1010</code>/<code>1020</code>/<code>1030</code>) accounts, internal liquidity transfers, and ledger settlement lines.</td>
+                <td data-label="Lines">520+</td>
+                <td data-label="Mechanics">Tracks live Cash/Bank/Petty Cash (<code>1010</code>/<code>1020</code>/<code>1030</code>) accounts, internal liquidity transfers (<code>POST /accounting/transfers</code>), real statement CSV export, and ledger status badges.</td>
               </tr>
               <tr>
                 <td data-label="Screen"><code>AccountingScreen</code><br/><code>modules/accounting/accounting_screen.dart</code></td>

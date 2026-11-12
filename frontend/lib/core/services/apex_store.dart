@@ -734,8 +734,29 @@ class ApexStore extends ChangeNotifier {
   Future<({bool success, String message})> createAccount(Map<String, dynamic> body) async {
     try {
       await apiClient.postJson('/api/v1/accounting/accounts', body);
-      await loadAccounting();
+      await Future.wait([loadAccounting(), loadDashboard()]);
       return (success: true, message: 'Ledger account created.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> updateAccount(
+      String id, Map<String, dynamic> body) async {
+    try {
+      await apiClient.patchJson('/api/v1/accounting/accounts/$id', body);
+      await Future.wait([loadAccounting(), loadDashboard()]);
+      return (success: true, message: 'Ledger account updated.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> deleteAccount(String id) async {
+    try {
+      await apiClient.deleteJson('/api/v1/accounting/accounts/$id');
+      await Future.wait([loadAccounting(), loadDashboard()]);
+      return (success: true, message: 'Ledger account deleted.');
     } on ApiException catch (e) {
       return (success: false, message: e.message);
     }
@@ -746,6 +767,17 @@ class ApexStore extends ChangeNotifier {
       await apiClient.postJson('/api/v1/accounting/journals/manual', body);
       await Future.wait([loadAccounting(), loadDashboard()]);
       return (success: true, message: 'Journal entry posted.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> editJournal(
+      String id, Map<String, dynamic> body) async {
+    try {
+      await apiClient.patchJson('/api/v1/accounting/journals/$id', body);
+      await Future.wait([loadAccounting(), loadDashboard()]);
+      return (success: true, message: 'Journal entry updated with audit log.');
     } on ApiException catch (e) {
       return (success: false, message: e.message);
     }

@@ -3,6 +3,7 @@ import Decimal from 'decimal.js';
 import { JournalService } from './journal.service.js';
 import {
   createAccountSchema,
+  updateAccountSchema,
   postManualJournalEntrySchema,
   reverseJournalEntrySchema,
   editJournalEntrySchema,
@@ -11,7 +12,7 @@ import {
 import { authenticate, requirePermissions } from '../rbac/rbac.guard.js';
 import { rawPrisma } from '../../core/database/prisma.client.js';
 import { BHDDecimal } from '../../core/math/decimal.util.js';
-import { ConflictError } from '../../core/errors/app.error.js';
+import { BadRequestError, ConflictError } from '../../core/errors/app.error.js';
 import { assertTenantOwned, clampPagination } from '../../core/security/security.middleware.js';
 
 export const accountingRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
@@ -69,7 +70,7 @@ export const accountingRoutes: FastifyPluginAsync = async (app: FastifyInstance)
     }
   );
 
-  // 2. Create Account
+  // 2. Create Account (with optional atomic Opening Balance journal entry)
   app.post(
     '/accounts',
     {
@@ -87,13 +88,20 @@ export const accountingRoutes: FastifyPluginAsync = async (app: FastifyInstance)
             category: { type: 'string', enum: ['ASSET', 'LIABILITY', 'EQUITY', 'REVENUE', 'EXPENSE'], example: 'EXPENSE' },
             normalBalance: { type: 'string', enum: ['DEBIT', 'CREDIT'], example: 'DEBIT' },
             parentId: { type: 'string', format: 'uuid' },
+            openingBalance: { type: 'number', minimum: 0, example: 0 },
           },
         },
       },
     },
     async (request, reply) => {
       const companyId = request.tenantContext!.companyId;
+      const userId = request.tenantContext!.userId;
       const validated = createAccountSchema.parse(request.body);
+      const openingBal = BHDDecimal.roundBHD(new Decimal(validated.openingBalance ?? 0));
+
+      if (openingBal.gt(0) && validated.code === '3010') {
+        throw new BadRequestError('Post a manual journal entry against an asset or liability account instead of setting an opening balance on 3010 itself.');
+      }
 
       const existing = await rawPrisma.account.findUnique({
         where: { companyId_code: { companyId, code: validated.code } },
@@ -111,18 +119,223 @@ export const accountingRoutes: FastifyPluginAsync = async (app: FastifyInstance)
         );
       }
 
-      const account = await rawPrisma.account.create({
-        data: {
-          companyId,
-          code: validated.code,
-          name: validated.name,
-          category: validated.category,
-          normalBalance: validated.normalBalance,
-          parentId: validated.parentId,
-        },
+      const result = await rawPrisma.$transaction(async (tx) => {
+        const account = await tx.account.create({
+          data: {
+            companyId,
+            code: validated.code,
+            name: validated.name,
+            category: validated.category,
+            normalBalance: validated.normalBalance,
+            parentId: validated.parentId,
+          },
+        });
+
+        let journalEntryNumber: string | null = null;
+        if (openingBal.gt(0)) {
+          const isDebitNormal = validated.normalBalance === 'DEBIT';
+          const je = await JournalService.postEntry(
+            {
+              companyId,
+              userId,
+              description: `Opening balance for ${validated.code} ${validated.name}`,
+              referenceType: 'OPENING_BALANCE',
+              referenceId: account.id,
+              lines: [
+                {
+                  accountCode: validated.code,
+                  debit: isDebitNormal ? openingBal : new Decimal(0),
+                  credit: isDebitNormal ? new Decimal(0) : openingBal,
+                  description: `Opening balance (${validated.name})`,
+                },
+                {
+                  accountCode: '3010',
+                  debit: isDebitNormal ? new Decimal(0) : openingBal,
+                  credit: isDebitNormal ? openingBal : new Decimal(0),
+                  description: `Owner Capital offset for ${validated.code}`,
+                },
+              ],
+            },
+            tx
+          );
+          journalEntryNumber = je.entryNumber;
+        }
+
+        await tx.auditLog.create({
+          data: {
+            companyId,
+            userId,
+            action: 'ACCOUNT_CREATED',
+            entityType: 'Account',
+            entityId: account.id,
+            newState: {
+              code: account.code,
+              name: account.name,
+              category: account.category,
+              openingBalance: openingBal.toNumber(),
+              journalEntryNumber,
+            },
+          },
+        });
+
+        return {
+          ...account,
+          balance: openingBal.toNumber(),
+          journalEntryNumber,
+        };
       });
 
-      return reply.status(201).send({ account });
+      return reply.status(201).send({ account: result });
+    }
+  );
+
+  // 2b. Update Account Metadata or Active Status
+  app.patch(
+    '/accounts/:id',
+    {
+      preHandler: [authenticate, requirePermissions('accounting.accounts.manage')],
+      schema: {
+        description: 'Rename, update classification (if unposted), or toggle active state of a Chart of Accounts ledger',
+        tags: ['Accounting'],
+        security: [{ bearerAuth: [] }],
+        params: {
+          type: 'object',
+          required: ['id'],
+          properties: {
+            id: { type: 'string', format: 'uuid' },
+          },
+        },
+        body: {
+          type: 'object',
+          properties: {
+            name: { type: 'string' },
+            category: { type: 'string', enum: ['ASSET', 'LIABILITY', 'EQUITY', 'REVENUE', 'EXPENSE'] },
+            normalBalance: { type: 'string', enum: ['DEBIT', 'CREDIT'] },
+            isActive: { type: 'boolean' },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const companyId = request.tenantContext!.companyId;
+      const userId = request.tenantContext!.userId;
+      const validated = updateAccountSchema.parse(request.body || {});
+
+      const updated = await rawPrisma.$transaction(async (tx) => {
+        const account = await assertTenantOwned(
+          tx.account.findFirst({ where: { id, companyId } }),
+          'Account',
+          id
+        );
+
+        if (validated.isActive === false && account.isSystem) {
+          throw new BadRequestError(`System control account ${account.code} (${account.name}) cannot be deactivated.`);
+        }
+
+        const changesClassification =
+          (validated.category && validated.category !== account.category) ||
+          (validated.normalBalance && validated.normalBalance !== account.normalBalance);
+
+        if (changesClassification) {
+          const lineCount = await tx.journalLine.count({ where: { accountId: id } });
+          if (lineCount > 0) {
+            throw new BadRequestError(
+              `Cannot change Category or Normal Balance of ${account.code} because ${lineCount} posted journal line(s) exist.`
+            );
+          }
+        }
+
+        const saved = await tx.account.update({
+          where: { id },
+          data: {
+            name: validated.name ?? account.name,
+            category: validated.category ?? account.category,
+            normalBalance: validated.normalBalance ?? account.normalBalance,
+            isActive: validated.isActive ?? account.isActive,
+          },
+        });
+
+        await tx.auditLog.create({
+          data: {
+            companyId,
+            userId,
+            action: 'ACCOUNT_UPDATED',
+            entityType: 'Account',
+            entityId: id,
+            previousState: { name: account.name, category: account.category, isActive: account.isActive },
+            newState: { name: saved.name, category: saved.category, isActive: saved.isActive },
+          },
+        });
+
+        return saved;
+      });
+
+      return reply.send({ account: updated });
+    }
+  );
+
+  // 2c. Delete Unused Custom Account
+  app.delete(
+    '/accounts/:id',
+    {
+      preHandler: [authenticate, requirePermissions('accounting.accounts.manage')],
+      schema: {
+        description: 'Delete a custom Chart of Accounts ledger that has no posted transactions',
+        tags: ['Accounting'],
+        security: [{ bearerAuth: [] }],
+        params: {
+          type: 'object',
+          required: ['id'],
+          properties: {
+            id: { type: 'string', format: 'uuid' },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const companyId = request.tenantContext!.companyId;
+      const userId = request.tenantContext!.userId;
+
+      await rawPrisma.$transaction(async (tx) => {
+        const account = await assertTenantOwned(
+          tx.account.findFirst({ where: { id, companyId } }),
+          'Account',
+          id
+        );
+
+        if (account.isSystem) {
+          throw new BadRequestError(`System control account ${account.code} (${account.name}) cannot be deleted.`);
+        }
+
+        const [lineCount, catCount, billCount] = await Promise.all([
+          tx.journalLine.count({ where: { accountId: id } }),
+          tx.expenseCategory.count({ where: { defaultAccountId: id } }),
+          tx.purchaseBill.count({ where: { expenseAccountId: id } }),
+        ]);
+
+        if (lineCount > 0 || catCount > 0 || billCount > 0) {
+          throw new BadRequestError(
+            `Cannot delete ${account.code} because it has posted ledger lines or linked categories/bills. Deactivate it via Edit instead.`
+          );
+        }
+
+        await tx.account.delete({ where: { id } });
+
+        await tx.auditLog.create({
+          data: {
+            companyId,
+            userId,
+            action: 'ACCOUNT_DELETED',
+            entityType: 'Account',
+            entityId: id,
+            previousState: { code: account.code, name: account.name, category: account.category },
+          },
+        });
+      });
+
+      return reply.send({ deleted: true, accountId: id });
     }
   );
 

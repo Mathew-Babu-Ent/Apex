@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
+import '../../core/config/platform_helper.dart';
 import '../../core/models/apex_models.dart';
 import '../../core/services/apex_scope.dart';
 import '../../core/services/apex_store.dart';
@@ -10,8 +12,8 @@ import '../../core/widgets/stat_card.dart';
 import '../../core/widgets/status_badge.dart';
 
 /// Banking & Cash Management Page.
-/// Features a dynamic "Banking Overview" dashboard subpage that tracks all liquid funds:
-/// Bank accounts, Cash drawers, and user-created liquid accounts.
+/// Features a live Banking Overview dashboard and filterable Cash/Bank statement
+/// backed by Chart of Accounts (1010, 1020, 1030, custom liquid ledgers) & Journal Entries.
 class BankingScreen extends StatefulWidget {
   final Function(String moduleKey)? onNavigate;
 
@@ -23,17 +25,31 @@ class BankingScreen extends StatefulWidget {
 
 class _BankingScreenState extends State<BankingScreen> with SingleTickerProviderStateMixin {
   late TabController _tabController;
+  int _activeTabIndex = 0;
+  bool _refreshing = false;
 
   @override
   void initState() {
     super.initState();
     _tabController = TabController(length: 2, vsync: this);
+    _tabController.addListener(() {
+      if (_tabController.index != _activeTabIndex && mounted) {
+        setState(() => _activeTabIndex = _tabController.index);
+      }
+    });
   }
 
   @override
   void dispose() {
     _tabController.dispose();
     super.dispose();
+  }
+
+  Future<void> _refresh() async {
+    if (_refreshing) return;
+    setState(() => _refreshing = true);
+    await ApexScope.of(context).apexStore.loadAccounting();
+    if (mounted) setState(() => _refreshing = false);
   }
 
   List<_BankTransaction> _deriveLiquidTransactions(ApexStore store) {
@@ -47,7 +63,7 @@ class _BankingScreenState extends State<BankingScreen> with SingleTickerProvider
           list.add(_BankTransaction(
             id: '${je.id}_$code',
             date: je.date,
-            description: je.description,
+            description: line.description.isNotEmpty ? line.description : je.description,
             account: '${line.accountCode} ${line.accountName}',
             amount: signed,
             isCredit: line.debit > 0,
@@ -60,8 +76,7 @@ class _BankingScreenState extends State<BankingScreen> with SingleTickerProvider
     return list;
   }
 
-  List<AccountModel> _getLiquidAccounts() {
-    final store = ApexScope.of(context).apexStore;
+  List<AccountModel> _getLiquidAccounts(ApexStore store) {
     return store.chartOfAccounts.where((a) {
       if (!a.category.toLowerCase().startsWith('asset')) return false;
       final code = a.code;
@@ -70,12 +85,50 @@ class _BankingScreenState extends State<BankingScreen> with SingleTickerProvider
     }).toList();
   }
 
+  Future<void> _exportCsv(List<_BankTransaction> transactions) async {
+    if (transactions.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No bank or cash transactions to export yet.')),
+      );
+      return;
+    }
+
+    final store = ApexScope.of(context).apexStore;
+    final dir = await store.ensureDefaultReceiptsFolder();
+    final buf = StringBuffer()
+      ..writeln('Date,Reference,Account,Description,Signed Amount (BHD),Status');
+    for (final tx in transactions) {
+      final dateStr =
+          '${tx.date.year}-${tx.date.month.toString().padLeft(2, '0')}-${tx.date.day.toString().padLeft(2, '0')}';
+      final safeDesc = tx.description.replaceAll('"', '""');
+      final safeAcc = tx.account.replaceAll('"', '""');
+      buf.writeln(
+        '$dateStr,${tx.reference},"$safeAcc","$safeDesc",${tx.amount.toStringAsFixed(3)},${tx.status}',
+      );
+    }
+
+    final fileName = 'apex-bank-statement-${DateTime.now().millisecondsSinceEpoch}.csv';
+    final savedPath = await PlatformHelper.saveFileToDirectory(
+      dir,
+      fileName,
+      utf8.encode(buf.toString()),
+    );
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Exported ${transactions.length} transactions to $savedPath'),
+        backgroundColor: AppColors.success,
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
   void _openTransferModal() {
     final store = ApexScope.of(context).apexStore;
-    final liquidAccounts = _getLiquidAccounts();
+    final liquidAccounts = _getLiquidAccounts(store).where((a) => a.isActive).toList();
     if (liquidAccounts.length < 2) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('At least two liquid accounts are required for transfers.')),
+        const SnackBar(content: Text('At least two active liquid accounts are required for transfers.')),
       );
       return;
     }
@@ -106,19 +159,23 @@ class _BankingScreenState extends State<BankingScreen> with SingleTickerProvider
 
   @override
   Widget build(BuildContext context) {
-    final store = ApexScope.of(context).apexStore;
-    final liquidAccounts = _getLiquidAccounts();
+    final scope = ApexScope.of(context);
+    final store = scope.apexStore;
+    final company = scope.authService.currentCompany;
+    final canTransfer = scope.authService.hasPermission('accounting.transfers');
+
+    final liquidAccounts = _getLiquidAccounts(store);
     final transactions = _deriveLiquidTransactions(store);
     final totalLiquidity = liquidAccounts.fold(0.0, (sum, a) => sum + a.currentBalance);
 
     final bankAcc = liquidAccounts.firstWhere(
       (a) => a.code == '1020' || a.name.toLowerCase().contains('bank'),
-      orElse: () => AccountModel(code: '1020', name: 'Bank', category: 'Assets', normalBalance: 'Debit', currentBalance: 0),
+      orElse: () => AccountModel(code: '1020', name: 'Bank', category: 'Asset', normalBalance: 'Debit', currentBalance: 0),
     );
 
     final cashAcc = liquidAccounts.firstWhere(
       (a) => a.code == '1010' || a.name.toLowerCase().contains('cash'),
-      orElse: () => AccountModel(code: '1010', name: 'Cash', category: 'Assets', normalBalance: 'Debit', currentBalance: 0),
+      orElse: () => AccountModel(code: '1010', name: 'Cash in Hand', category: 'Asset', normalBalance: 'Debit', currentBalance: 0),
     );
 
     final otherLiquidAccounts = liquidAccounts.where((a) => a.code != bankAcc.code && a.code != cashAcc.code).toList();
@@ -128,9 +185,11 @@ class _BankingScreenState extends State<BankingScreen> with SingleTickerProvider
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Header Bar
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 12,
+            runSpacing: 12,
             children: [
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -138,24 +197,32 @@ class _BankingScreenState extends State<BankingScreen> with SingleTickerProvider
                   Text('Banking & Liquid Funds', style: AppTypography.pageHeading),
                   const SizedBox(height: 4),
                   Text(
-                    'Monitor connected bank accounts, cash registers, liquidity ratios, and fund movements.',
+                    'Monitor liquid bank accounts, cash drawers, statement history, and Cash <-> Bank transfers.',
                     style: AppTypography.bodySecondary,
                   ),
                 ],
               ),
-              Row(
+              Wrap(
+                spacing: 10,
                 children: [
+                  OutlinedButton.icon(
+                    onPressed: _refreshing ? null : _refresh,
+                    icon: _refreshing
+                        ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.refresh, size: 16),
+                    label: Text(_refreshing ? 'Refreshing...' : 'Refresh'),
+                  ),
                   OutlinedButton.icon(
                     onPressed: () => widget.onNavigate?.call('accounts'),
                     icon: const Icon(Icons.menu_book_outlined, size: 16),
                     label: const Text('Ledger Accounts'),
                   ),
-                  const SizedBox(width: 10),
-                  ElevatedButton.icon(
-                    onPressed: _openTransferModal,
-                    icon: const Icon(Icons.sync_alt, size: 18),
-                    label: const Text('Transfer Funds'),
-                  ),
+                  if (canTransfer)
+                    ElevatedButton.icon(
+                      onPressed: _openTransferModal,
+                      icon: const Icon(Icons.sync_alt, size: 18),
+                      label: const Text('Transfer Funds'),
+                    ),
                 ],
               ),
             ],
@@ -163,7 +230,6 @@ class _BankingScreenState extends State<BankingScreen> with SingleTickerProvider
 
           const SizedBox(height: 24),
 
-          // Two Tab View Selection (Banking Overview Dashboard & Statement/Transactions)
           Container(
             decoration: const BoxDecoration(
               border: Border(bottom: BorderSide(color: AppColors.border, width: 1)),
@@ -176,7 +242,7 @@ class _BankingScreenState extends State<BankingScreen> with SingleTickerProvider
               indicatorWeight: 3,
               labelStyle: AppTypography.buttonText.copyWith(fontWeight: FontWeight.w600),
               tabs: const [
-                Tab(icon: Icon(Icons.dashboard_outlined, size: 18), text: 'Banking Overview (Dashboard)'),
+                Tab(icon: Icon(Icons.dashboard_outlined, size: 18), text: 'Banking Overview'),
                 Tab(icon: Icon(Icons.receipt_long_outlined, size: 18), text: 'Bank Transactions & Statements'),
               ],
             ),
@@ -184,281 +250,288 @@ class _BankingScreenState extends State<BankingScreen> with SingleTickerProvider
 
           const SizedBox(height: 20),
 
-          SizedBox(
-            height: 780,
-            child: TabBarView(
-              controller: _tabController,
+          if (_activeTabIndex == 0) ...[
+            Row(
               children: [
-                // SUBPAGE 1: Banking Overview Dashboard
-                SingleChildScrollView(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      // Dynamic Liquidity Cards
-                      Row(
-                        children: [
-                          Expanded(
-                            child: StatCard(
-                              title: 'Total Liquid Funds',
-                              amount: totalLiquidity,
-                              comparisonPeriod: 'All Bank & Cash accounts',
-                              icon: Icons.account_balance_wallet_outlined,
+                Expanded(
+                  child: StatCard(
+                    title: 'Total Liquid Funds',
+                    amount: totalLiquidity,
+                    comparisonPeriod: '${liquidAccounts.length} liquid account(s)',
+                    icon: Icons.account_balance_wallet_outlined,
+                  ),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: StatCard(
+                    title: 'Bank Balance',
+                    amount: bankAcc.currentBalance,
+                    comparisonPeriod: '${bankAcc.code} • ${bankAcc.name}',
+                    icon: Icons.account_balance,
+                  ),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: StatCard(
+                    title: 'Cash Balance',
+                    amount: cashAcc.currentBalance,
+                    comparisonPeriod: '${cashAcc.code} • ${cashAcc.name}',
+                    icon: Icons.payments_outlined,
+                  ),
+                ),
+                if (otherLiquidAccounts.isNotEmpty) ...[
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: StatCard(
+                      title: otherLiquidAccounts.first.name,
+                      amount: otherLiquidAccounts.first.currentBalance,
+                      comparisonPeriod: '${otherLiquidAccounts.first.code} • Custom Liquid Ledger',
+                      icon: Icons.local_atm_outlined,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+
+            const SizedBox(height: 24),
+
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  flex: 3,
+                  child: AppCard(
+                    title: 'Primary Operating Bank Ledger',
+                    action: StatusBadge(
+                      label: bankAcc.isActive ? 'Active Ledger' : 'Inactive',
+                      variant: bankAcc.isActive ? BadgeVariant.success : BadgeVariant.neutral,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Container(
+                              width: 44,
+                              height: 44,
+                              decoration: BoxDecoration(
+                                color: AppColors.primaryAccentLight,
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: const Icon(Icons.account_balance, color: AppColors.primaryAccent, size: 22),
                             ),
-                          ),
-                          const SizedBox(width: 14),
-                          Expanded(
-                            child: StatCard(
-                              title: 'Bank Balance',
-                              amount: bankAcc.currentBalance,
-                              comparisonPeriod: bankAcc.name,
-                              icon: Icons.account_balance,
-                            ),
-                          ),
-                          const SizedBox(width: 14),
-                          Expanded(
-                            child: StatCard(
-                              title: 'Cash Balance',
-                              amount: cashAcc.currentBalance,
-                              comparisonPeriod: cashAcc.name,
-                              icon: Icons.payments_outlined,
-                            ),
-                          ),
-                          if (otherLiquidAccounts.isNotEmpty) ...[
                             const SizedBox(width: 14),
                             Expanded(
-                              child: StatCard(
-                                title: otherLiquidAccounts.first.name,
-                                amount: otherLiquidAccounts.first.currentBalance,
-                                comparisonPeriod: 'Custom Liquid Ledger',
-                                icon: Icons.local_atm_outlined,
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-
-                      const SizedBox(height: 24),
-
-                      // Middle Row: Connected Bank Details & Liquidity Distribution Meter
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          // Primary Bank Details Card
-                          Expanded(
-                            flex: 3,
-                            child: AppCard(
-                              title: 'Primary Corporate Bank Account',
-                              action: const StatusBadge(label: 'Connected & Active', variant: BadgeVariant.success),
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Row(
-                                    children: [
-                                      Container(
-                                        width: 44,
-                                        height: 44,
-                                        decoration: BoxDecoration(
-                                          color: AppColors.primaryAccentLight,
-                                          borderRadius: BorderRadius.circular(8),
-                                        ),
-                                        child: const Icon(Icons.account_balance, color: AppColors.primaryAccent, size: 22),
-                                      ),
-                                      const SizedBox(width: 14),
-                                      Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          Text(bankAcc.name, style: AppTypography.sectionHeading.copyWith(fontSize: 16)),
-                                          Text('Commercial Checking Account • Corporate Branch', style: AppTypography.metadata),
-                                        ],
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 16),
-                                  const Divider(height: 1, color: AppColors.borderSubtle),
-                                  const SizedBox(height: 16),
-                                  Wrap(
-                                    spacing: 20,
-                                    runSpacing: 10,
-                                    alignment: WrapAlignment.spaceBetween,
-                                    children: [
-                                      _buildInfoCol('IBAN NUMBER', 'GB29 NABB 6016 1331 9268 19'),
-                                      _buildInfoCol('SWIFT / BIC', 'NCBKUS33'),
-                                      _buildInfoCol('CURRENCY', 'BHD (Operating Currency)'),
-                                    ],
+                                  Text(bankAcc.name, style: AppTypography.sectionHeading.copyWith(fontSize: 16)),
+                                  Text(
+                                    '${company?.name ?? 'Workspace'} • Ledger Code ${bankAcc.code}',
+                                    style: AppTypography.metadata,
                                   ),
                                 ],
                               ),
                             ),
-                          ),
-
-                          const SizedBox(width: 20),
-
-                          // Dynamic Liquidity Distribution Meter
-                          Expanded(
-                            flex: 2,
-                            child: AppCard(
-                              title: 'Liquidity Distribution',
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: liquidAccounts.map((acc) {
-                                  final pct = totalLiquidity > 0 ? (acc.currentBalance / totalLiquidity) : 0.0;
-                                  return Padding(
-                                    padding: const EdgeInsets.only(bottom: 12),
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Row(
-                                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                          children: [
-                                            Text(acc.name, style: AppTypography.metadata),
-                                            Text(
-                                              '${(pct * 100).toStringAsFixed(1)}% (${CurrencyFormatter.formatBHD(acc.currentBalance)})',
-                                              style: AppTypography.financialTableAmount,
-                                            ),
-                                          ],
-                                        ),
-                                        const SizedBox(height: 6),
-                                        LinearProgressIndicator(
-                                          value: pct.clamp(0.0, 1.0),
-                                          color: acc.code == '1020' ? AppColors.primaryAccent : AppColors.success,
-                                          backgroundColor: AppColors.surfaceSubtle,
-                                          minHeight: 8,
-                                          borderRadius: BorderRadius.circular(4),
-                                        ),
-                                      ],
-                                    ),
-                                  );
-                                }).toList(),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-
-                      const SizedBox(height: 24),
-
-                      // Fast Transfer CTA & Liquid Account Summary Table
-                      AppCard(
-                        title: 'All Active Liquid Accounts',
-                        action: OutlinedButton.icon(
-                          onPressed: _openTransferModal,
-                          icon: const Icon(Icons.swap_horiz, size: 16),
-                          label: const Text('Instant Transfer'),
+                          ],
                         ),
-                        child: Column(
-                          children: liquidAccounts.map((acc) {
-                            return Material(
-                              color: Colors.transparent,
-                              child: ListTile(
-                                contentPadding: EdgeInsets.zero,
-                                leading: CircleAvatar(
-                                  radius: 18,
-                                  backgroundColor: acc.code == '1020' ? AppColors.primaryAccentLight : AppColors.successLight,
-                                  child: Icon(
-                                    acc.code == '1020' ? Icons.account_balance : Icons.payments_outlined,
-                                    size: 18,
-                                    color: acc.code == '1020' ? AppColors.primaryAccent : AppColors.success,
-                                  ),
-                                ),
-                                title: Text(acc.name, style: AppTypography.bodyMedium),
-                                subtitle: Text('Ledger Code: ${acc.id} • Balance: ${acc.normalBalance}', style: AppTypography.metadata),
-                                trailing: Text(
-                                  CurrencyFormatter.formatBHD(acc.currentBalance),
-                                  style: AppTypography.financialTableAmount.copyWith(
-                                    fontSize: 15,
-                                    color: AppColors.primaryAccent,
-                                  ),
-                                ),
-                              ),
-                            );
-                          }).toList(),
+                        const SizedBox(height: 16),
+                        const Divider(height: 1, color: AppColors.borderSubtle),
+                        const SizedBox(height: 16),
+                        Wrap(
+                          spacing: 24,
+                          runSpacing: 12,
+                          children: [
+                            _buildInfoCol('ACCOUNT CODE', 'ACC-${bankAcc.code}'),
+                            _buildInfoCol('CURRENCY', '${company?.currency ?? 'BHD'} (3 Decimals)'),
+                            _buildInfoCol('LEDGER ENTRIES', '${transactions.length} Liquid Posting(s)'),
+                          ],
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
 
-                // SUBPAGE 2: Bank Transactions & Statements
-                SingleChildScrollView(
+                const SizedBox(width: 20),
+
+                Expanded(
+                  flex: 2,
                   child: AppCard(
-                    title: 'Settled & Pending Transactions',
-                    action: OutlinedButton.icon(
-                      onPressed: () {},
-                      icon: const Icon(Icons.file_download_outlined, size: 16),
-                      label: const Text('Export CSV'),
-                    ),
-                    child: Table(
-                      columnWidths: const {
-                        0: FlexColumnWidth(1.2),
-                        1: FlexColumnWidth(2.5),
-                        2: FlexColumnWidth(1.8),
-                        3: FlexColumnWidth(1.4),
-                        4: FlexColumnWidth(1.1),
-                      },
-                      children: [
-                        TableRow(
-                          decoration: const BoxDecoration(
-                            border: Border(bottom: BorderSide(color: AppColors.border, width: 1)),
-                          ),
-                          children: [
-                            Padding(padding: const EdgeInsets.all(12), child: Text('DATE', style: AppTypography.tableHeader)),
-                            Padding(padding: const EdgeInsets.all(12), child: Text('DESCRIPTION', style: AppTypography.tableHeader)),
-                            Padding(padding: const EdgeInsets.all(12), child: Text('ACCOUNT', style: AppTypography.tableHeader)),
-                            Padding(padding: const EdgeInsets.all(12), child: Text('AMOUNT', style: AppTypography.tableHeader, textAlign: TextAlign.right)),
-                            Padding(padding: const EdgeInsets.all(12), child: Text('STATUS', style: AppTypography.tableHeader, textAlign: TextAlign.center)),
-                          ],
-                        ),
-                        ...transactions.map((tx) {
-                          return TableRow(
-                            decoration: const BoxDecoration(
-                              border: Border(bottom: BorderSide(color: AppColors.borderSubtle, width: 1)),
-                            ),
+                    title: 'Liquidity Distribution',
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: liquidAccounts.map((acc) {
+                        final pct = totalLiquidity > 0 ? (acc.currentBalance / totalLiquidity) : 0.0;
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 12),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Padding(
-                                padding: const EdgeInsets.all(12),
-                                child: Text(
-                                  '${tx.date.year}-${tx.date.month.toString().padLeft(2, '0')}-${tx.date.day.toString().padLeft(2, '0')}',
-                                  style: AppTypography.metadata,
-                                ),
-                              ),
-                              Padding(
-                                padding: const EdgeInsets.all(12),
-                                child: Text(tx.description, style: AppTypography.bodyMedium),
-                              ),
-                              Padding(
-                                padding: const EdgeInsets.all(12),
-                                child: Text(tx.account, style: AppTypography.metadata),
-                              ),
-                              Padding(
-                                padding: const EdgeInsets.all(12),
-                                child: Text(
-                                  '${tx.isCredit ? '+' : ''}${CurrencyFormatter.formatBHD(tx.amount)}',
-                                  textAlign: TextAlign.right,
-                                  style: AppTypography.financialTableAmount.copyWith(
-                                    color: tx.isCredit ? AppColors.success : AppColors.danger,
-                                    fontWeight: FontWeight.w600,
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Text('${acc.code} ${acc.name}', style: AppTypography.metadata),
+                                  Text(
+                                    '${(pct * 100).toStringAsFixed(1)}% (${CurrencyFormatter.formatBHD(acc.currentBalance)})',
+                                    style: AppTypography.financialTableAmount,
                                   ),
-                                ),
+                                ],
                               ),
-                              Padding(
-                                padding: const EdgeInsets.all(12),
-                                child: Center(
-                                  child: StatusBadge(
-                                    label: tx.status,
-                                    variant: tx.status == 'Reconciled' ? BadgeVariant.success : BadgeVariant.warning,
-                                  ),
-                                ),
+                              const SizedBox(height: 6),
+                              LinearProgressIndicator(
+                                value: pct.clamp(0.0, 1.0),
+                                color: acc.code == '1020' ? AppColors.primaryAccent : AppColors.success,
+                                backgroundColor: AppColors.surfaceSubtle,
+                                minHeight: 8,
+                                borderRadius: BorderRadius.circular(4),
                               ),
                             ],
-                          );
-                        }),
-                      ],
+                          ),
+                        );
+                      }).toList(),
                     ),
                   ),
                 ),
               ],
             ),
-          ),
+
+            const SizedBox(height: 24),
+
+            AppCard(
+              title: 'All Active Liquid Accounts',
+              action: canTransfer
+                  ? OutlinedButton.icon(
+                      onPressed: _openTransferModal,
+                      icon: const Icon(Icons.swap_horiz, size: 16),
+                      label: const Text('Instant Transfer'),
+                    )
+                  : null,
+              child: Column(
+                children: liquidAccounts.map((acc) {
+                  return Material(
+                    color: Colors.transparent,
+                    child: ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: CircleAvatar(
+                        radius: 18,
+                        backgroundColor: acc.code == '1020' ? AppColors.primaryAccentLight : AppColors.successLight,
+                        child: Icon(
+                          acc.code == '1020' ? Icons.account_balance : Icons.payments_outlined,
+                          size: 18,
+                          color: acc.code == '1020' ? AppColors.primaryAccent : AppColors.success,
+                        ),
+                      ),
+                      title: Text(acc.name, style: AppTypography.bodyMedium),
+                      subtitle: Text('Ledger Code: ACC-${acc.code} • Normal Balance: ${acc.normalBalance}', style: AppTypography.metadata),
+                      trailing: Text(
+                        CurrencyFormatter.formatBHD(acc.currentBalance),
+                        style: AppTypography.financialTableAmount.copyWith(
+                          fontSize: 15,
+                          color: AppColors.primaryAccent,
+                        ),
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ),
+          ] else ...[
+            AppCard(
+              title: 'Liquid Cash & Bank Transactions (${transactions.length})',
+              action: OutlinedButton.icon(
+                onPressed: () => _exportCsv(transactions),
+                icon: const Icon(Icons.file_download_outlined, size: 16),
+                label: const Text('Export CSV'),
+              ),
+              child: transactions.isEmpty
+                  ? Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 42),
+                      child: Center(
+                        child: Text('No Cash or Bank journal movements posted yet.', style: AppTypography.bodySecondary),
+                      ),
+                    )
+                  : SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(minWidth: 820),
+                        child: Table(
+                          columnWidths: const {
+                            0: FlexColumnWidth(1.1),
+                            1: FlexColumnWidth(1.3),
+                            2: FlexColumnWidth(2.4),
+                            3: FlexColumnWidth(1.7),
+                            4: FlexColumnWidth(1.3),
+                            5: FlexColumnWidth(1.0),
+                          },
+                          children: [
+                            TableRow(
+                              decoration: const BoxDecoration(
+                                border: Border(bottom: BorderSide(color: AppColors.border, width: 1)),
+                              ),
+                              children: [
+                                Padding(padding: const EdgeInsets.all(12), child: Text('DATE', style: AppTypography.tableHeader)),
+                                Padding(padding: const EdgeInsets.all(12), child: Text('REF', style: AppTypography.tableHeader)),
+                                Padding(padding: const EdgeInsets.all(12), child: Text('DESCRIPTION', style: AppTypography.tableHeader)),
+                                Padding(padding: const EdgeInsets.all(12), child: Text('ACCOUNT', style: AppTypography.tableHeader)),
+                                Padding(padding: const EdgeInsets.all(12), child: Text('AMOUNT', style: AppTypography.tableHeader, textAlign: TextAlign.right)),
+                                Padding(padding: const EdgeInsets.all(12), child: Text('STATUS', style: AppTypography.tableHeader, textAlign: TextAlign.center)),
+                              ],
+                            ),
+                            ...transactions.map((tx) {
+                              final isReversed = tx.status.toLowerCase() == 'reversed';
+                              return TableRow(
+                                decoration: const BoxDecoration(
+                                  border: Border(bottom: BorderSide(color: AppColors.borderSubtle, width: 1)),
+                                ),
+                                children: [
+                                  Padding(
+                                    padding: const EdgeInsets.all(12),
+                                    child: Text(
+                                      '${tx.date.year}-${tx.date.month.toString().padLeft(2, '0')}-${tx.date.day.toString().padLeft(2, '0')}',
+                                      style: AppTypography.metadata,
+                                    ),
+                                  ),
+                                  Padding(
+                                    padding: const EdgeInsets.all(12),
+                                    child: Text(tx.reference, style: AppTypography.metadata.copyWith(fontWeight: FontWeight.bold, color: AppColors.primaryAccent)),
+                                  ),
+                                  Padding(
+                                    padding: const EdgeInsets.all(12),
+                                    child: Text(tx.description, style: AppTypography.bodyMedium),
+                                  ),
+                                  Padding(
+                                    padding: const EdgeInsets.all(12),
+                                    child: Text(tx.account, style: AppTypography.metadata),
+                                  ),
+                                  Padding(
+                                    padding: const EdgeInsets.all(12),
+                                    child: Text(
+                                      '${tx.isCredit ? '+' : ''}${CurrencyFormatter.formatBHD(tx.amount)}',
+                                      textAlign: TextAlign.right,
+                                      style: AppTypography.financialTableAmount.copyWith(
+                                        color: tx.isCredit ? AppColors.success : AppColors.danger,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                  Padding(
+                                    padding: const EdgeInsets.all(12),
+                                    child: Center(
+                                      child: StatusBadge(
+                                        label: tx.status,
+                                        variant: isReversed ? BadgeVariant.neutral : BadgeVariant.success,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              );
+                            }),
+                          ],
+                        ),
+                      ),
+                    ),
+            ),
+          ],
         ],
       ),
     );
@@ -500,7 +573,7 @@ class _BankTransaction {
 
 class _InternalTransferModal extends StatefulWidget {
   final List<AccountModel> liquidAccounts;
-  final Function(String fromCode, String toCode, double amount, String note) onTransfer;
+  final Future<void> Function(String fromCode, String toCode, double amount, String note) onTransfer;
 
   const _InternalTransferModal({required this.liquidAccounts, required this.onTransfer});
 
@@ -551,10 +624,10 @@ class _InternalTransferModalState extends State<_InternalTransferModal> {
               children: [
                 Expanded(
                   child: DropdownButtonFormField<String>(
-                    value: _fromCode,
+                    initialValue: _fromCode,
                     decoration: const InputDecoration(labelText: 'From Account'),
                     items: widget.liquidAccounts.map((a) {
-                      return DropdownMenuItem(value: a.code, child: Text(a.name));
+                      return DropdownMenuItem(value: a.code, child: Text('${a.code} ${a.name}'));
                     }).toList(),
                     onChanged: (val) {
                       if (val != null) {
@@ -574,17 +647,13 @@ class _InternalTransferModalState extends State<_InternalTransferModal> {
                 const SizedBox(width: 10),
                 Expanded(
                   child: DropdownButtonFormField<String>(
-                    value: _toCode,
+                    initialValue: _toCode,
                     decoration: const InputDecoration(labelText: 'To Destination'),
                     items: widget.liquidAccounts.map((a) {
-                      return DropdownMenuItem(value: a.code, child: Text(a.name));
+                      return DropdownMenuItem(value: a.code, child: Text('${a.code} ${a.name}'));
                     }).toList(),
                     onChanged: (val) {
-                      if (val != null) {
-                        setState(() {
-                          _toCode = val;
-                        });
-                      }
+                      if (val != null) setState(() => _toCode = val);
                     },
                   ),
                 ),
@@ -593,7 +662,7 @@ class _InternalTransferModalState extends State<_InternalTransferModal> {
             const SizedBox(height: 12),
             TextField(
               controller: _amountCtrl,
-              keyboardType: TextInputType.number,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
               decoration: const InputDecoration(labelText: 'Transfer Amount (BHD) *', suffixText: 'BHD'),
             ),
             const SizedBox(height: 12),
@@ -608,11 +677,11 @@ class _InternalTransferModalState extends State<_InternalTransferModal> {
                 OutlinedButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
                 const SizedBox(width: 10),
                 ElevatedButton(
-                  onPressed: () {
-                    final amt = double.tryParse(_amountCtrl.text) ?? 0.0;
+                  onPressed: () async {
+                    final amt = double.tryParse(_amountCtrl.text.trim()) ?? 0.0;
                     if (amt <= 0 || _fromCode == _toCode) return;
-                    widget.onTransfer(_fromCode, _toCode, amt, _noteCtrl.text.trim());
                     Navigator.pop(context);
+                    await widget.onTransfer(_fromCode, _toCode, amt, _noteCtrl.text.trim());
                   },
                   child: const Text('Confirm Transfer'),
                 ),

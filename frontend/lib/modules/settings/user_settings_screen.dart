@@ -77,11 +77,11 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
   String _selectedTemplate = 'Standard Minimalist';
   bool _hasLogo = false;
   String? _uploadedLogoName;
-  final _invoiceSaveFolder = 'C:\\Apex\\Invoices\\';
+  int _activeTabIndex = 0;
   bool _useCustomFolder = false;
-  final _customFolderCtrl = TextEditingController(text: 'D:\\MyCompany\\Financial_Invoices\\');
-  final _invoiceHeaderNoteCtrl = TextEditingController(text: 'Thank you for your business with Apex Artisan Roastery.');
-  final _invoiceTermsCtrl = TextEditingController(text: 'Payment due within 30 days of issue. Direct wire to Commercial Bank IBAN: GB29NABB60161331926819.');
+  final _customFolderCtrl = TextEditingController();
+  final _invoiceHeaderNoteCtrl = TextEditingController(text: 'Thank you for your business with Apex Commercial Trading.');
+  final _invoiceTermsCtrl = TextEditingController(text: 'Payment due upon receipt unless on an approved Customer Tab.');
 
   // Manual Search Query
   String _manualSearchQuery = '';
@@ -90,6 +90,11 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
   void initState() {
     super.initState();
     _tabController = TabController(length: 4, vsync: this);
+    _tabController.addListener(() {
+      if (_tabController.index != _activeTabIndex && mounted) {
+        setState(() => _activeTabIndex = _tabController.index);
+      }
+    });
   }
 
   @override
@@ -98,18 +103,32 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
     super.dispose();
   }
 
-  void _simulateLogoUpload() {
-    setState(() {
-      _hasLogo = true;
-      _uploadedLogoName = 'apex_company_brand_logo.png';
-    });
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Logo file "apex_company_brand_logo.png" selected.'),
-        backgroundColor: AppColors.success,
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
+  Future<void> _pickLogoFile() async {
+    try {
+      final picked = await PlatformHelper.pickAttachmentFile();
+      if (picked == null || !mounted) return;
+      setState(() {
+        _hasLogo = true;
+        _uploadedLogoName = picked.fileName;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Logo file "${picked.fileName}" selected.'),
+          backgroundColor: AppColors.success,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } on UnsupportedError catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.message ?? 'Logo picker available in desktop app.')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not load logo file: $e'), backgroundColor: AppColors.danger),
+      );
+    }
   }
 
   void _removeLogo() {
@@ -195,19 +214,15 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
 
           const SizedBox(height: 20),
 
-          // Subpages Viewport
-          SizedBox(
-            height: 760,
-            child: TabBarView(
-              controller: _tabController,
-              children: [
-                _buildUserProfilePage(),
-                _buildCompanySettingsPage(),
-                _buildInvoiceSettingsPage(),
-                _buildSoftwareManualPage(),
-              ],
-            ),
-          ),
+          // Subpages Viewport (naturally expands without clipping at 760px)
+          if (_activeTabIndex == 0)
+            _buildUserProfilePage()
+          else if (_activeTabIndex == 1)
+            _buildCompanySettingsPage()
+          else if (_activeTabIndex == 2)
+            _buildInvoiceSettingsPage()
+          else
+            _buildSoftwareManualPage(),
         ],
       ),
     );
@@ -771,7 +786,7 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
                                   ),
                                 ] else ...[
                                   ElevatedButton.icon(
-                                    onPressed: _simulateLogoUpload,
+                                    onPressed: _pickLogoFile,
                                     icon: const Icon(Icons.upload_file, size: 16),
                                     label: const Text('Upload Logo File'),
                                   ),
@@ -943,10 +958,16 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
           const SizedBox(height: 12),
           Text('Terms: ${_invoiceTermsCtrl.text}', style: const TextStyle(fontSize: 9, color: Color(0xFF94A3B8))),
           const SizedBox(height: 4),
-          Text(
-            'Saved To: ${_useCustomFolder ? _customFolderCtrl.text : _invoiceSaveFolder}',
-            style: const TextStyle(fontSize: 9, color: Color(0xFF94A3B8)),
-          ),
+          Builder(builder: (ctx) {
+            final storeFolder = ApexScope.of(ctx).apexStore.posReceiptsFolder;
+            final displayFolder = _useCustomFolder && _customFolderCtrl.text.trim().isNotEmpty
+                ? _customFolderCtrl.text.trim()
+                : (storeFolder.isNotEmpty ? storeFolder : 'Documents\\Apex\\Receipts\\');
+            return Text(
+              'Saved To: $displayFolder',
+              style: const TextStyle(fontSize: 9, color: Color(0xFF94A3B8)),
+            );
+          }),
         ],
       ),
     );

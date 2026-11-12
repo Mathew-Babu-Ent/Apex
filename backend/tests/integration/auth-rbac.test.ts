@@ -5,16 +5,65 @@ import { rawPrisma } from '../../src/core/database/prisma.client.js';
 
 describe('Phase 3: Auth, JIT Memberships & RBAC Integration Tests', () => {
   let app: FastifyInstance;
+  let companyId = '';
+  let extraCompanyId = '';
+  const ownerEmail = `owner.rbac.${Date.now()}@apex-test.bh`;
+  const cashierEmail = `cashier.rbac.${Date.now()}@apex-test.bh`;
+  const testPassword = 'Apex2026Secure!';
   let ownerToken: string;
   let cashierToken: string;
   let expiredToken: string;
+  const createdUserIds: string[] = [];
 
   beforeAll(async () => {
+    process.env.JWT_SECRET = process.env.JWT_SECRET || 'live-test-jwt-secret-1234567890';
     app = await buildApp();
     await app.ready();
+
+    // Register isolated tenant & owner cleanly (zero dependency on demo seed rows)
+    const regRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/register-company',
+      payload: {
+        companyName: 'Apex RBAC Test WLL',
+        ownerFullName: 'RBAC Test Owner',
+        ownerEmail,
+        ownerPassword: testPassword,
+      },
+    });
+    const regBody = regRes.json();
+    companyId = regBody.company.id;
+    createdUserIds.push(regBody.user.id);
+
+    const cashierRole = await rawPrisma.role.findFirstOrThrow({
+      where: { companyId, name: 'Cashier' },
+    });
+    const invRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/members/invite',
+      headers: { authorization: `Bearer ${regBody.token}` },
+      payload: { email: cashierEmail, roleId: cashierRole.id },
+    });
+    const accRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/members/accept-invite',
+      payload: {
+        token: invRes.json().token,
+        fullName: 'RBAC Test Cashier',
+        password: testPassword,
+      },
+    });
+    createdUserIds.push(accRes.json().user.id);
   });
 
   afterAll(async () => {
+    for (const cid of [companyId, extraCompanyId].filter(Boolean)) {
+      await rawPrisma.auditLog.deleteMany({ where: { companyId: cid } });
+      await rawPrisma.company.deleteMany({ where: { id: cid } });
+    }
+    if (createdUserIds.length > 0) {
+      await rawPrisma.user.deleteMany({ where: { id: { in: createdUserIds } } });
+    }
     await app.close();
     await rawPrisma.$disconnect();
   });
@@ -24,15 +73,15 @@ describe('Phase 3: Auth, JIT Memberships & RBAC Integration Tests', () => {
       method: 'POST',
       url: '/api/v1/auth/login',
       payload: {
-        email: 'owner@apex.bh',
-        password: 'Apex2026Secure!',
+        email: ownerEmail,
+        password: testPassword,
       },
     });
 
     expect(res.statusCode).toBe(200);
     const body = res.json();
     expect(body.token).toBeDefined();
-    expect(body.user.email).toBe('owner@apex.bh');
+    expect(body.user.email).toBe(ownerEmail);
     expect(body.roles).toContain('Owner');
     expect(body.permissions).toContain('company.roles');
     expect(body.permissions).toContain('sales.create');
@@ -45,8 +94,8 @@ describe('Phase 3: Auth, JIT Memberships & RBAC Integration Tests', () => {
       method: 'POST',
       url: '/api/v1/auth/login',
       payload: {
-        email: 'cashier@apex.bh',
-        password: 'Apex2026Secure!',
+        email: cashierEmail,
+        password: testPassword,
       },
     });
 
@@ -71,7 +120,7 @@ describe('Phase 3: Auth, JIT Memberships & RBAC Integration Tests', () => {
 
     expect(res.statusCode).toBe(200);
     const body = res.json();
-    expect(body.context.email).toBe('owner@apex.bh');
+    expect(body.context.email).toBe(ownerEmail);
     expect(body.context.companyId).toBeDefined();
   });
 
@@ -130,15 +179,15 @@ describe('Phase 3: Auth, JIT Memberships & RBAC Integration Tests', () => {
       },
     });
 
-    const company = await rawPrisma.company.findFirstOrThrow();
+    createdUserIds.push(expiredUser.id);
     const yesterday = new Date();
     yesterday.setDate(yesterday.getDate() - 1); // Expired yesterday!
 
     await rawPrisma.companyMembership.upsert({
-      where: { companyId_userId: { companyId: company.id, userId: expiredUser.id } },
+      where: { companyId_userId: { companyId, userId: expiredUser.id } },
       update: { expiresAt: yesterday },
       create: {
-        companyId: company.id,
+        companyId,
         userId: expiredUser.id,
         status: 'ACTIVE',
         expiresAt: yesterday,
@@ -149,7 +198,7 @@ describe('Phase 3: Auth, JIT Memberships & RBAC Integration Tests', () => {
     expiredToken = app.jwt.sign({
       userId: expiredUser.id,
       email: expiredUser.email,
-      companyId: company.id,
+      companyId,
     });
 
     // Attempt to access protected endpoint
@@ -187,6 +236,8 @@ describe('Phase 3: Auth, JIT Memberships & RBAC Integration Tests', () => {
     const body = res.json();
     expect(body.company.name).toBe('Seef Specialty Coffee W.L.L.');
     expect(body.token).toBeDefined();
+    extraCompanyId = body.company.id;
+    createdUserIds.push(body.user.id);
 
     // Verify standard accounts were created for the new company
     const newAccounts = await rawPrisma.account.findMany({
@@ -199,7 +250,7 @@ describe('Phase 3: Auth, JIT Memberships & RBAC Integration Tests', () => {
     // 1. Owner invites an employee
     const inviteEmail = `barista_${Date.now()}@apex.bh`;
     const cashierRole = await rawPrisma.role.findFirstOrThrow({
-      where: { name: 'Cashier' },
+      where: { companyId, name: 'Cashier' },
     });
 
     const inviteRes = await app.inject({
@@ -237,5 +288,6 @@ describe('Phase 3: Auth, JIT Memberships & RBAC Integration Tests', () => {
     expect(acceptBody.token).toBeDefined();
     expect(acceptBody.user.fullName).toBe('Ali Al-Bahrani');
     expect(acceptBody.role).toBe('Cashier');
+    if (acceptBody.user?.id) createdUserIds.push(acceptBody.user.id);
   });
 });

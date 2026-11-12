@@ -10,40 +10,62 @@ describe('Phase 4: Central Transaction Engine & Accounting Core', () => {
   let app: FastifyInstance;
   let ownerToken: string;
   let cashierToken: string;
-  let companyId: string;
-  let userId: string;
+  let companyId = '';
+  let userId = '';
+  let cashierUserId = '';
 
   beforeAll(async () => {
+    process.env.JWT_SECRET = process.env.JWT_SECRET || 'live-test-jwt-secret-1234567890';
     app = await buildApp();
     await app.ready();
 
-    // Login Owner
-    const loginRes = await app.inject({
+    const regRes = await app.inject({
       method: 'POST',
-      url: '/api/v1/auth/login',
+      url: '/api/v1/auth/register-company',
       payload: {
-        email: 'owner@apex.bh',
-        password: 'Apex2026Secure!',
+        companyName: 'Apex Accounting Core Test WLL',
+        ownerFullName: 'Core Test Owner',
+        ownerEmail: `tx.owner.${Date.now()}@apex-test.bh`,
+        ownerPassword: 'Apex2026Secure!',
       },
     });
-    const loginBody = loginRes.json();
+    const loginBody = regRes.json();
     ownerToken = loginBody.token;
     companyId = loginBody.company.id;
     userId = loginBody.user.id;
 
-    // Login Cashier
+    const cashierRole = await rawPrisma.role.findFirstOrThrow({
+      where: { companyId, name: 'Cashier' },
+    });
+    const invRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/members/invite',
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: { email: `tx.cashier.${Date.now()}@apex-test.bh`, roleId: cashierRole.id },
+    });
     const cashierRes = await app.inject({
       method: 'POST',
-      url: '/api/v1/auth/login',
+      url: '/api/v1/members/accept-invite',
       payload: {
-        email: 'cashier@apex.bh',
+        token: invRes.json().token,
+        fullName: 'Core Test Cashier',
         password: 'Apex2026Secure!',
       },
     });
     cashierToken = cashierRes.json().token;
+    cashierUserId = cashierRes.json().user.id;
   });
 
   afterAll(async () => {
+    if (companyId) {
+      await rawPrisma.auditLog.deleteMany({ where: { companyId } });
+      await rawPrisma.journalEntry.deleteMany({ where: { companyId } });
+      await rawPrisma.company.deleteMany({ where: { id: companyId } });
+    }
+    const uids = [userId, cashierUserId].filter(Boolean);
+    if (uids.length > 0) {
+      await rawPrisma.user.deleteMany({ where: { id: { in: uids } } });
+    }
     await app.close();
     await rawPrisma.$disconnect();
   });

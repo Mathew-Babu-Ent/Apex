@@ -7,39 +7,93 @@ describe('Phase 5: Inventory Engine & AVCO Valuation Integration Tests', () => {
   let app: FastifyInstance;
   let ownerToken: string;
   let cashierToken: string;
-  let companyId: string;
+  let companyId = '';
+  let userId = '';
+  let cashierUserId = '';
   let testProductId: string;
 
   beforeAll(async () => {
+    process.env.JWT_SECRET = process.env.JWT_SECRET || 'live-test-jwt-secret-1234567890';
     app = await buildApp();
     await app.ready();
 
-    // Login Owner
-    const loginRes = await app.inject({
+    // Register isolated tenant Owner & Cashier
+    const regRes = await app.inject({
       method: 'POST',
-      url: '/api/v1/auth/login',
+      url: '/api/v1/auth/register-company',
       payload: {
-        email: 'owner@apex.bh',
-        password: 'Apex2026Secure!',
+        companyName: 'Apex Inventory Engine Test WLL',
+        ownerFullName: 'Inv Test Owner',
+        ownerEmail: `inv.owner.${Date.now()}@apex-test.bh`,
+        ownerPassword: 'Apex2026Secure!',
       },
     });
-    const loginBody = loginRes.json();
+    const loginBody = regRes.json();
     ownerToken = loginBody.token;
     companyId = loginBody.company.id;
-    const userId = loginBody.user.id;
+    userId = loginBody.user.id;
 
-    // Login Cashier
+    const cashierRole = await rawPrisma.role.findFirstOrThrow({
+      where: { companyId, name: 'Cashier' },
+    });
+    const invRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/members/invite',
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: { email: `inv.cashier.${Date.now()}@apex-test.bh`, roleId: cashierRole.id },
+    });
     const cashierRes = await app.inject({
       method: 'POST',
-      url: '/api/v1/auth/login',
+      url: '/api/v1/members/accept-invite',
       payload: {
-        email: 'cashier@apex.bh',
+        token: invRes.json().token,
+        fullName: 'Inv Test Cashier',
         password: 'Apex2026Secure!',
       },
     });
     cashierToken = cashierRes.json().token;
+    cashierUserId = cashierRes.json().user.id;
 
-    // Setup dedicated test product in DB for subsequent tests
+    // Seed baseline products inside this isolated tenant for catalog/barcode assertions
+    await rawPrisma.product.createMany({
+      data: [
+        {
+          companyId,
+          name: 'Specialty Espresso Beans 1kg',
+          sku: 'ESP-1KG',
+          barcode: '6084001234567',
+          purchaseCost: 4.5,
+          sellingPrice: 9.0,
+          stockQuantity: 50,
+          reorderThreshold: 10,
+          taxRate: 0.1,
+        },
+        {
+          companyId,
+          name: 'Single Origin V60 500g',
+          sku: 'PR-002',
+          barcode: '6084001234568',
+          purchaseCost: 3.0,
+          sellingPrice: 6.5,
+          stockQuantity: 20,
+          reorderThreshold: 5,
+          taxRate: 0.1,
+        },
+        {
+          companyId,
+          name: 'Ceramic Pour Over Dripper',
+          sku: 'PR-003',
+          barcode: '6084001234569',
+          purchaseCost: 5.0,
+          sellingPrice: 12.0,
+          stockQuantity: 15,
+          reorderThreshold: 3,
+          taxRate: 0.1,
+        },
+      ],
+    });
+
+    // Setup dedicated test product in DB for AVCO & damage tests
     const testSku = `MATCHA-TEST-${Date.now()}`;
     const product = await rawPrisma.product.create({
       data: {
@@ -70,6 +124,16 @@ describe('Phase 5: Inventory Engine & AVCO Valuation Integration Tests', () => {
   });
 
   afterAll(async () => {
+    if (companyId) {
+      await rawPrisma.auditLog.deleteMany({ where: { companyId } });
+      await rawPrisma.stockMovement.deleteMany({ where: { companyId } });
+      await rawPrisma.journalEntry.deleteMany({ where: { companyId } });
+      await rawPrisma.company.deleteMany({ where: { id: companyId } });
+    }
+    const uids = [userId, cashierUserId].filter(Boolean);
+    if (uids.length > 0) {
+      await rawPrisma.user.deleteMany({ where: { id: { in: uids } } });
+    }
     await app.close();
     await rawPrisma.$disconnect();
   });

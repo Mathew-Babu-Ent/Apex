@@ -7,9 +7,19 @@ export const createAccountSchema = z.object({
   category: z.nativeEnum(AccountCategory),
   normalBalance: z.nativeEnum(NormalBalance),
   parentId: z.string().uuid().optional(),
+  openingBalance: z.number().min(0, 'Opening balance cannot be negative').optional(),
 });
 
 export type CreateAccountInput = z.infer<typeof createAccountSchema>;
+
+export const updateAccountSchema = z.object({
+  name: z.string().min(2, 'Account name must be at least 2 characters').optional(),
+  category: z.nativeEnum(AccountCategory).optional(),
+  normalBalance: z.nativeEnum(NormalBalance).optional(),
+  isActive: z.boolean().optional(),
+});
+
+export type UpdateAccountInput = z.infer<typeof updateAccountSchema>;
 
 export const postManualJournalLineSchema = z.object({
   accountCode: z.string(),

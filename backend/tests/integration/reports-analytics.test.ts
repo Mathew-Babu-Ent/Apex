@@ -7,41 +7,81 @@ describe.sequential('Phase 7: Financial Reports & Owner Dashboard Analytics Inte
   let app: FastifyInstance;
   let ownerToken: string;
   let cashierToken: string;
-  let companyId: string;
-  let ownerUserId: string;
+  let companyId = '';
+  let ownerUserId = '';
+  let cashierUserId = '';
 
   beforeAll(async () => {
+    process.env.JWT_SECRET = process.env.JWT_SECRET || 'live-test-jwt-secret-1234567890';
     app = await buildApp();
     await app.ready();
 
-    // 1. Login Owner
-    const ownerRes = await app.inject({
+    // 1. Register isolated tenant Owner
+    const regRes = await app.inject({
       method: 'POST',
-      url: '/api/v1/auth/login',
+      url: '/api/v1/auth/register-company',
       payload: {
-        email: 'owner@apex.bh',
-        password: 'Apex2026Secure!',
+        companyName: 'Apex Reports Analytics Test WLL',
+        ownerFullName: 'Reports Test Owner',
+        ownerEmail: `rep.owner.${Date.now()}@apex-test.bh`,
+        ownerPassword: 'Apex2026Secure!',
       },
     });
-    const ownerBody = ownerRes.json();
+    const ownerBody = regRes.json();
     ownerToken = ownerBody.token;
     companyId = ownerBody.company.id;
     ownerUserId = ownerBody.user.id;
 
-    // 2. Login Cashier
+    // 2. Invite & accept Cashier
+    const cashierRole = await rawPrisma.role.findFirstOrThrow({
+      where: { companyId, name: 'Cashier' },
+    });
+    const invRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/members/invite',
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: { email: `rep.cashier.${Date.now()}@apex-test.bh`, roleId: cashierRole.id },
+    });
     const cashierRes = await app.inject({
       method: 'POST',
-      url: '/api/v1/auth/login',
+      url: '/api/v1/members/accept-invite',
       payload: {
-        email: 'cashier@apex.bh',
+        token: invRes.json().token,
+        fullName: 'Reports Test Cashier',
         password: 'Apex2026Secure!',
       },
     });
     const cashierBody = cashierRes.json();
     cashierToken = cashierBody.token;
+    cashierUserId = cashierBody.user.id;
 
-    // 3. Post a sample operating expense entry to ensure P&L and Balance sheet have active data:
-    // Debit Rent Expense (6010) 150.000 BHD, Credit Cash on Hand (1010) 150.000 BHD
+    // 3. Seed one product + POS sale + operating rent JE for report totals
+    const prodRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/inventory/stock-log',
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: {
+        mode: 'NEW_PRODUCT',
+        name: 'Reports Roast Pack',
+        sku: 'PR-901',
+        purchaseCost: 2.0,
+        sellingPrice: 10.0,
+        initialStock: 10,
+        paymentMethod: 'CASH',
+      },
+    });
+    const prodId = prodRes.json().product.id as string;
+
+    await app.inject({
+      method: 'POST',
+      url: '/api/v1/pos/checkout',
+      headers: { authorization: `Bearer ${cashierToken}` },
+      payload: {
+        items: [{ productId: prodId, quantity: 2 }],
+        payments: [{ method: 'CASH', amount: 22.0 }],
+      },
+    });
+
     await app.inject({
       method: 'POST',
       url: '/api/v1/accounting/journals/manual',
@@ -57,6 +97,18 @@ describe.sequential('Phase 7: Financial Reports & Owner Dashboard Analytics Inte
   });
 
   afterAll(async () => {
+    if (companyId) {
+      await rawPrisma.auditLog.deleteMany({ where: { companyId } });
+      await rawPrisma.stockMovement.deleteMany({ where: { companyId } });
+      await rawPrisma.invoice.deleteMany({ where: { companyId } });
+      await rawPrisma.sale.deleteMany({ where: { companyId } });
+      await rawPrisma.journalEntry.deleteMany({ where: { companyId } });
+      await rawPrisma.company.deleteMany({ where: { id: companyId } });
+    }
+    const uids = [ownerUserId, cashierUserId].filter(Boolean);
+    if (uids.length > 0) {
+      await rawPrisma.user.deleteMany({ where: { id: { in: uids } } });
+    }
     await app.close();
   });
 

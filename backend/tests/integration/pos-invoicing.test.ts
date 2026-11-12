@@ -8,8 +8,9 @@ describe.sequential('Phase 6: POS Engine, Shifts & Invoicing Integration Tests',
   let app: FastifyInstance;
   let ownerToken: string;
   let cashierToken: string;
-  let companyId: string;
-  let cashierId: string;
+  let companyId = '';
+  let ownerUserId = '';
+  let cashierId = '';
   let testProductId: string;
   let testProductInitialStock = 25;
   let sessionId: string;
@@ -17,28 +18,42 @@ describe.sequential('Phase 6: POS Engine, Shifts & Invoicing Integration Tests',
   let createdInvoiceId: string;
 
   beforeAll(async () => {
+    process.env.JWT_SECRET = process.env.JWT_SECRET || 'live-test-jwt-secret-1234567890';
     app = await buildApp();
     await app.ready();
 
-    // 1. Login as Owner
-    const ownerRes = await app.inject({
+    // 1. Register isolated tenant Owner
+    const regRes = await app.inject({
       method: 'POST',
-      url: '/api/v1/auth/login',
+      url: '/api/v1/auth/register-company',
       payload: {
-        email: 'owner@apex.bh',
-        password: 'Apex2026Secure!',
+        companyName: 'Apex POS Invoicing Test WLL',
+        ownerFullName: 'POS Test Owner',
+        ownerEmail: `pos.owner.${Date.now()}@apex-test.bh`,
+        ownerPassword: 'Apex2026Secure!',
       },
     });
-    const ownerBody = ownerRes.json();
+    const ownerBody = regRes.json();
     ownerToken = ownerBody.token;
     companyId = ownerBody.company.id;
+    ownerUserId = ownerBody.user.id;
 
-    // 2. Login as Cashier
+    // 2. Invite & accept Cashier
+    const cashierRole = await rawPrisma.role.findFirstOrThrow({
+      where: { companyId, name: 'Cashier' },
+    });
+    const invRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/members/invite',
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: { email: `pos.cashier.${Date.now()}@apex-test.bh`, roleId: cashierRole.id },
+    });
     const cashierRes = await app.inject({
       method: 'POST',
-      url: '/api/v1/auth/login',
+      url: '/api/v1/members/accept-invite',
       payload: {
-        email: 'cashier@apex.bh',
+        token: invRes.json().token,
+        fullName: 'POS Test Cashier',
         password: 'Apex2026Secure!',
       },
     });
@@ -65,6 +80,19 @@ describe.sequential('Phase 6: POS Engine, Shifts & Invoicing Integration Tests',
   });
 
   afterAll(async () => {
+    if (companyId) {
+      await rawPrisma.auditLog.deleteMany({ where: { companyId } });
+      await rawPrisma.stockMovement.deleteMany({ where: { companyId } });
+      await rawPrisma.invoice.deleteMany({ where: { companyId } });
+      await rawPrisma.sale.deleteMany({ where: { companyId } });
+      await rawPrisma.posSession.deleteMany({ where: { companyId } });
+      await rawPrisma.journalEntry.deleteMany({ where: { companyId } });
+      await rawPrisma.company.deleteMany({ where: { id: companyId } });
+    }
+    const uids = [ownerUserId, cashierId].filter(Boolean);
+    if (uids.length > 0) {
+      await rawPrisma.user.deleteMany({ where: { id: { in: uids } } });
+    }
     await app.close();
   });
 

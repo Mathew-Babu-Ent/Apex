@@ -4,7 +4,7 @@ import 'platform_helper.dart';
 /// Override at release build time using `--dart-define`:
 ///   `--dart-define=APEX_API_BASE_URL=https://api.yourdomain.com`
 ///   `--dart-define=APEX_RELEASE_PUBLIC_KEY=base64-raw-32byte-ed25519-key`
-///   `--dart-define=APEX_APP_VERSION=1.0.2`
+///   `--dart-define=APEX_APP_VERSION=1.0.3`
 class AppConfig {
   static const String apiBaseUrl = String.fromEnvironment(
     'APEX_API_BASE_URL',
@@ -13,7 +13,7 @@ class AppConfig {
 
   static const String defaultAppVersion = String.fromEnvironment(
     'APEX_APP_VERSION',
-    defaultValue: '1.0.2',
+    defaultValue: '1.0.3',
   );
 
   /// Raw 32-byte Ed25519 public key encoded as Base64 for release manifest verification.

@@ -109,6 +109,9 @@ export class JournalService {
 
     const accountMap = new Map<string, string>();
     for (const acc of accounts) {
+      if (!acc.isActive) {
+        throw new BadRequestError(`Ledger Account '${acc.code} ${acc.name}' is inactive and cannot receive postings.`);
+      }
       accountMap.set(acc.code, acc.id);
     }
 
@@ -277,6 +280,14 @@ export class JournalService {
           reversedBy: {
             select: { id: true, fullName: true, email: true },
           },
+          editAudits: {
+            include: {
+              editedBy: {
+                select: { id: true, fullName: true, email: true },
+              },
+            },
+            orderBy: { timestamp: 'desc' },
+          },
         },
         orderBy: { postingDate: 'desc' },
         take: limit,
@@ -289,7 +300,10 @@ export class JournalService {
       total,
       limit,
       offset,
-      entries,
+      entries: entries.map((e) => ({
+        ...e,
+        date: e.transactionDate,
+      })),
     };
   }
 
