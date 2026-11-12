@@ -1,4 +1,8 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
+import '../../core/config/platform_helper.dart';
 import '../../core/models/apex_models.dart';
 import '../../core/services/apex_scope.dart';
 import '../../core/theme/app_colors.dart';
@@ -43,13 +47,22 @@ class _ExpensesScreenState extends State<ExpensesScreen> with SingleTickerProvid
       barrierDismissible: false,
       builder: (ctx) => _RecordExpenseModal(
         categories: store.expenseCategories,
-        onExpenseRecorded: (categoryId, categoryName, description, amount, paymentSource) async {
+        onExpenseRecorded: (
+          categoryId,
+          categoryName,
+          description,
+          amount,
+          paymentSource,
+          pickedFile,
+        ) async {
           var targetCatId = categoryId;
           if (targetCatId == null || targetCatId.isEmpty) {
             await store.createExpenseCategory(categoryName);
-            if (store.expenseCategories.isNotEmpty) {
-              targetCatId = store.expenseCategories.first.id;
-            }
+            final matched = store.expenseCategories
+                .where((c) => c.name.toLowerCase() == categoryName.toLowerCase())
+                .firstOrNull;
+            targetCatId = matched?.id ??
+                (store.expenseCategories.isNotEmpty ? store.expenseCategories.first.id : null);
           }
           if (targetCatId == null || targetCatId.isEmpty) {
             if (mounted) {
@@ -68,11 +81,15 @@ class _ExpensesScreenState extends State<ExpensesScreen> with SingleTickerProvid
             'taxAmount': 0.0,
             'paymentMethod': method,
             'expenseDate': DateTime.now().toIso8601String(),
+            if (pickedFile != null) ...{
+              'receiptFileName': pickedFile.fileName,
+              'receiptFileData': pickedFile.dataUri,
+            },
           });
           if (!mounted) return;
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text(res.success ? 'Expense posted to $categoryName.' : res.message),
+              content: Text(res.message),
               backgroundColor: res.success ? AppColors.success : AppColors.danger,
               behavior: SnackBarBehavior.floating,
             ),
@@ -83,19 +100,153 @@ class _ExpensesScreenState extends State<ExpensesScreen> with SingleTickerProvid
   }
 
   void _openEditExpenseDialog(ExpenseModel exp) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Posted expense ${exp.expenseCode} is backed by an immutable journal entry. Reverse in Journal Entries if correction is required.'),
+    final store = ApexScope.of(context).apexStore;
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => _EditExpenseModal(
+        expense: exp,
+        categories: store.expenseCategories,
+        onSaved: (categoryId, description, amount, paymentSource, pickedFile) async {
+          final method = paymentSource == 'Cash' ? 'CASH' : 'BANK_TRANSFER';
+          final res = await store.editExpense(exp.id, {
+            if (categoryId != null && categoryId.isNotEmpty) 'categoryId': categoryId,
+            'description': description,
+            'amount': amount,
+            'paymentMethod': method,
+            if (pickedFile != null) ...{
+              'receiptFileName': pickedFile.fileName,
+              'receiptFileData': pickedFile.dataUri,
+            },
+          });
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(res.message),
+              backgroundColor: res.success ? AppColors.success : AppColors.danger,
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+        },
       ),
     );
   }
 
   void _confirmDeleteExpense(ExpenseModel exp) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Posted expense ${exp.expenseCode} cannot be deleted directly to preserve audit integrity.'),
+    final store = ApexScope.of(context).apexStore;
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete Expense & Reverse Ledger'),
+        content: Text(
+          'Delete expense "${exp.description}" (${CurrencyFormatter.formatBHD(exp.amount)})? '
+          'A compensating reversal journal entry will automatically restore your Cash/Bank and Expense account balances.',
+        ),
+        actions: [
+          OutlinedButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: AppColors.danger),
+            onPressed: () async {
+              Navigator.pop(ctx);
+              final res = await store.deleteExpense(exp.id);
+              if (!mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(res.message),
+                  backgroundColor: res.success ? AppColors.success : AppColors.danger,
+                  behavior: SnackBarBehavior.floating,
+                ),
+              );
+            },
+            child: const Text('Delete & Reverse'),
+          ),
+        ],
       ),
     );
+  }
+
+  Future<void> _openExpenseReceiptPreview(ExpenseModel exp) async {
+    final store = ApexScope.of(context).apexStore;
+    try {
+      final rec = await store.getExpenseReceipt(exp.id);
+      if (!mounted) return;
+      final fileName = rec.fileName ?? exp.receiptRef ?? 'expense_receipt';
+      final rawData = rec.fileData ?? '';
+      Uint8List? bytes;
+      String mime = '';
+      if (rawData.startsWith('data:')) {
+        final idx = rawData.indexOf(',');
+        if (idx > 5) {
+          mime = rawData.substring(5, idx).split(';').first.toLowerCase();
+          bytes = base64Decode(rawData.substring(idx + 1));
+        }
+      }
+      final isImage = bytes != null &&
+          (mime.startsWith('image/') ||
+              fileName.toLowerCase().endsWith('.png') ||
+              fileName.toLowerCase().endsWith('.jpg') ||
+              fileName.toLowerCase().endsWith('.jpeg') ||
+              fileName.toLowerCase().endsWith('.webp'));
+      showDialog(
+        context: context,
+        builder: (ctx) => Dialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          child: Container(
+            width: 500,
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.receipt_long_outlined, color: AppColors.primaryAccent),
+                    const SizedBox(width: 8),
+                    Expanded(child: Text(fileName, style: AppTypography.sectionHeading, overflow: TextOverflow.ellipsis)),
+                    IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(ctx)),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                if (isImage)
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 360),
+                    child: Image.memory(bytes!, fit: BoxFit.contain),
+                  )
+                else
+                  Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      children: [
+                        const Icon(Icons.picture_as_pdf_outlined, size: 46, color: AppColors.primaryAccent),
+                        const SizedBox(height: 8),
+                        Text(fileName, style: AppTypography.bodyMedium),
+                      ],
+                    ),
+                  ),
+                const SizedBox(height: 14),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    if (bytes != null)
+                      OutlinedButton.icon(
+                        onPressed: () => PlatformHelper.writeTempAttachmentAndOpen(fileName, bytes!),
+                        icon: const Icon(Icons.open_in_new, size: 16),
+                        label: const Text('Open in Default Viewer'),
+                      ),
+                    const SizedBox(width: 8),
+                    ElevatedButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.toString()), backgroundColor: AppColors.danger),
+      );
+    }
   }
 
   Future<void> _triggerProcessRecurring() async {
@@ -299,13 +450,13 @@ class _ExpensesScreenState extends State<ExpensesScreen> with SingleTickerProvid
                               child: DropdownButton<String>(
                                 value: _selectedCategory,
                                 style: AppTypography.bodyMedium,
-                                items: const [
-                                  DropdownMenuItem(value: 'All', child: Text('All Categories')),
-                                  DropdownMenuItem(value: 'Rent', child: Text('Rent')),
-                                  DropdownMenuItem(value: 'Utilities', child: Text('Utilities')),
-                                  DropdownMenuItem(value: 'Internet', child: Text('Internet & Telecom')),
-                                  DropdownMenuItem(value: 'Supplies', child: Text('Supplies')),
-                                  DropdownMenuItem(value: 'Marketing', child: Text('Marketing')),
+                                items: [
+                                  const DropdownMenuItem(value: 'All', child: Text('All Categories')),
+                                  ...store.expenseCategories.map(
+                                    (c) => DropdownMenuItem(value: c.name, child: Text(c.name)),
+                                  ),
+                                  if (!store.expenseCategories.any((c) => c.name.toLowerCase() == 'other'))
+                                    const DropdownMenuItem(value: 'Other', child: Text('Other')),
                                 ],
                                 onChanged: (val) {
                                   if (val != null) setState(() => _selectedCategory = val);
@@ -424,12 +575,13 @@ class _ExpensesScreenState extends State<ExpensesScreen> with SingleTickerProvid
                                         child: Text(exp.loggedBy, style: AppTypography.metadata),
                                       ),
                                       Padding(
-                                        padding: const EdgeInsets.all(8),
-                                        child: exp.receiptRef != null
+                                        padding: const EdgeInsets.all(6),
+                                        child: exp.hasReceipt || exp.receiptRef != null
                                             ? Center(
-                                                child: Tooltip(
-                                                  message: exp.receiptRef!,
-                                                  child: const Icon(Icons.picture_as_pdf, size: 18, color: AppColors.primaryAccent),
+                                                child: IconButton(
+                                                  tooltip: exp.receiptRef ?? 'View Receipt Attachment',
+                                                  onPressed: () => _openExpenseReceiptPreview(exp),
+                                                  icon: const Icon(Icons.receipt_long_outlined, size: 18, color: AppColors.primaryAccent),
                                                 ),
                                               )
                                             : Center(child: Text('—', style: AppTypography.metadata.copyWith(color: AppColors.mutedText))),
@@ -601,6 +753,7 @@ class _RecordExpenseModal extends StatefulWidget {
     String description,
     double amount,
     String paymentSource,
+    PickedAttachmentFile? pickedFile,
   ) onExpenseRecorded;
 
   const _RecordExpenseModal({
@@ -615,11 +768,12 @@ class _RecordExpenseModal extends StatefulWidget {
 class _RecordExpenseModalState extends State<_RecordExpenseModal> {
   final _descCtrl = TextEditingController();
   final _amountCtrl = TextEditingController();
-  final _receiptCtrl = TextEditingController();
 
   String? _selectedCategoryId;
-  String _category = 'Commercial Property Rent';
+  String _category = 'Rent & Lease';
   String _paymentSource = 'Bank';
+  PickedAttachmentFile? _pickedFile;
+  bool _isSubmitting = false;
 
   @override
   void initState() {
@@ -627,6 +781,8 @@ class _RecordExpenseModalState extends State<_RecordExpenseModal> {
     if (widget.categories.isNotEmpty) {
       _selectedCategoryId = widget.categories.first.id;
       _category = widget.categories.first.name;
+    } else {
+      _category = 'Other';
     }
   }
 
@@ -645,32 +801,39 @@ class _RecordExpenseModalState extends State<_RecordExpenseModal> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Row(
-                  children: const [
+                const Row(
+                  children: [
                     Icon(Icons.payments_outlined, color: AppColors.primaryAccent),
                     SizedBox(width: 8),
                     Text('Record Operating Expense', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
                   ],
                 ),
-                IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(context)),
+                IconButton(
+                  icon: const Icon(Icons.close),
+                  onPressed: _isSubmitting ? null : () => Navigator.pop(context),
+                ),
               ],
             ),
             const Divider(height: 20, color: AppColors.border),
 
             DropdownButtonFormField<String>(
               value: _selectedCategoryId ?? _category,
-              decoration: const InputDecoration(labelText: 'Expense Category *'),
+              decoration: const InputDecoration(
+                labelText: 'Expense Category *',
+                helperText: 'Posts directly to linked GL Expense Account (e.g. 6090 Other Expenses).',
+              ),
               items: widget.categories.isNotEmpty
                   ? widget.categories
                       .map((c) => DropdownMenuItem(value: c.id, child: Text(c.name)))
                       .toList()
                   : const [
-                      DropdownMenuItem(value: 'Commercial Property Rent', child: Text('Commercial Property Rent')),
+                      DropdownMenuItem(value: 'Rent & Lease', child: Text('Rent & Lease')),
                       DropdownMenuItem(value: 'Salaries & Wages', child: Text('Salaries & Wages')),
-                      DropdownMenuItem(value: 'Electricity & Water Utilities', child: Text('Electricity & Water Utilities')),
+                      DropdownMenuItem(value: 'Electricity & Water (EWA)', child: Text('Electricity & Water (EWA)')),
                       DropdownMenuItem(value: 'Internet & Telecom', child: Text('Internet & Telecom')),
-                      DropdownMenuItem(value: 'Marketing & Digital Advertising', child: Text('Marketing & Digital Advertising')),
-                      DropdownMenuItem(value: 'General Office Supplies', child: Text('General Office Supplies')),
+                      DropdownMenuItem(value: 'Marketing & Advertising', child: Text('Marketing & Advertising')),
+                      DropdownMenuItem(value: 'Office Supplies', child: Text('Office Supplies')),
+                      DropdownMenuItem(value: 'Other', child: Text('Other')),
                     ],
               onChanged: (val) {
                 if (val == null) return;
@@ -700,7 +863,7 @@ class _RecordExpenseModalState extends State<_RecordExpenseModal> {
 
             TextField(
               controller: _amountCtrl,
-              keyboardType: TextInputType.number,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
               decoration: const InputDecoration(
                 labelText: 'Amount (BHD) *',
                 hintText: '0.000',
@@ -722,7 +885,7 @@ class _RecordExpenseModalState extends State<_RecordExpenseModal> {
                       side: BorderSide(color: _paymentSource == 'Bank' ? AppColors.primaryAccent : AppColors.border),
                     ),
                     icon: Icon(Icons.account_balance, size: 16, color: _paymentSource == 'Bank' ? AppColors.primaryAccent : AppColors.secondaryText),
-                    label: Text('Bank', style: TextStyle(color: _paymentSource == 'Bank' ? AppColors.primaryAccent : AppColors.primaryText)),
+                    label: Text('Bank (1020)', style: TextStyle(color: _paymentSource == 'Bank' ? AppColors.primaryAccent : AppColors.primaryText)),
                   ),
                 ),
                 const SizedBox(width: 10),
@@ -734,21 +897,59 @@ class _RecordExpenseModalState extends State<_RecordExpenseModal> {
                       side: BorderSide(color: _paymentSource == 'Cash' ? Colors.amber.shade800 : AppColors.border),
                     ),
                     icon: Icon(Icons.payments, size: 16, color: _paymentSource == 'Cash' ? Colors.amber.shade800 : AppColors.secondaryText),
-                    label: Text('Cash', style: TextStyle(color: _paymentSource == 'Cash' ? Colors.amber.shade900 : AppColors.primaryText)),
+                    label: Text('Cash (1010)', style: TextStyle(color: _paymentSource == 'Cash' ? Colors.amber.shade900 : AppColors.primaryText)),
                   ),
                 ),
               ],
             ),
 
-            const SizedBox(height: 14),
+            const SizedBox(height: 16),
 
-            TextField(
-              controller: _receiptCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Receipt Attachment (Optional)',
-                hintText: 'e.g. payment_receipt_nov.pdf',
-                prefixIcon: Icon(Icons.attach_file, size: 18),
-              ),
+            // OS File Explorer Receipt Picker
+            Text('Receipt / Bill Image or PDF (Optional)', style: AppTypography.metadata.copyWith(fontWeight: FontWeight.w600)),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () async {
+                      try {
+                        final res = await PlatformHelper.pickAttachmentFile();
+                        if (res != null && mounted) {
+                          setState(() => _pickedFile = res);
+                        }
+                      } catch (e) {
+                        if (!context.mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(e.toString().replaceFirst('FormatException: ', '')),
+                            backgroundColor: AppColors.danger,
+                          ),
+                        );
+                      }
+                    },
+                    icon: Icon(
+                      _pickedFile != null ? Icons.check_circle_outline : Icons.upload_file_outlined,
+                      size: 16,
+                      color: _pickedFile != null ? AppColors.success : AppColors.primaryAccent,
+                    ),
+                    label: Text(
+                      _pickedFile != null
+                          ? '${_pickedFile!.fileName} (${(_pickedFile!.byteLength / 1024).toStringAsFixed(0)} KB)'
+                          : 'Browse Receipt Photo / PDF in File Explorer',
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
+                if (_pickedFile != null) ...[
+                  const SizedBox(width: 8),
+                  IconButton(
+                    tooltip: 'Remove attachment',
+                    onPressed: () => setState(() => _pickedFile = null),
+                    icon: const Icon(Icons.close, size: 18, color: AppColors.danger),
+                  ),
+                ],
+              ],
             ),
 
             const SizedBox(height: 24),
@@ -756,24 +957,31 @@ class _RecordExpenseModalState extends State<_RecordExpenseModal> {
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
-                OutlinedButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+                OutlinedButton(
+                  onPressed: _isSubmitting ? null : () => Navigator.pop(context),
+                  child: const Text('Cancel'),
+                ),
                 const SizedBox(width: 12),
                 ElevatedButton(
-                  onPressed: () async {
-                    final amt = double.tryParse(_amountCtrl.text) ?? 0.0;
-                    final desc = _descCtrl.text.trim();
-                    if (amt <= 0 || desc.isEmpty) return;
+                  onPressed: _isSubmitting
+                      ? null
+                      : () async {
+                          final amt = double.tryParse(_amountCtrl.text) ?? 0.0;
+                          final desc = _descCtrl.text.trim();
+                          if (amt <= 0 || desc.isEmpty) return;
 
-                    Navigator.pop(context);
-                    await widget.onExpenseRecorded(
-                      _selectedCategoryId,
-                      _category,
-                      desc,
-                      amt,
-                      _paymentSource,
-                    );
-                  },
-                  child: const Text('Post to Expense Ledger'),
+                          setState(() => _isSubmitting = true);
+                          await widget.onExpenseRecorded(
+                            _selectedCategoryId,
+                            _category,
+                            desc,
+                            amt,
+                            _paymentSource,
+                            _pickedFile,
+                          );
+                          if (context.mounted) Navigator.pop(context);
+                        },
+                  child: Text(_isSubmitting ? 'Posting...' : 'Post to Expense & GL'),
                 ),
               ],
             ),
@@ -786,16 +994,20 @@ class _RecordExpenseModalState extends State<_RecordExpenseModal> {
 
 class _EditExpenseModal extends StatefulWidget {
   final ExpenseModel expense;
-  final Function(
-    String category,
+  final List<ExpenseCategoryModel> categories;
+  final Future<void> Function(
+    String? categoryId,
     String description,
     double amount,
     String paymentSource,
-    DateTime date,
-    String? receiptRef,
+    PickedAttachmentFile? pickedFile,
   ) onSaved;
 
-  const _EditExpenseModal({required this.expense, required this.onSaved});
+  const _EditExpenseModal({
+    required this.expense,
+    required this.categories,
+    required this.onSaved,
+  });
 
   @override
   State<_EditExpenseModal> createState() => _EditExpenseModalState();
@@ -804,18 +1016,19 @@ class _EditExpenseModal extends StatefulWidget {
 class _EditExpenseModalState extends State<_EditExpenseModal> {
   late TextEditingController _descCtrl;
   late TextEditingController _amountCtrl;
-  late TextEditingController _receiptCtrl;
-  late String _category;
+  String? _selectedCategoryId;
   late String _paymentSource;
+  PickedAttachmentFile? _pickedFile;
+  bool _isSaving = false;
 
   @override
   void initState() {
     super.initState();
     _descCtrl = TextEditingController(text: widget.expense.description);
     _amountCtrl = TextEditingController(text: widget.expense.amount.toStringAsFixed(3));
-    _receiptCtrl = TextEditingController(text: widget.expense.receiptRef ?? '');
-    _category = widget.expense.category;
-    _paymentSource = widget.expense.paymentSource;
+    _selectedCategoryId = widget.expense.categoryId ??
+        widget.categories.where((c) => c.name == widget.expense.category).firstOrNull?.id;
+    _paymentSource = widget.expense.paymentSource == 'Cash' ? 'Cash' : 'Bank';
   }
 
   @override
@@ -834,88 +1047,87 @@ class _EditExpenseModalState extends State<_EditExpenseModal> {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Text('Edit Expense: ${widget.expense.expenseCode}', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(context)),
+                IconButton(
+                  icon: const Icon(Icons.close),
+                  onPressed: _isSaving ? null : () => Navigator.pop(context),
+                ),
               ],
             ),
             const Divider(height: 20, color: AppColors.border),
-            Container(
-              padding: const EdgeInsets.all(8),
-              margin: const EdgeInsets.only(bottom: 12),
-              decoration: BoxDecoration(
-                color: AppColors.surfaceSubtle,
-                borderRadius: BorderRadius.circular(6),
-                border: Border.all(color: AppColors.borderSubtle),
+            if (widget.categories.isNotEmpty) ...[
+              DropdownButtonFormField<String>(
+                value: widget.categories.any((c) => c.id == _selectedCategoryId)
+                    ? _selectedCategoryId
+                    : widget.categories.first.id,
+                decoration: const InputDecoration(labelText: 'Category *'),
+                items: widget.categories
+                    .map((c) => DropdownMenuItem(value: c.id, child: Text(c.name)))
+                    .toList(),
+                onChanged: (val) => setState(() => _selectedCategoryId = val),
               ),
-              child: Row(
-                children: [
-                  const Icon(Icons.lock_outline, size: 16, color: AppColors.secondaryText),
-                  const SizedBox(width: 8),
-                  Text('Expense Code (${widget.expense.expenseCode}) is immutable.', style: AppTypography.metadata),
-                ],
-              ),
-            ),
-            DropdownButtonFormField<String>(
-              value: _category,
-              decoration: const InputDecoration(labelText: 'Category *'),
-              items: const [
-                DropdownMenuItem(value: 'Commercial Property Rent', child: Text('Commercial Property Rent')),
-                DropdownMenuItem(value: 'Salaries & Wages', child: Text('Salaries & Wages')),
-                DropdownMenuItem(value: 'Electricity & Water Utilities', child: Text('Electricity & Water Utilities')),
-                DropdownMenuItem(value: 'Internet & Telecom', child: Text('Internet & Telecom')),
-                DropdownMenuItem(value: 'Marketing & Digital Advertising', child: Text('Marketing & Digital Advertising')),
-                DropdownMenuItem(value: 'General Office Supplies', child: Text('General Office Supplies')),
-              ],
-              onChanged: (val) {
-                if (val != null) setState(() => _category = val);
-              },
-            ),
-            const SizedBox(height: 12),
+              const SizedBox(height: 12),
+            ],
             TextField(controller: _descCtrl, decoration: const InputDecoration(labelText: 'Description *')),
             const SizedBox(height: 12),
             TextField(
               controller: _amountCtrl,
-              keyboardType: TextInputType.number,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
               decoration: const InputDecoration(labelText: 'Amount (BHD) *', suffixText: 'BHD'),
             ),
             const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: DropdownButtonFormField<String>(
-                    value: _paymentSource,
-                    decoration: const InputDecoration(labelText: 'Source'),
-                    items: const [
-                      DropdownMenuItem(value: 'Bank', child: Text('Bank')),
-                      DropdownMenuItem(value: 'Cash', child: Text('Cash')),
-                    ],
-                    onChanged: (val) => setState(() => _paymentSource = val ?? _paymentSource),
-                  ),
-                ),
+            DropdownButtonFormField<String>(
+              value: _paymentSource,
+              decoration: const InputDecoration(labelText: 'Source'),
+              items: const [
+                DropdownMenuItem(value: 'Bank', child: Text('Bank (1020)')),
+                DropdownMenuItem(value: 'Cash', child: Text('Cash (1010)')),
               ],
+              onChanged: (val) => setState(() => _paymentSource = val ?? _paymentSource),
+            ),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              onPressed: () async {
+                final picked = await PlatformHelper.pickAttachmentFile();
+                if (picked != null && mounted) {
+                  setState(() => _pickedFile = picked);
+                }
+              },
+              icon: const Icon(Icons.upload_file_outlined, size: 16),
+              label: Text(
+                _pickedFile != null
+                    ? 'New Attachment: ${_pickedFile!.fileName}'
+                    : (widget.expense.receiptRef != null
+                        ? 'Replace Receipt (${widget.expense.receiptRef})'
+                        : 'Attach Receipt Image / PDF'),
+              ),
             ),
             const SizedBox(height: 20),
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
-                OutlinedButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+                OutlinedButton(
+                  onPressed: _isSaving ? null : () => Navigator.pop(context),
+                  child: const Text('Cancel'),
+                ),
                 const SizedBox(width: 10),
                 ElevatedButton(
-                  onPressed: () {
-                    final amt = double.tryParse(_amountCtrl.text) ?? widget.expense.amount;
-                    final desc = _descCtrl.text.trim();
-                    if (amt <= 0 || desc.isEmpty) return;
-
-                    widget.onSaved(
-                      _category,
-                      desc,
-                      amt,
-                      _paymentSource,
-                      widget.expense.date,
-                      _receiptCtrl.text.trim().isEmpty ? null : _receiptCtrl.text.trim(),
-                    );
-                    Navigator.pop(context);
-                  },
-                  child: const Text('Save Changes'),
+                  onPressed: _isSaving
+                      ? null
+                      : () async {
+                          final amt = double.tryParse(_amountCtrl.text) ?? widget.expense.amount;
+                          final desc = _descCtrl.text.trim();
+                          if (amt <= 0 || desc.isEmpty) return;
+                          setState(() => _isSaving = true);
+                          await widget.onSaved(
+                            _selectedCategoryId,
+                            desc,
+                            amt,
+                            _paymentSource,
+                            _pickedFile,
+                          );
+                          if (context.mounted) Navigator.pop(context);
+                        },
+                  child: Text(_isSaving ? 'Updating...' : 'Save & Sync Ledger'),
                 ),
               ],
             ),

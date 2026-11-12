@@ -24,6 +24,7 @@ model Company {
   country          String   @default("BHR")
   timezone         String   @default("Asia/Bahrain")
   address          String?
+  skuPrefix        String   @default("PR") @map("sku_prefix")
   invoiceSettings  Json?    @map("invoice_settings")
   hasInventory     Boolean  @default(true) @map("has_inventory")
   createdAt        DateTime @default(now()) @map("created_at")
@@ -240,10 +241,11 @@ model JournalEntry {
   reversedBy    User?              @relation("JournalReversedBy", fields: [reversedById], references: [id])
   reversalPair  JournalEntry?      @relation("ReversalPair", fields: [reversalPairId], references: [id])
   reversedFrom  JournalEntry?      @relation("ReversalPair")
-  lines         JournalLine[]
-  expenses      Expense[]
-  purchaseBills PurchaseBill[]
-  editAudits    JournalEditAudit[]
+  lines          JournalLine[]
+  expenses       Expense[]
+  purchaseBills  PurchaseBill[]
+  stockMovements StockMovement[]
+  editAudits     JournalEditAudit[]
 
   @@unique([companyId, entryNumber])
   @@index([companyId, transactionDate])
@@ -313,9 +315,10 @@ model Product {
   purchaseCost     Decimal  @default(0) @map("purchase_cost") @db.Decimal(18, 3) // Moving AVCO
   sellingPrice     Decimal  @default(0) @map("selling_price") @db.Decimal(18, 3)
   stockQuantity    Decimal  @default(0) @map("stock_quantity") @db.Decimal(18, 3)
-  reorderThreshold Decimal  @default(5) @map("reorder_threshold") @db.Decimal(18, 3)
-  taxRate          Decimal  @default(0.10) @map("tax_rate") @db.Decimal(5, 4) // 10% VAT
-  isActive         Boolean  @default(true) @map("is_active")
+  reorderThreshold Decimal   @default(5) @map("reorder_threshold") @db.Decimal(18, 3)
+  taxRate          Decimal   @default(0.10) @map("tax_rate") @db.Decimal(5, 4) // 10% VAT
+  remindAt         DateTime? @map("remind_at") @db.Date
+  isActive         Boolean   @default(true) @map("is_active")
   createdAt        DateTime @default(now()) @map("created_at")
   updatedAt        DateTime @updatedAt @map("updated_at")
 
@@ -341,24 +344,34 @@ enum StockMovementType {
 }
 
 model StockMovement {
-  id           String            @id @default(uuid())
-  companyId    String            @map("company_id")
-  productId    String            @map("product_id")
-  movementType StockMovementType @map("movement_type")
-  quantity     Decimal           @db.Decimal(18, 3) // Positive (+in) or Negative (-out)
-  costPerUnit  Decimal           @map("cost_per_unit") @db.Decimal(18, 3)
-  totalCost    Decimal           @map("total_cost") @db.Decimal(18, 3)
-  referenceId  String?           @map("reference_id")
-  supplierId   String?           @map("supplier_id")
-  createdById  String            @map("created_by")
-  timestamp    DateTime          @default(now())
+  id              String            @id @default(uuid())
+  companyId       String            @map("company_id")
+  productId       String            @map("product_id")
+  movementType    StockMovementType @map("movement_type")
+  quantity        Decimal           @db.Decimal(18, 3) // Positive (+in) or Negative (-out)
+  costPerUnit     Decimal           @map("cost_per_unit") @db.Decimal(18, 3)
+  totalCost       Decimal           @map("total_cost") @db.Decimal(18, 3)
+  paymentMethod   String?           @map("payment_method") // CASH, BANK, SPLIT, CREDIT
+  cashAmount      Decimal?          @map("cash_amount") @db.Decimal(18, 3)
+  bankAmount      Decimal?          @map("bank_amount") @db.Decimal(18, 3)
+  creditAmount    Decimal?          @map("credit_amount") @db.Decimal(18, 3)
+  referenceId     String?           @map("reference_id")
+  supplierId      String?           @map("supplier_id")
+  journalEntryId  String?           @map("journal_entry_id")
+  receiptFileName String?           @map("receipt_file_name")
+  receiptFileData String?           @map("receipt_file_data")
+  note            String?
+  createdById     String            @map("created_by")
+  timestamp       DateTime          @default(now())
 
-  product   Product   @relation(fields: [productId], references: [id], onDelete: Restrict)
-  supplier  Supplier? @relation(fields: [supplierId], references: [id])
-  createdBy User      @relation("StockMovementCreatedBy", fields: [createdById], references: [id])
+  product      Product       @relation(fields: [productId], references: [id], onDelete: Restrict)
+  supplier     Supplier?     @relation(fields: [supplierId], references: [id])
+  journalEntry JournalEntry? @relation(fields: [journalEntryId], references: [id], onDelete: SetNull)
+  createdBy    User          @relation("StockMovementCreatedBy", fields: [createdById], references: [id])
 
   @@index([companyId, productId, timestamp])
   @@index([supplierId])
+  @@index([journalEntryId])
   @@map("stock_movements")
 }
 
@@ -386,20 +399,25 @@ model Supplier {
 // -------------------------------------------------------------
 
 model Customer {
-  id        String   @id @default(uuid())
-  companyId String   @map("company_id")
-  name      String
-  email     String?
-  phone     String?
-  crNumber  String?  @map("cr_number")
-  vatNumber String?  @map("vat_number")
-  address   String?
-  createdAt DateTime @default(now()) @map("created_at")
+  id              String   @id @default(uuid())
+  companyId       String   @map("company_id")
+  name            String
+  category        String   @default("CUSTOMER") // CUSTOMER, CORPORATE, TAB
+  email           String?
+  phone           String?
+  crNumber        String?  @map("cr_number")
+  vatNumber       String?  @map("vat_number")
+  address         String?
+  payablesBalance Decimal  @default(0) @map("payables_balance") @db.Decimal(18, 3)
+  notes           String?
+  isActive        Boolean  @default(true) @map("is_active")
+  createdAt       DateTime @default(now()) @map("created_at")
 
   company  Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
   sales    Sale[]
   invoices Invoice[]
 
+  @@index([companyId, category])
   @@map("customers")
 }
 
@@ -511,8 +529,9 @@ model Invoice {
   id            String        @id @default(uuid())
   companyId     String        @map("company_id")
   saleId        String?       @unique @map("sale_id")
-  customerId    String        @map("customer_id")
+  customerId    String?       @map("customer_id")
   invoiceNumber String        @map("invoice_number") // INV-2026-0001
+  invoiceType   String        @default("SALES") @map("invoice_type") // SALES, PURCHASES, EXPENSES
   issueDate     DateTime      @default(now()) @map("issue_date") @db.Date
   dueDate       DateTime      @map("due_date") @db.Date
   subtotal      Decimal       @db.Decimal(18, 3)
@@ -520,12 +539,13 @@ model Invoice {
   total         Decimal       @db.Decimal(18, 3)
   amountPaid    Decimal       @default(0) @map("amount_paid") @db.Decimal(18, 3)
   status        InvoiceStatus @default(ISSUED)
+  notes         String?
   pdfUrl        String?       @map("pdf_url")
   createdAt     DateTime      @default(now()) @map("created_at")
 
   company  Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
   sale     Sale?         @relation(fields: [saleId], references: [id])
-  customer Customer      @relation(fields: [customerId], references: [id])
+  customer Customer?     @relation(fields: [customerId], references: [id])
   lines    InvoiceLine[]
 
   @@unique([companyId, invoiceNumber])
@@ -619,11 +639,13 @@ model Expense {
   amount         Decimal  @db.Decimal(18, 3)
   taxAmount      Decimal  @default(0) @map("tax_amount") @db.Decimal(18, 3)
   total          Decimal  @db.Decimal(18, 3)
-  paymentMethod  String   @map("payment_method") // CASH, BANK_TRANSFER, PETTY_CASH
-  expenseDate    DateTime @default(now()) @map("expense_date") @db.Date
-  description    String
-  receiptUrl     String?  @map("receipt_url")
-  createdAt      DateTime @default(now()) @map("created_at")
+  paymentMethod   String   @map("payment_method") // CASH, BANK_TRANSFER, PETTY_CASH
+  expenseDate     DateTime @default(now()) @map("expense_date") @db.Date
+  description     String
+  receiptUrl      String?  @map("receipt_url")
+  receiptFileName String?  @map("receipt_file_name")
+  receiptFileData String?  @map("receipt_file_data")
+  createdAt       DateTime @default(now()) @map("created_at")
 
   company      Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
   category     ExpenseCategory @relation(fields: [categoryId], references: [id])

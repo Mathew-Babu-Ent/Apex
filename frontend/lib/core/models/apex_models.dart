@@ -75,6 +75,7 @@ class CompanyModel {
   final String email;
   final String phone;
   final String address;
+  final String skuPrefix;
 
   CompanyModel({
     required this.id,
@@ -86,7 +87,15 @@ class CompanyModel {
     required this.email,
     required this.phone,
     required this.address,
+    this.skuPrefix = 'PR',
   });
+
+  String get skuFormatHint => '$skuPrefix-XXX (e.g. $skuPrefix-001)';
+
+  bool isValidSku(String sku) {
+    final normalized = sku.trim().toUpperCase();
+    return RegExp('^${RegExp.escape(skuPrefix)}-\\d{3,}\$').hasMatch(normalized);
+  }
 
   factory CompanyModel.fromJson(Map<String, dynamic> json) => CompanyModel(
         id: json['id']?.toString() ?? '',
@@ -98,6 +107,9 @@ class CompanyModel {
         email: json['email']?.toString() ?? '',
         phone: json['phone']?.toString() ?? '',
         address: json['address']?.toString() ?? '',
+        skuPrefix: (json['skuPrefix']?.toString().trim().isNotEmpty == true)
+            ? json['skuPrefix']!.toString().trim().toUpperCase()
+            : 'PR',
       );
 
   Map<String, dynamic> toJson() => {
@@ -110,6 +122,7 @@ class CompanyModel {
         'email': email,
         'phone': phone,
         'address': address,
+        'skuPrefix': skuPrefix,
       };
 }
 
@@ -265,6 +278,7 @@ class ProductModel {
   int reorderThreshold;
   String unit;
   double taxRate;
+  DateTime? remindAt;
   final DateTime createdAt;
 
   ProductModel({
@@ -280,10 +294,18 @@ class ProductModel {
     required this.reorderThreshold,
     this.unit = 'pcs',
     this.taxRate = 10.0,
+    this.remindAt,
     DateTime? createdAt,
   }) : createdAt = createdAt ?? DateTime.now();
 
   bool get isLowStock => stockQuantity <= reorderThreshold;
+  bool get isReminderDue {
+    if (remindAt == null) return false;
+    final now = DateTime.now();
+    final todayEnd = DateTime(now.year, now.month, now.day, 23, 59, 59);
+    return !remindAt!.isAfter(todayEnd);
+  }
+
   double get totalValuation => purchaseCost * stockQuantity;
 
   factory ProductModel.fromJson(Map<String, dynamic> json) => ProductModel(
@@ -299,6 +321,7 @@ class ProductModel {
         reorderThreshold: _toInt(json['reorderThreshold'], 5),
         unit: json['unit']?.toString() ?? 'pcs',
         taxRate: _toDouble(json['taxRate'], 10.0),
+        remindAt: json['remindAt'] != null ? DateTime.tryParse(json['remindAt'].toString()) : null,
         createdAt: _toDate(json['createdAt']),
       );
 }
@@ -556,6 +579,8 @@ class InvoiceLineModel {
 class InvoiceModel {
   final String id;
   final String invoiceNumber;
+  final String invoiceType; // SALES | PURCHASES | EXPENSES
+  final String categoryLabel; // e.g. Sales / POS, Purchases / Bill, Expenses/Rent
   final String? customerId;
   String customerName;
   DateTime issueDate;
@@ -567,11 +592,14 @@ class InvoiceModel {
   String status;
   List<InvoiceLineModel> lines;
   String notes;
+  final bool isReadOnlyEntry;
   final DateTime createdAt;
 
   InvoiceModel({
     required this.id,
     required this.invoiceNumber,
+    this.invoiceType = 'SALES',
+    this.categoryLabel = 'Sales / Tax Invoice',
     this.customerId,
     required this.customerName,
     required this.issueDate,
@@ -583,6 +611,7 @@ class InvoiceModel {
     required this.status,
     this.lines = const [],
     this.notes = '',
+    this.isReadOnlyEntry = false,
     DateTime? createdAt,
   }) : createdAt = createdAt ?? issueDate;
 
@@ -596,26 +625,39 @@ class InvoiceModel {
     final rawStatus = (json['status'] ?? 'ISSUED').toString().toUpperCase();
     final displayStatus = switch (rawStatus) {
       'PAID' => 'Paid',
-      'PARTIAL' => 'Partial',
+      'PARTIALLY_PAID' || 'PARTIAL' => 'Partial',
       'OVERDUE' => 'Overdue',
       'CANCELLED' => 'Cancelled',
       'DRAFT' => 'Draft',
       _ => 'Issued',
     };
+    final rawType = (json['invoiceType'] ?? 'SALES').toString().toUpperCase();
+    final catLabel = json['categoryLabel']?.toString() ??
+        (rawType == 'PURCHASES'
+            ? 'Purchases'
+            : rawType == 'EXPENSES'
+                ? 'Expenses'
+                : 'Sales / Tax Invoice');
     return InvoiceModel(
       id: json['id']?.toString() ?? '',
       invoiceNumber: json['invoiceNumber']?.toString() ?? '',
+      invoiceType: rawType,
+      categoryLabel: catLabel,
       customerId: json['customerId']?.toString() ?? cust?['id']?.toString(),
-      customerName: cust?['name']?.toString() ?? json['customerName']?.toString() ?? 'Walk-in Customer',
+      customerName: json['partyName']?.toString() ??
+          cust?['name']?.toString() ??
+          json['customerName']?.toString() ??
+          'Walk-in Customer',
       issueDate: _toDate(json['issueDate']),
       dueDate: _toDate(json['dueDate']),
       subtotal: _toDouble(json['subtotal']),
-      taxAmount: _toDouble(json['taxAmount']),
+      taxAmount: _toDouble(json['taxAmount'] ?? json['taxTotal']),
       totalAmount: _toDouble(json['total']),
       paidAmount: _toDouble(json['amountPaid']),
       status: displayStatus,
       lines: linesRaw,
       notes: json['notes']?.toString() ?? '',
+      isReadOnlyEntry: json['isReadOnlyEntry'] == true,
       createdAt: _toDate(json['createdAt']),
     );
   }
@@ -623,34 +665,60 @@ class InvoiceModel {
 
 class StockMovementModel {
   final String id;
+  final String productId;
+  final String productSku;
   DateTime date;
   String type;
   String productName;
   int quantity;
+  double costPerUnit;
+  double totalCost;
+  String paymentMethod;
+  double cashAmount;
+  double bankAmount;
+  double creditAmount;
   final String reference;
   final String recordedBy;
+  final String? supplierId;
   String supplierName;
   String supplierContactPerson;
   String supplierCompanyName;
   String supplierPhone;
   String supplierEmail;
+  final String? journalEntryId;
+  final String? journalEntryNumber;
+  final bool hasReceipt;
   final String? receiptPhotoName;
+  final String? note;
   final DateTime createdAt;
 
   StockMovementModel({
     required this.id,
+    this.productId = '',
+    this.productSku = '',
     required this.date,
     required this.type,
     required this.productName,
     required this.quantity,
+    this.costPerUnit = 0.0,
+    this.totalCost = 0.0,
+    this.paymentMethod = 'CASH',
+    this.cashAmount = 0.0,
+    this.bankAmount = 0.0,
+    this.creditAmount = 0.0,
     required this.reference,
     required this.recordedBy,
+    this.supplierId,
     this.supplierName = '—',
     this.supplierContactPerson = '—',
     this.supplierCompanyName = '—',
     this.supplierPhone = '—',
     this.supplierEmail = '—',
+    this.journalEntryId,
+    this.journalEntryNumber,
+    this.hasReceipt = false,
     this.receiptPhotoName,
+    this.note,
     DateTime? createdAt,
   }) : createdAt = createdAt ?? date;
 
@@ -658,19 +726,36 @@ class StockMovementModel {
     final prod = json['product'] is Map ? json['product'] as Map<String, dynamic> : null;
     final sup = json['supplier'] is Map ? json['supplier'] as Map<String, dynamic> : null;
     final user = json['createdBy'] is Map ? json['createdBy'] as Map<String, dynamic> : null;
+    final je = json['journalEntry'] is Map ? json['journalEntry'] as Map<String, dynamic> : null;
+    final recName = (json['receiptFileName'] ?? json['receiptPhotoName'])?.toString();
     return StockMovementModel(
       id: json['id']?.toString() ?? '',
-      date: _toDate(json['createdAt']),
+      productId: json['productId']?.toString() ?? prod?['id']?.toString() ?? '',
+      productSku: prod?['sku']?.toString() ?? '',
+      date: _toDate(json['timestamp'] ?? json['createdAt']),
       type: json['movementType']?.toString() ?? 'ADJUSTMENT',
       productName: prod?['name']?.toString() ?? json['productName']?.toString() ?? 'Item',
       quantity: _toInt(json['quantity']),
-      reference: json['referenceId']?.toString() ?? json['id']?.toString() ?? '',
+      costPerUnit: _toDouble(json['costPerUnit']),
+      totalCost: _toDouble(json['totalCost']),
+      paymentMethod: json['paymentMethod']?.toString() ?? 'CASH',
+      cashAmount: _toDouble(json['cashAmount']),
+      bankAmount: _toDouble(json['bankAmount']),
+      creditAmount: _toDouble(json['creditAmount']),
+      reference: json['referenceId']?.toString() ?? '—',
       recordedBy: user?['fullName']?.toString() ?? 'Staff',
+      supplierId: json['supplierId']?.toString() ?? sup?['id']?.toString(),
       supplierName: sup?['name']?.toString() ?? '—',
       supplierCompanyName: sup?['name']?.toString() ?? '—',
       supplierContactPerson: sup?['contactPerson']?.toString() ?? '—',
       supplierPhone: sup?['phone']?.toString() ?? '—',
       supplierEmail: sup?['email']?.toString() ?? '—',
+      journalEntryId: json['journalEntryId']?.toString() ?? je?['id']?.toString(),
+      journalEntryNumber: json['journalEntryNumber']?.toString() ?? je?['entryNumber']?.toString(),
+      hasReceipt: json['hasReceipt'] == true || (recName != null && recName.isNotEmpty),
+      receiptPhotoName: recName,
+      note: json['note']?.toString(),
+      createdAt: _toDate(json['timestamp'] ?? json['createdAt']),
     );
   }
 }
@@ -804,6 +889,8 @@ class ExpenseModel {
   DateTime date;
   final String loggedBy;
   final String? receiptRef;
+  final bool hasReceipt;
+  final String? journalEntryNumber;
   final DateTime createdAt;
 
   ExpenseModel({
@@ -818,25 +905,38 @@ class ExpenseModel {
     required this.date,
     required this.loggedBy,
     this.receiptRef,
+    this.hasReceipt = false,
+    this.journalEntryNumber,
     DateTime? createdAt,
   }) : createdAt = createdAt ?? date;
 
   factory ExpenseModel.fromJson(Map<String, dynamic> json) {
     final cat = json['category'] is Map ? json['category'] as Map<String, dynamic> : null;
-    final acc = json['paidFromAccount'] is Map ? json['paidFromAccount'] as Map<String, dynamic> : null;
-    final code = acc?['code']?.toString() ?? '1020';
+    final sup = json['supplier'] is Map ? json['supplier'] as Map<String, dynamic> : null;
+    final je = json['journalEntry'] is Map ? json['journalEntry'] as Map<String, dynamic> : null;
+    final methodRaw = (json['paymentMethod'] ?? 'BANK_TRANSFER').toString().toUpperCase();
+    final payLabel = methodRaw == 'CASH'
+        ? 'Cash'
+        : methodRaw == 'PETTY_CASH'
+            ? 'Petty Cash'
+            : 'Bank';
+    final recName = json['receiptFileName']?.toString() ?? json['receiptUrl']?.toString();
     return ExpenseModel(
       id: json['id']?.toString() ?? '',
-      expenseCode: json['expenseNumber']?.toString() ?? json['expenseCode']?.toString() ?? json['id']?.toString() ?? '',
-      category: cat?['name']?.toString() ?? json['categoryName']?.toString() ?? 'General Expense',
+      expenseCode: json['expenseNumber']?.toString() ??
+          json['expenseCode']?.toString() ??
+          'EXP-${(json['id']?.toString() ?? '').padRight(6).substring(0, 6).trim().toUpperCase()}',
+      category: cat?['name']?.toString() ?? json['categoryName']?.toString() ?? 'Other',
       categoryId: json['categoryId']?.toString() ?? cat?['id']?.toString(),
       description: json['description']?.toString() ?? '',
       amount: _toDouble(json['total'] ?? json['amount']),
       taxAmount: _toDouble(json['taxAmount']),
-      paymentSource: code == '1010' ? 'Cash' : (code == '1030' ? 'Petty Cash' : 'Bank'),
-      date: _toDate(json['date']),
-      loggedBy: json['vendorName']?.toString() ?? 'Staff',
-      receiptRef: json['receiptUrl']?.toString(),
+      paymentSource: payLabel,
+      date: _toDate(json['expenseDate'] ?? json['date'] ?? json['createdAt']),
+      loggedBy: sup?['name']?.toString() ?? json['vendorName']?.toString() ?? 'Staff',
+      receiptRef: recName,
+      hasReceipt: json['hasReceipt'] == true || (recName != null && recName.isNotEmpty),
+      journalEntryNumber: je?['entryNumber']?.toString(),
       createdAt: _toDate(json['createdAt']),
     );
   }
@@ -887,13 +987,16 @@ class RecurringExpenseModel {
 class CustomerModel {
   final String id;
   String name;
+  String category; // CUSTOMER | CORPORATE | TAB
   String legalName;
   String email;
   String phone;
   String crNumber;
   String vatNumber;
-  String paymentTerms;
-  double creditLimit;
+  String address;
+  String notes;
+  double receivablesBalance;
+  double payablesBalance;
   double outstandingBalance;
   String status;
   final DateTime createdAt;
@@ -901,29 +1004,43 @@ class CustomerModel {
   CustomerModel({
     required this.id,
     required this.name,
-    required this.legalName,
+    this.category = 'CUSTOMER',
+    this.legalName = '',
     required this.email,
     required this.phone,
     required this.crNumber,
     required this.vatNumber,
-    this.paymentTerms = 'Net 30',
-    this.creditLimit = 1000.0,
+    this.address = '',
+    this.notes = '',
+    this.receivablesBalance = 0.0,
+    this.payablesBalance = 0.0,
     this.outstandingBalance = 0.0,
     this.status = 'Active',
     DateTime? createdAt,
   }) : createdAt = createdAt ?? DateTime.now();
 
+  String get categoryDisplayLabel => switch (category.toUpperCase()) {
+        'CORPORATE' => 'Corporate',
+        'TAB' => 'Tabs',
+        _ => 'Customer',
+      };
+
   factory CustomerModel.fromJson(Map<String, dynamic> json) => CustomerModel(
         id: json['id']?.toString() ?? '',
         name: json['name']?.toString() ?? '',
-        legalName: json['name']?.toString() ?? '',
+        category: (json['category'] ?? 'CUSTOMER').toString().toUpperCase(),
+        legalName: json['legalName']?.toString() ?? json['name']?.toString() ?? '',
         email: json['email']?.toString() ?? '',
         phone: json['phone']?.toString() ?? '',
         crNumber: json['crNumber']?.toString() ?? '',
         vatNumber: json['vatNumber']?.toString() ?? '',
-        paymentTerms: json['paymentTerms']?.toString() ?? 'Net 30',
-        creditLimit: _toDouble(json['creditLimit'], 1000.0),
-        outstandingBalance: _toDouble(json['balance'] ?? json['outstandingBalance']),
+        address: json['address']?.toString() ?? '',
+        notes: json['notes']?.toString() ?? '',
+        receivablesBalance: _toDouble(json['receivablesBalance']),
+        payablesBalance: _toDouble(json['payablesBalance']),
+        outstandingBalance: _toDouble(
+          json['outstandingBalance'] ?? json['receivablesBalance'] ?? json['balance'],
+        ),
         status: json['isActive'] == false ? 'Inactive' : 'Active',
         createdAt: _toDate(json['createdAt']),
       );

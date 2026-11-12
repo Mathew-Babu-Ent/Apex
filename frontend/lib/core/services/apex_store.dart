@@ -1,11 +1,30 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
+import 'package:intl/intl.dart';
 
 import '../config/platform_helper.dart';
 import '../models/apex_models.dart';
 import '../network/api_client.dart';
 import 'auth_service.dart';
 import 'update_service.dart';
+
+class AppNotificationItem {
+  final String key;
+  final String title;
+  final String subtitle;
+  final String timeLabel;
+  final String kind; // 'reminder' | 'low_stock' | 'overdue_invoice'
+  final String targetModule;
+
+  const AppNotificationItem({
+    required this.key,
+    required this.title,
+    required this.subtitle,
+    required this.timeLabel,
+    required this.kind,
+    required this.targetModule,
+  });
+}
 
 /// Central live data store connecting every Flutter module directly to Fastify + PostgreSQL.
 /// Contains zero mock/demo fixtures; all records originate from authenticated API calls.
@@ -39,6 +58,8 @@ class ApexStore extends ChangeNotifier {
 
   String? activePosSessionId;
   double activePosOpeningFloat = 0.0;
+  String posReceiptsFolder = '';
+  final Set<String> _dismissedNotificationKeys = {};
 
   ApexStore({
     required this.apiClient,
@@ -48,6 +69,64 @@ class ApexStore extends ChangeNotifier {
 
   bool get isLoading => _isLoading;
   String? get lastError => _lastError;
+
+  /// Live notifications derived strictly from database products (`remindAt`, `isLowStock`) and overdue invoices.
+  List<AppNotificationItem> get liveNotifications {
+    final items = <AppNotificationItem>[];
+    final now = DateTime.now();
+
+    for (final p in products) {
+      if (p.isReminderDue && p.remindAt != null) {
+        final dateLabel = DateFormat('dd MMM yyyy').format(p.remindAt!);
+        items.add(AppNotificationItem(
+          key: 'reminder-${p.id}-$dateLabel',
+          title: 'Buy Reminder: ${p.name}',
+          subtitle: 'SKU ${p.sku} reminder reached ($dateLabel). On hand: ${p.stockQuantity} ${p.unit}.',
+          timeLabel: 'Due $dateLabel',
+          kind: 'reminder',
+          targetModule: 'inventory',
+        ));
+      }
+      if (p.isLowStock) {
+        items.add(AppNotificationItem(
+          key: 'lowstock-${p.id}-${p.stockQuantity}',
+          title: 'Low Stock Alert: ${p.name}',
+          subtitle: 'Only ${p.stockQuantity} ${p.unit} remaining (threshold: ${p.reorderThreshold}).',
+          timeLabel: 'SKU ${p.sku}',
+          kind: 'low_stock',
+          targetModule: 'inventory',
+        ));
+      }
+    }
+
+    for (final inv in invoices) {
+      final isOverdue = inv.balanceDue > 0 &&
+          (inv.status.toUpperCase() == 'OVERDUE' || inv.dueDate.isBefore(now));
+      if (isOverdue) {
+        final days = now.difference(inv.dueDate).inDays;
+        items.add(AppNotificationItem(
+          key: 'overdue-${inv.id}',
+          title: 'Invoice Overdue: ${inv.invoiceNumber}',
+          subtitle: '${inv.customerName} — BHD ${inv.balanceDue.toStringAsFixed(3)} due.',
+          timeLabel: days > 0 ? '${days}d overdue' : 'Due today',
+          kind: 'overdue_invoice',
+          targetModule: 'invoicing',
+        ));
+      }
+    }
+
+    return items;
+  }
+
+  int get unreadNotificationCount =>
+      liveNotifications.where((n) => !_dismissedNotificationKeys.contains(n.key)).length;
+
+  void markAllNotificationsRead() {
+    for (final n in liveNotifications) {
+      _dismissedNotificationKeys.add(n.key);
+    }
+    notifyListeners();
+  }
 
   bool canEditRecord(DateTime createdAt, {String? adminOverridePermission}) {
     if (adminOverridePermission != null && authService.hasPermission(adminOverridePermission)) {
@@ -362,6 +441,23 @@ class ApexStore extends ChangeNotifier {
     }
   }
 
+  Future<String> ensureDefaultReceiptsFolder() async {
+    if (posReceiptsFolder.isNotEmpty) return posReceiptsFolder;
+    final saved = await authService.tokenStore.readReceiptsFolder();
+    if (saved != null && saved.trim().isNotEmpty) {
+      posReceiptsFolder = saved.trim();
+      return posReceiptsFolder;
+    }
+    posReceiptsFolder = await PlatformHelper.getDefaultReceiptsFolder();
+    return posReceiptsFolder;
+  }
+
+  Future<void> setPosReceiptsFolder(String path) async {
+    posReceiptsFolder = path.trim();
+    await authService.tokenStore.saveReceiptsFolder(posReceiptsFolder);
+    notifyListeners();
+  }
+
   Future<({bool success, String message, Map<String, dynamic>? sale})> checkoutPos({
     required List<CartItemModel> items,
     required List<Map<String, dynamic>> payments,
@@ -388,15 +484,43 @@ class ApexStore extends ChangeNotifier {
         },
         extraHeaders: {'idempotency-key': idempotencyKey},
       );
+
+      // Update local stock counts immediately so POS UI reflects sold quantities instantaneously
+      for (final cartItem in items) {
+        final idx = products.indexWhere((p) => p.id == cartItem.product.id);
+        if (idx >= 0) {
+          final current = products[idx];
+          products[idx] = ProductModel(
+            id: current.id,
+            name: current.name,
+            sku: current.sku,
+            barcode: current.barcode,
+            category: current.category,
+            categoryId: current.categoryId,
+            purchaseCost: current.purchaseCost,
+            sellingPrice: current.sellingPrice,
+            stockQuantity: (current.stockQuantity - cartItem.quantity).clamp(0, 9999999),
+            reorderThreshold: current.reorderThreshold,
+            unit: current.unit,
+            taxRate: current.taxRate,
+            remindAt: current.remindAt,
+            createdAt: current.createdAt,
+          );
+        }
+      }
+      notifyListeners();
+
+      // Sync Invoices (POS Sales appear in Billing), Customers (Tab balances), Accounts & Dashboard
       await Future.wait([
-        loadProductsAndInventory(),
+        loadInvoicingAndCustomers(),
         loadAccounting(),
         loadDashboard(),
         loadPosSales(),
       ]);
+
       return (
         success: true,
-        message: 'Sale ${res['saleNumber'] ?? ''} completed.',
+        message: 'Sale ${res['saleNumber'] ?? res['receiptNumber'] ?? ''} completed.',
         sale: res,
       );
     } on ApiException catch (e) {
@@ -404,10 +528,60 @@ class ApexStore extends ChangeNotifier {
     }
   }
 
+  void _upsertProductLocally(Map<String, dynamic> raw) {
+    final updated = ProductModel.fromJson(raw);
+    final idx = products.indexWhere((p) => p.id == updated.id);
+    if (idx >= 0) {
+      products[idx] = updated;
+    } else {
+      products.add(updated);
+      products.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    }
+  }
+
+  void _upsertMovementLocally(Map<String, dynamic> raw, {bool isEdit = false}) {
+    final mov = StockMovementModel.fromJson(raw);
+    final idx = stockMovements.indexWhere((m) => m.id == mov.id);
+    if (idx >= 0) {
+      stockMovements[idx] = mov;
+    } else if (!isEdit) {
+      stockMovements.insert(0, mov);
+    }
+  }
+
+  Future<({bool success, String message, ProductCategoryModel? category})> createCategory(
+    String name, {
+    String? parentId,
+  }) async {
+    try {
+      final res = await apiClient.postJson('/api/v1/inventory/categories', {
+        'name': name.trim(),
+        if (parentId != null && parentId.isNotEmpty) 'parentId': parentId,
+      });
+      ProductCategoryModel? created;
+      if (res['category'] is Map<String, dynamic>) {
+        created = ProductCategoryModel.fromJson(res['category'] as Map<String, dynamic>);
+        productCategories.add(created);
+        productCategories.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+      }
+      notifyListeners();
+      return (success: true, message: 'Category "${name.trim()}" created.', category: created);
+    } on ApiException catch (e) {
+      return (success: false, message: e.message, category: null);
+    }
+  }
+
   Future<({bool success, String message})> createProduct(Map<String, dynamic> body) async {
     try {
-      await apiClient.postJson('/api/v1/products', body);
-      await Future.wait([loadProductsAndInventory(), loadDashboard()]);
+      final res = await apiClient.postJson('/api/v1/products', body);
+      if (res['product'] is Map<String, dynamic>) {
+        _upsertProductLocally(res['product'] as Map<String, dynamic>);
+      }
+      if (res['movement'] is Map<String, dynamic>) {
+        _upsertMovementLocally(res['movement'] as Map<String, dynamic>);
+      }
+      notifyListeners();
+      await Future.wait([loadProductsAndInventory(), loadAccounting()]);
       return (success: true, message: 'Product added.');
     } on ApiException catch (e) {
       return (success: false, message: e.message);
@@ -416,12 +590,91 @@ class ApexStore extends ChangeNotifier {
 
   Future<({bool success, String message})> updateProduct(String id, Map<String, dynamic> body) async {
     try {
-      await apiClient.patchJson('/api/v1/products/$id', body);
-      await loadProductsAndInventory();
+      final res = await apiClient.patchJson('/api/v1/products/$id', body);
+      if (res['product'] is Map<String, dynamic>) {
+        _upsertProductLocally(res['product'] as Map<String, dynamic>);
+      }
+      notifyListeners();
       return (success: true, message: 'Product updated.');
     } on ApiException catch (e) {
       return (success: false, message: e.message);
     }
+  }
+
+  Future<({bool success, String message})> logUnifiedStockMovement(Map<String, dynamic> body) async {
+    try {
+      final res = await apiClient.postJson('/api/v1/inventory/stock-log', body);
+      if (res['product'] is Map<String, dynamic>) {
+        _upsertProductLocally(res['product'] as Map<String, dynamic>);
+      }
+      if (res['movement'] is Map<String, dynamic>) {
+        _upsertMovementLocally(res['movement'] as Map<String, dynamic>);
+      }
+      notifyListeners();
+      // Sync suppliers, categories & ledger accounts cleanly in parallel
+      await Future.wait([loadProductsAndInventory(), loadAccounting()]);
+      final jeNum = (res['movement'] is Map)
+          ? (res['movement'] as Map)['journalEntryNumber']?.toString()
+          : null;
+      return (
+        success: true,
+        message: jeNum != null && jeNum.isNotEmpty
+            ? 'Stock logged and posted to Ledger ($jeNum).'
+            : 'Stock logged and updated.',
+      );
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> editStockMovement(
+    String movementId,
+    Map<String, dynamic> body,
+  ) async {
+    try {
+      final res = await apiClient.patchJson('/api/v1/inventory/movements/$movementId', body);
+      if (res['product'] is Map<String, dynamic>) {
+        _upsertProductLocally(res['product'] as Map<String, dynamic>);
+      }
+      if (res['movement'] is Map<String, dynamic>) {
+        _upsertMovementLocally(res['movement'] as Map<String, dynamic>, isEdit: true);
+      }
+      notifyListeners();
+      await loadAccounting();
+      return (success: true, message: 'Stock movement and ledger entry updated.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> deleteStockMovement(String movementId) async {
+    try {
+      final res = await apiClient.deleteJson('/api/v1/inventory/movements/$movementId');
+      if (res['product'] is Map<String, dynamic>) {
+        _upsertProductLocally(res['product'] as Map<String, dynamic>);
+      }
+      stockMovements.removeWhere((m) => m.id == movementId);
+      notifyListeners();
+      await loadAccounting();
+      final revNum = res['reversalEntryNumber']?.toString();
+      return (
+        success: true,
+        message: revNum != null && revNum.isNotEmpty
+            ? 'Stock movement deleted and reversed ($revNum).'
+            : 'Stock movement deleted and stock restored.',
+      );
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({String? fileName, String? fileData})> getStockMovementReceipt(String movementId) async {
+    final res = await apiClient.getJson('/api/v1/inventory/movements/$movementId/receipt');
+    final rec = res['receipt'] is Map ? res['receipt'] as Map<String, dynamic> : const <String, dynamic>{};
+    return (
+      fileName: rec['receiptFileName']?.toString(),
+      fileData: rec['receiptFileData']?.toString(),
+    );
   }
 
   Future<({bool success, String message})> adjustStock({
@@ -431,13 +684,20 @@ class ApexStore extends ChangeNotifier {
     String? note,
   }) async {
     try {
-      await apiClient.postJson('/api/v1/inventory/adjust', {
+      final res = await apiClient.postJson('/api/v1/inventory/adjust', {
         'productId': productId,
         'newQuantity': newQuantity,
         'reason': reason,
         if (note != null && note.isNotEmpty) 'note': note,
       });
-      await Future.wait([loadProductsAndInventory(), loadAccounting()]);
+      if (res['product'] is Map<String, dynamic>) {
+        _upsertProductLocally(res['product'] as Map<String, dynamic>);
+      }
+      if (res['movement'] is Map<String, dynamic>) {
+        _upsertMovementLocally(res['movement'] as Map<String, dynamic>);
+      }
+      notifyListeners();
+      await loadAccounting();
       return (success: true, message: 'Inventory adjusted.');
     } on ApiException catch (e) {
       return (success: false, message: e.message);
@@ -446,9 +706,16 @@ class ApexStore extends ChangeNotifier {
 
   Future<({bool success, String message})> recordPurchaseReceipt(Map<String, dynamic> body) async {
     try {
-      await apiClient.postJson('/api/v1/inventory/purchase-receipt', body);
+      final res = await apiClient.postJson('/api/v1/inventory/purchase-receipt', body);
+      if (res['product'] is Map<String, dynamic>) {
+        _upsertProductLocally(res['product'] as Map<String, dynamic>);
+      }
+      if (res['movement'] is Map<String, dynamic>) {
+        _upsertMovementLocally(res['movement'] as Map<String, dynamic>);
+      }
+      notifyListeners();
       await Future.wait([loadProductsAndInventory(), loadAccounting()]);
-      return (success: true, message: 'Stock receipt recorded (AVCO updated).');
+      return (success: true, message: 'Stock receipt recorded & posted to ledger.');
     } on ApiException catch (e) {
       return (success: false, message: e.message);
     }
@@ -523,8 +790,42 @@ class ApexStore extends ChangeNotifier {
   Future<({bool success, String message})> createCustomer(Map<String, dynamic> body) async {
     try {
       await apiClient.postJson('/api/v1/customers', body);
-      await loadInvoicingAndCustomers();
+      await Future.wait([loadInvoicingAndCustomers(), loadAccounting(), loadDashboard()]);
       return (success: true, message: 'Customer created.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> updateCustomer(String id, Map<String, dynamic> body) async {
+    try {
+      await apiClient.patchJson('/api/v1/customers/$id', body);
+      await loadInvoicingAndCustomers();
+      return (success: true, message: 'Customer updated.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<Map<String, dynamic>?> getCustomerDetails(String customerId) async {
+    final res = await _safeFetch(() => apiClient.getJson('/api/v1/customers/$customerId'));
+    return res?['customer'] as Map<String, dynamic>?;
+  }
+
+  Future<({bool success, String message})> recordCustomerTabTransaction(
+    String customerId,
+    Map<String, dynamic> body,
+  ) async {
+    try {
+      final res = await apiClient.postJson('/api/v1/customers/$customerId/tab-transactions', body);
+      await Future.wait([loadInvoicingAndCustomers(), loadAccounting(), loadDashboard()]);
+      final je = res['journalEntryNumber']?.toString();
+      return (
+        success: true,
+        message: je != null && je.isNotEmpty
+            ? 'Customer ledger updated & posted ($je).'
+            : 'Customer ledger updated.',
+      );
     } on ApiException catch (e) {
       return (success: false, message: e.message);
     }
@@ -534,7 +835,7 @@ class ApexStore extends ChangeNotifier {
     try {
       await apiClient.postJson('/api/v1/invoices', body);
       await Future.wait([loadInvoicingAndCustomers(), loadAccounting(), loadDashboard()]);
-      return (success: true, message: 'Tax invoice issued.');
+      return (success: true, message: 'Tax invoice posted to AR ledger.');
     } on ApiException catch (e) {
       return (success: false, message: e.message);
     }
@@ -544,14 +845,16 @@ class ApexStore extends ChangeNotifier {
     String invoiceId, {
     required String status,
     double? amountPaid,
+    String paymentMethod = 'BANK',
   }) async {
     try {
       await apiClient.patchJson('/api/v1/invoices/$invoiceId/status', {
         'status': status,
         'amountPaid': ?amountPaid,
+        'paymentMethod': paymentMethod,
       });
       await Future.wait([loadInvoicingAndCustomers(), loadAccounting(), loadDashboard()]);
-      return (success: true, message: 'Invoice status updated.');
+      return (success: true, message: 'Invoice status & ledger accounts updated.');
     } on ApiException catch (e) {
       return (success: false, message: e.message);
     }
@@ -560,7 +863,13 @@ class ApexStore extends ChangeNotifier {
   Future<({bool success, String message})> createPurchaseBill(Map<String, dynamic> body) async {
     try {
       await apiClient.postJson('/api/v1/purchases', body);
-      await Future.wait([loadPurchases(), loadProductsAndInventory(), loadAccounting(), loadDashboard()]);
+      await Future.wait([
+        loadPurchases(),
+        loadInvoicingAndCustomers(),
+        loadProductsAndInventory(),
+        loadAccounting(),
+        loadDashboard(),
+      ]);
       return (success: true, message: 'Purchase bill recorded.');
     } on ApiException catch (e) {
       return (success: false, message: e.message);
@@ -570,7 +879,12 @@ class ApexStore extends ChangeNotifier {
   Future<({bool success, String message})> payPurchaseBill(String billId, Map<String, dynamic> body) async {
     try {
       await apiClient.postJson('/api/v1/purchases/$billId/pay', body);
-      await Future.wait([loadPurchases(), loadAccounting(), loadDashboard()]);
+      await Future.wait([
+        loadPurchases(),
+        loadInvoicingAndCustomers(),
+        loadAccounting(),
+        loadDashboard(),
+      ]);
       return (success: true, message: 'Supplier payment posted.');
     } on ApiException catch (e) {
       return (success: false, message: e.message);
@@ -579,12 +893,74 @@ class ApexStore extends ChangeNotifier {
 
   Future<({bool success, String message})> createExpense(Map<String, dynamic> body) async {
     try {
-      await apiClient.postJson('/api/v1/expenses', body);
-      await Future.wait([loadExpenses(), loadAccounting(), loadDashboard()]);
-      return (success: true, message: 'Expense posted.');
+      final res = await apiClient.postJson('/api/v1/expenses', body);
+      if (res['expense'] is Map<String, dynamic>) {
+        expenses.insert(0, ExpenseModel.fromJson(res['expense'] as Map<String, dynamic>));
+        notifyListeners();
+      }
+      await Future.wait([
+        loadExpenses(),
+        loadInvoicingAndCustomers(),
+        loadAccounting(),
+        loadDashboard(),
+      ]);
+      final je = (res['expense'] is Map && res['expense']['journalEntry'] is Map)
+          ? res['expense']['journalEntry']['entryNumber']?.toString()
+          : null;
+      return (
+        success: true,
+        message: je != null ? 'Expense posted & ledger updated ($je).' : 'Expense posted.',
+      );
     } on ApiException catch (e) {
       return (success: false, message: e.message);
     }
+  }
+
+  Future<({bool success, String message})> editExpense(String id, Map<String, dynamic> body) async {
+    try {
+      await apiClient.patchJson('/api/v1/expenses/$id', body);
+      await Future.wait([
+        loadExpenses(),
+        loadInvoicingAndCustomers(),
+        loadAccounting(),
+        loadDashboard(),
+      ]);
+      return (success: true, message: 'Expense and ledger entry updated.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> deleteExpense(String id) async {
+    try {
+      final res = await apiClient.deleteJson('/api/v1/expenses/$id');
+      expenses.removeWhere((e) => e.id == id);
+      notifyListeners();
+      await Future.wait([
+        loadExpenses(),
+        loadInvoicingAndCustomers(),
+        loadAccounting(),
+        loadDashboard(),
+      ]);
+      final rev = res['reversalEntryNumber']?.toString();
+      return (
+        success: true,
+        message: rev != null && rev.isNotEmpty
+            ? 'Expense deleted & reversed ($rev).'
+            : 'Expense deleted.',
+      );
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({String? fileName, String? fileData})> getExpenseReceipt(String expenseId) async {
+    final res = await apiClient.getJson('/api/v1/expenses/$expenseId/receipt');
+    final rec = res['receipt'] is Map ? res['receipt'] as Map<String, dynamic> : const <String, dynamic>{};
+    return (
+      fileName: rec['receiptFileName']?.toString(),
+      fileData: rec['receiptFileData']?.toString(),
+    );
   }
 
   Future<({bool success, String message})> createExpenseCategory(String name) async {

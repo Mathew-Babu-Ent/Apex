@@ -74,6 +74,29 @@ export class AuthService {
         })),
       });
 
+      const createdAccounts = await tx.account.findMany({
+        where: { companyId: company.id, code: { in: ['6010', '6020', '6030', '6040', '6050', '6060', '6090'] } },
+        select: { id: true, code: true },
+      });
+      const accIdByCode = new Map(createdAccounts.map((a) => [a.code, a.id]));
+      const defaultExpenseCats = [
+        { name: 'Rent & Lease', code: '6010' },
+        { name: 'Salaries & Wages', code: '6020' },
+        { name: 'Electricity & Water (EWA)', code: '6030' },
+        { name: 'Internet & Telecom', code: '6040' },
+        { name: 'Marketing & Advertising', code: '6050' },
+        { name: 'Office Supplies', code: '6060' },
+        { name: 'Other', code: '6090' },
+      ];
+      await tx.expenseCategory.createMany({
+        data: defaultExpenseCats.map((c) => ({
+          companyId: company.id,
+          name: c.name,
+          defaultAccountId: accIdByCode.get(c.code),
+        })),
+        skipDuplicates: true,
+      });
+
       // 5. Ensure System Permissions exist on fresh databases and create Owner Role
       let permissions = await tx.permission.findMany();
       if (permissions.length < SYSTEM_PERMISSIONS.length) {
@@ -295,6 +318,7 @@ export class AuthService {
         currency: targetMembership.company.currency,
         currencyDecimals: targetMembership.company.currencyDecimals,
         vatNumber: targetMembership.company.vatNumber,
+        skuPrefix: targetMembership.company.skuPrefix || 'PR',
       },
       roles,
       permissions: Array.from(permissions),
@@ -395,6 +419,7 @@ export class AuthService {
         country: true,
         timezone: true,
         address: true,
+        skuPrefix: true,
         invoiceSettings: true,
         createdAt: true,
         updatedAt: true,
@@ -420,6 +445,7 @@ export class AuthService {
       vatNumber?: string;
       address?: string;
       timezone?: string;
+      skuPrefix?: string;
       invoiceSettings?: any;
     }
   ) {
@@ -432,6 +458,7 @@ export class AuthService {
         ...(input.vatNumber !== undefined ? { vatNumber: input.vatNumber } : {}),
         ...(input.address !== undefined ? { address: input.address } : {}),
         ...(input.timezone ? { timezone: input.timezone } : {}),
+        ...(input.skuPrefix ? { skuPrefix: input.skuPrefix.trim().toUpperCase() } : {}),
         ...(input.invoiceSettings !== undefined ? { invoiceSettings: input.invoiceSettings } : {}),
       },
     });

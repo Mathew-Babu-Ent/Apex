@@ -129,7 +129,7 @@ describe.sequential('Phase 8: End-to-End MVP System Verification Workflow', () =
       headers: { authorization: `Bearer ${ownerToken}` },
       payload: {
         name: 'Royal Organic Cardamom 100g',
-        sku: `CRD-${Date.now().toString().slice(-6)}`,
+        sku: `PR-${Date.now().toString().slice(-6)}`,
         barcode: testBarcode,
         purchaseCost: 2.0, // 2.000 BHD cost
         sellingPrice: 5.0, // 5.000 BHD retail

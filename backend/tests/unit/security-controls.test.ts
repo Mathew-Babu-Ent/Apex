@@ -263,30 +263,42 @@ describe('Security Controls & Hardening (STRIDE / DREAD / CVSS v3.1)', () => {
     });
 
     it('blocks invoice overpayment or mutations on cancelled invoices', async () => {
-      vi.spyOn(rawPrisma.invoice, 'findFirst').mockResolvedValueOnce({
-        id: 'inv-1',
-        companyId: 'comp-1',
-        invoiceNumber: 'INV-2026-0001',
-        status: 'CANCELLED',
-        total: '110.000',
-        amountPaid: '0.000',
-      } as any);
+      vi.spyOn(rawPrisma, '$transaction').mockImplementationOnce(async (cb: any) =>
+        cb({
+          invoice: {
+            findFirst: vi.fn().mockResolvedValue({
+              id: 'inv-1',
+              companyId: 'comp-1',
+              invoiceNumber: 'INV-2026-0001',
+              status: 'CANCELLED',
+              total: '110.000',
+              amountPaid: '0.000',
+            }),
+          },
+        })
+      );
 
       await expect(
-        InvoicingService.updateInvoiceStatus('comp-1', 'inv-1', { status: 'PAID' })
+        InvoicingService.updateInvoiceStatus('comp-1', 'user-1', 'inv-1', { status: 'PAID' })
       ).rejects.toMatchObject({ statusCode: 400 });
 
-      vi.spyOn(rawPrisma.invoice, 'findFirst').mockResolvedValueOnce({
-        id: 'inv-2',
-        companyId: 'comp-1',
-        invoiceNumber: 'INV-2026-0002',
-        status: 'ISSUED',
-        total: '50.000',
-        amountPaid: '0.000',
-      } as any);
+      vi.spyOn(rawPrisma, '$transaction').mockImplementationOnce(async (cb: any) =>
+        cb({
+          invoice: {
+            findFirst: vi.fn().mockResolvedValue({
+              id: 'inv-2',
+              companyId: 'comp-1',
+              invoiceNumber: 'INV-2026-0002',
+              status: 'ISSUED',
+              total: '50.000',
+              amountPaid: '0.000',
+            }),
+          },
+        })
+      );
 
       await expect(
-        InvoicingService.updateInvoiceStatus('comp-1', 'inv-2', {
+        InvoicingService.updateInvoiceStatus('comp-1', 'user-1', 'inv-2', {
           status: 'PAID',
           amountPaid: 99.0,
         })
@@ -305,13 +317,14 @@ describe('Security Controls & Hardening (STRIDE / DREAD / CVSS v3.1)', () => {
 
   describe('8. InventoryService Cross-Tenant Ownership Guards', () => {
     it('rejects foreign categoryId on createProduct and foreign supplierId on recordPurchaseReceipt', async () => {
+      vi.spyOn(rawPrisma.company, 'findUnique').mockResolvedValue({ skuPrefix: 'PR' } as any);
       vi.spyOn(rawPrisma.product, 'findUnique').mockResolvedValue(null);
       vi.spyOn(rawPrisma.productCategory, 'findFirst').mockResolvedValue(null);
 
       await expect(
         InventoryService.createProduct('comp-A', 'user-1', {
           name: 'Test Item',
-          sku: 'SKU-100',
+          sku: 'PR-100',
           unit: 'PCS',
           purchaseCost: 1.0,
           sellingPrice: 2.0,
@@ -319,6 +332,7 @@ describe('Security Controls & Hardening (STRIDE / DREAD / CVSS v3.1)', () => {
           reorderThreshold: 5,
           taxRate: 10,
           categoryId: 'cat-belongs-to-comp-B',
+          paymentMethod: 'CASH',
         })
       ).rejects.toMatchObject({ statusCode: 404 });
 

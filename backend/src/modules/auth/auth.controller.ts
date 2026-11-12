@@ -191,6 +191,7 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
             vatNumber: { type: 'string' },
             address: { type: 'string' },
             timezone: { type: 'string' },
+            skuPrefix: { type: 'string' },
             invoiceSettings: { type: 'object' },
           },
         },

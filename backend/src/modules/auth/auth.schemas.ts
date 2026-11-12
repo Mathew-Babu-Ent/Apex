@@ -28,6 +28,12 @@ export const updateCompanySettingsSchema = z.object({
   vatNumber: z.string().optional(),
   address: z.string().optional(),
   timezone: z.string().optional(),
+  skuPrefix: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .regex(/^[A-Z]{2,6}$/, 'SKU prefix must be 2 to 6 uppercase letters (e.g. PR)')
+    .optional(),
   invoiceSettings: z.record(z.any()).optional(),
 });
 

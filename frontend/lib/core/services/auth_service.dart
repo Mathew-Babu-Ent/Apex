@@ -254,6 +254,7 @@ class AuthService extends ChangeNotifier {
     String? crNumber,
     String? vatNumber,
     String? address,
+    String? skuPrefix,
   }) async {
     try {
       final res = await apiClient.patchJson('/api/v1/auth/company', {
@@ -262,6 +263,8 @@ class AuthService extends ChangeNotifier {
         if (crNumber != null) 'crNumber': crNumber.trim(),
         if (vatNumber != null) 'vatNumber': vatNumber.trim(),
         if (address != null) 'address': address.trim(),
+        if (skuPrefix != null && skuPrefix.trim().isNotEmpty)
+          'skuPrefix': skuPrefix.trim().toUpperCase(),
       });
       if (res['company'] is Map<String, dynamic>) {
         _currentCompany = CompanyModel.fromJson(res['company'] as Map<String, dynamic>);

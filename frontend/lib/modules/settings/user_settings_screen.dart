@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../../core/config/platform_helper.dart';
 import '../../core/services/apex_scope.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_typography.dart';
@@ -49,6 +50,7 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
   final _addressCtrl = TextEditingController();
   final _compPhoneCtrl = TextEditingController();
   final _compEmailCtrl = TextEditingController();
+  final _skuPrefixCtrl = TextEditingController(text: 'PR');
 
   @override
   void didChangeDependencies() {
@@ -67,6 +69,7 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
       _addressCtrl.text = company?.address ?? '';
       _compPhoneCtrl.text = company?.phone ?? '';
       _compEmailCtrl.text = company?.email ?? '';
+      _skuPrefixCtrl.text = company?.skuPrefix ?? 'PR';
     }
   }
 
@@ -561,6 +564,15 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
                     ),
                   ],
                 ),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: _skuPrefixCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Inventory SKU Prefix Format',
+                    hintText: 'PR (enforces PR-XXX, e.g. PR-001)',
+                    helperText: '2-6 uppercase letters. Products created will require PREFIX-XXX (e.g. PR-001).',
+                  ),
+                ),
                 const SizedBox(height: 24),
                 Align(
                   alignment: Alignment.centerRight,
@@ -572,6 +584,7 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
                         crNumber: _crCtrl.text.trim(),
                         vatNumber: _vatCtrl.text.trim(),
                         address: _addressCtrl.text.trim(),
+                        skuPrefix: _skuPrefixCtrl.text.trim(),
                       );
                       if (!mounted) return;
                       ScaffoldMessenger.of(context).showSnackBar(
@@ -619,28 +632,56 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
                               RadioListTile<bool>(
                                 value: false,
                                 groupValue: _useCustomFolder,
-                                onChanged: (val) => setState(() => _useCustomFolder = val ?? false),
-                                title: const Text('Default Storage Folder (C:\\Apex\\Invoices\\)'),
-                                subtitle: const Text('Recommended for automatic backup and multi-user synchronisation'),
+                                onChanged: (val) async {
+                                  final store = ApexScope.of(context).apexStore;
+                                  final defFolder = await PlatformHelper.getDefaultReceiptsFolder();
+                                  await store.setPosReceiptsFolder(defFolder);
+                                  if (mounted) setState(() => _useCustomFolder = val ?? false);
+                                },
+                                title: const Text('Default Storage Folder (Documents\\Apex\\Receipts\\)'),
+                                subtitle: const Text('Automatically created writable folder for receipts and tax invoices'),
                               ),
                               RadioListTile<bool>(
                                 value: true,
                                 groupValue: _useCustomFolder,
                                 onChanged: (val) => setState(() => _useCustomFolder = val ?? true),
                                 title: const Text('Custom Local Folder'),
-                                subtitle: const Text('Select or type a dedicated external drive or network share path'),
+                                subtitle: const Text('Browse via File Explorer or type a folder path'),
                               ),
                             ],
                           ),
                           if (_useCustomFolder) ...[
                             const SizedBox(height: 8),
-                            TextField(
-                              controller: _customFolderCtrl,
-                              decoration: const InputDecoration(
-                                labelText: 'Custom Folder Path',
-                                hintText: 'e.g. D:\\MyInvoices\\',
-                                prefixIcon: Icon(Icons.folder_open, size: 18),
-                              ),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: TextField(
+                                    controller: _customFolderCtrl,
+                                    onChanged: (v) =>
+                                        ApexScope.of(context).apexStore.setPosReceiptsFolder(v),
+                                    decoration: const InputDecoration(
+                                      labelText: 'Custom Folder Path',
+                                      hintText: 'e.g. D:\\MyInvoices\\',
+                                      prefixIcon: Icon(Icons.folder_open, size: 18),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                OutlinedButton.icon(
+                                  onPressed: () async {
+                                    final store = ApexScope.of(context).apexStore;
+                                    final picked = await PlatformHelper.pickDirectory(
+                                      initialDirectory: _customFolderCtrl.text.trim(),
+                                    );
+                                    if (picked != null && mounted) {
+                                      setState(() => _customFolderCtrl.text = picked);
+                                      await store.setPosReceiptsFolder(picked);
+                                    }
+                                  },
+                                  icon: const Icon(Icons.folder_outlined, size: 18),
+                                  label: const Text('Browse'),
+                                ),
+                              ],
                             ),
                           ],
                         ],

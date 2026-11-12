@@ -10,6 +10,7 @@ import {
 } from './accounting.schemas.js';
 import { authenticate, requirePermissions } from '../rbac/rbac.guard.js';
 import { rawPrisma } from '../../core/database/prisma.client.js';
+import { BHDDecimal } from '../../core/math/decimal.util.js';
 import { ConflictError } from '../../core/errors/app.error.js';
 import { assertTenantOwned, clampPagination } from '../../core/security/security.middleware.js';
 
@@ -27,12 +28,44 @@ export const accountingRoutes: FastifyPluginAsync = async (app: FastifyInstance)
     },
     async (request, reply) => {
       const companyId = request.tenantContext!.companyId;
-      const accounts = await rawPrisma.account.findMany({
-        where: { companyId },
-        orderBy: [{ category: 'asc' }, { code: 'asc' }],
+      const [accounts, totals] = await Promise.all([
+        rawPrisma.account.findMany({
+          where: { companyId },
+          orderBy: [{ category: 'asc' }, { code: 'asc' }],
+        }),
+        rawPrisma.journalLine.groupBy({
+          by: ['accountId'],
+          where: {
+            journalEntry: { companyId, status: { in: ['POSTED', 'REVERSED'] } },
+          },
+          _sum: { debit: true, credit: true },
+        }),
+      ]);
+
+      const balanceByAccountId = new Map<string, { debit: Decimal; credit: Decimal }>();
+      for (const row of totals) {
+        balanceByAccountId.set(row.accountId, {
+          debit: new Decimal((row._sum.debit ?? 0).toString()),
+          credit: new Decimal((row._sum.credit ?? 0).toString()),
+        });
+      }
+
+      const enriched = accounts.map((acc) => {
+        const sums = balanceByAccountId.get(acc.id) ?? {
+          debit: new Decimal(0),
+          credit: new Decimal(0),
+        };
+        const net =
+          acc.normalBalance === 'DEBIT'
+            ? sums.debit.sub(sums.credit)
+            : sums.credit.sub(sums.debit);
+        return {
+          ...acc,
+          balance: BHDDecimal.roundBHD(net).toNumber(),
+        };
       });
 
-      return reply.send({ accounts });
+      return reply.send({ accounts: enriched });
     }
   );
 

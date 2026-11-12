@@ -89,4 +89,5 @@ export const STANDARD_BAHRAIN_ACCOUNTS = [
   { code: '6040', name: 'Internet & Telecom (Batelco/Zain/stc)', category: AccountCategory.EXPENSE, normalBalance: NormalBalance.DEBIT, isSystem: false },
   { code: '6050', name: 'Marketing & Advertising', category: AccountCategory.EXPENSE, normalBalance: NormalBalance.DEBIT, isSystem: false },
   { code: '6060', name: 'General Office Supplies', category: AccountCategory.EXPENSE, normalBalance: NormalBalance.DEBIT, isSystem: false },
+  { code: '6090', name: 'Other Expenses', category: AccountCategory.EXPENSE, normalBalance: NormalBalance.DEBIT, isSystem: false },
 ];

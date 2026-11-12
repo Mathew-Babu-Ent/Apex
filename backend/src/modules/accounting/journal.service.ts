@@ -578,7 +578,7 @@ export class JournalService {
       accountId,
       journalEntry: {
         companyId,
-        status: 'POSTED',
+        status: { in: ['POSTED', 'REVERSED'] },
         ...(filters?.startDate || filters?.endDate
           ? {
               transactionDate: {

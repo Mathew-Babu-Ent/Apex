@@ -1169,8 +1169,8 @@
         </div>
 
         <h2><code>PosScreen</code> — Live Shift &amp; Checkout Terminal (<code>frontend/lib/modules/pos/pos_screen.dart</code>)</h2>
-        <div class="screen-meta"><span class="badge">StatefulWidget</span> Cash Register, Split Tender &amp; Cart UI</div>
-        <p>Full-featured retail checkout terminal supporting three product layouts, horizontal category scrolling with chevron buttons, resizable split pane, 10% Bahrain VAT math, and a split-payment modal.</p>
+        <div class="screen-meta"><span class="badge">StatefulWidget</span> Cash Register, Split Tender, Customer Tabs &amp; PDF Receipts</div>
+        <p>Full-featured retail checkout terminal supporting three product layouts, horizontal category scrolling with chevron buttons, resizable split pane, 10% Bahrain VAT math, OS File Explorer receipt folder selection (defaulting to <code>Documents\Apex\Receipts\</code>), automatic pure-Dart PDF 1.4 receipt generation (<code>ReceiptPdfHelper</code>), automatic linked <code>SALES</code> Invoice creation, and <code>CREDIT</code> (<code>Put on Customer Tab</code> &rarr; <code>1200</code> AR) checkout.</p>
 
         <pre><code>24: class _PosScreenState extends State&lt;PosScreen&gt; {
 25:   String _selectedCategory = 'All';
@@ -1183,12 +1183,12 @@
 52:   double get totalAmount =&gt; subtotal + vatAmount;</code></pre>
 
         <details class="walkthrough">
-          <summary>Line-by-line feature mechanics in pos_screen.dart (1–100, Shift Open/Close &amp; Live Checkout)</summary>
+          <summary>Line-by-line feature mechanics in pos_screen.dart (Shift Open/Close, Tab Checkout &amp; Instant Stock Sync)</summary>
           <div class="walkthrough-body">
             <ul>
-              <li><strong>Clean Initialization:</strong> Cart starts empty and reads live workspace SKUs from <code>ApexScope.of(context).apexStore.products</code>.</li>
-              <li><strong>Lines 50–52:</strong> Computed getters preview live cart subtotal, 10% NBR VAT, and gross total while authoritative rounding &amp; posting happen server-side inside <code>POST /api/v1/pos/checkout</code> using <code>BHDDecimal</code>.</li>
-              <li><strong>Active Register Shift &amp; 426 Policy:</strong> Opening a shift hits <code>POST /api/v1/pos/sessions/open</code> (gated by <code>enforceCriticalClientLock</code>), while in-progress shift checkouts never block mid-customer; closing the drawer checks cashier ownership or supervisor override.</li>
+              <li><strong>Clean Initialization:</strong> Cart starts empty, initializes default receipts directory (<code>ApexStore.ensureDefaultReceiptsFolder</code>), and reads live workspace SKUs from <code>ApexScope.of(context).apexStore.products</code>.</li>
+              <li><strong>Instant Stock Decrement &amp; Receipt PDF:</strong> Confirming checkout immediately decrements local product counts in memory, saves a real <code>.pdf</code> receipt into the configured folder, opens/prints cleanly, and syncs Sales Invoices &amp; Ledger accounts in the background.</li>
+              <li><strong>Active Register Shift &amp; 426 Policy:</strong> Opening a shift (with explanatory drawer float tooltip) hits <code>POST /api/v1/pos/sessions/open</code> (gated by <code>enforceCriticalClientLock</code>), while in-progress shift checkouts never block mid-customer; closing the drawer reconciles expected vs counted cash.</li>
             </ul>
           </div>
         </details>
@@ -1210,9 +1210,9 @@
             <tbody>
               <tr>
                 <td data-label="Screen"><code>InvoicingScreen</code><br/><code>modules/invoicing/invoicing_screen.dart</code></td>
-                <td data-label="Lines">1,721</td>
-                <td data-label="State"><code>_CreateInvoiceModal</code>, A4 Tax Invoice preview dialog</td>
-                <td data-label="Features">Creates live Bahrain NBR Tax Invoices via <code>store.createInvoice</code> (<code>1200</code> AR / <code>4010</code> Revenue / <code>2100</code> VAT Output) and records payments with server-enforced balance caps.</td>
+                <td data-label="Lines">1,740+</td>
+                <td data-label="State">Unified <code>All | Sales | Purchases | Expenses</code> filters, <code>_CreateInvoiceModal</code>, A4 Tax Invoice PDF export</td>
+                <td data-label="Features">Unifies Sales (POS &amp; B2B Tax Invoices), Purchases, and categorized Expenses (e.g. <code>Expenses/Other</code>). Supports Walk-in and inline customer creation without pre-existing customer records, collects Cash/Bank settlement against <code>1200</code> AR, and exports PDF receipts/invoices.</td>
               </tr>
               <tr>
                 <td data-label="Screen"><code>PurchasesScreen</code><br/><code>modules/purchases/purchases_screen.dart</code></td>
@@ -1222,21 +1222,21 @@
               </tr>
               <tr>
                 <td data-label="Screen"><code>ExpensesScreen</code><br/><code>modules/expenses/expenses_screen.dart</code></td>
-                <td data-label="Lines">1,039</td>
-                <td data-label="State">2 Tabs via <code>TabController(length: 2)</code> + <code>_RecordExpenseModal</code></td>
-                <td data-label="Features">Splits direct expenses (including <code>1030</code> Petty Cash support) and recurring schedules stored in PostgreSQL via <code>/api/v1/expenses*</code>.</td>
+                <td data-label="Lines">1,190+</td>
+                <td data-label="State">2 Tabs via <code>TabController(length: 2)</code>, Edit/Delete dialogs, OS receipt picker</td>
+                <td data-label="Features">Splits direct expenses (including <code>1030</code> Petty Cash and auto-provisioned <code>Other</code> / <code>6090</code>) and recurring schedules via <code>/api/v1/expenses*</code>, with OS File Explorer receipt attachments (&le; 500 KB) and IFRS compensating reversals on edit/delete.</td>
               </tr>
               <tr>
                 <td data-label="Screen"><code>InventoryScreen</code><br/><code>modules/inventory/inventory_screen.dart</code></td>
-                <td data-label="Lines">1,201</td>
-                <td data-label="State">2 Tabs via <code>TabController(length: 2)</code> + search filters</td>
-                <td data-label="Features">Tab 1: Live product catalog &amp; low-stock alerts from <code>/api/v1/inventory/products</code>; Tab 2: Stock movements ledger (<code>1300</code> Inventory Asset) + Add Product / Log Movement modals.</td>
+                <td data-label="Lines">1,130</td>
+                <td data-label="State">2 Tabs via <code>TabController(length: 2)</code> + unified Log Stock Movement modal</td>
+                <td data-label="Features">Tab 1: Live product catalog, category creation, configurable SKU format (<code>PR-XXX</code>), and <code>remindAt</code> buy reminders from <code>/api/v1/products</code>; Tab 2: Stock movements ledger linked to Double-Entry <code>JournalEntry</code> (Cash/Bank/Split/Credit), OS File Explorer attachments, and accounting-safe Edit/Delete reversal.</td>
               </tr>
               <tr>
                 <td data-label="Screen"><code>CustomersScreen</code><br/><code>modules/management/customers/customers_screen.dart</code></td>
-                <td data-label="Lines">496</td>
-                <td data-label="State"><code>_searchQuery</code>, Register Client dialog</td>
-                <td data-label="Features">Stores commercial buyer profiles (Legal Name, CR Number, VAT Number, Net 30 terms) backed by <code>POST /api/v1/customers</code>.</td>
+                <td data-label="Lines">750+</td>
+                <td data-label="State">2 Sub-Tabs (<code>Customer Directory</code> + <code>Customer Tabs</code>), category filter, Detailed Customer Popup</td>
+                <td data-label="Features">Manages Customers, Corporates, and Tabs (<code>CUSTOMER</code> / <code>CORPORATE</code> / <code>TAB</code>), displays live Receivables (<code>1200</code> AR) &amp; Payables (<code>2010</code> AP) without payment terms, and posts atomic Charge/Collect/Payable/Settle journal transactions.</td>
               </tr>
             </tbody>
           </table>
@@ -1282,10 +1282,10 @@
 34:     var supplierId = store.suppliers.where(...).map((s) =&gt; s.id).firstOrNull;
 38:     if (supplierId == null) { await store.createSupplier({'name': newBill.vendorCompany, ...}); }
 ...
-// frontend/lib/modules/inventory/inventory_screen.dart (lines 37–41)
-37: void _openAddProductModal() {
-38:   final store = ApexScope.of(context).apexStore;
-40:   final skuCtrl = TextEditingController(text: 'PRD-${(store.products.length + 1).toString().padLeft(3, '0')}');</code></pre>
+// frontend/lib/modules/inventory/inventory_screen.dart
+void _openUnifiedStockLogModal({ProductModel? preselectedProduct}) {
+  // Unified modal supporting Mode A: New Product + Opening Stock OR Mode B: Existing Product Purchase / Adjustment
+  // Validates company SKU format (default PR-XXX), Cash/Bank/Split/AP Credit, Date to Remind, & OS File Explorer bill upload.</code></pre>
             <ul>
               <li><strong><code>SingleTickerProviderStateMixin</code> + <code>TabController(length: 2, vsync: this)</code>:</strong> Supplies the vsync clock in <code>ExpensesScreen</code> and <code>InventoryScreen</code>, always released in <code>dispose()</code>.</li>
               <li><strong>Supplier Auto-Provisioning (<code>purchases_screen.dart</code> L34–40):</strong> Resolves or creates the vendor UUID in PostgreSQL before posting the bill so every FK satisfies strict <code>assertTenantOwned()</code> validation.</li>
@@ -1470,23 +1470,23 @@
               </tr>
               <tr>
                 <td data-label="Domain"><strong>Inventory &amp; Parties (5)</strong></td>
-                <td data-label="Tables"><code>ProductCategory</code> &rarr; <code>product_categories</code>, <code>Product</code> &rarr; <code>products</code>, <code>StockMovement</code> &rarr; <code>stock_movements</code>, <code>Supplier</code> &rarr; <code>suppliers</code>, <code>Customer</code> &rarr; <code>customers</code></td>
-                <td data-label="Purpose">Moving AVCO valuation on <code>products</code>, traceable ledger on <code>stock_movements</code>, B2B vendor and customer directories.</td>
+                <td data-label="Tables"><code>ProductCategory</code> &rarr; <code>product_categories</code>, <code>Product</code> &rarr; <code>products</code> (includes <code>remind_at</code>), <code>StockMovement</code> &rarr; <code>stock_movements</code> (includes <code>payment_method</code>, Cash/Bank/Credit split, <code>journal_entry_id</code>, bill receipt metadata), <code>Supplier</code> &rarr; <code>suppliers</code>, <code>Customer</code> &rarr; <code>customers</code> (includes <code>category</code>, <code>payables_balance</code>, <code>notes</code>, <code>is_active</code>)</td>
+                <td data-label="Purpose">Moving AVCO valuation &amp; buy reminders on <code>products</code>, journal-linked stock intake/edit/reversal on <code>stock_movements</code>, vendor directory, and categorized Customers/Corporates/Tabs with live AR &amp; AP balances.</td>
               </tr>
               <tr>
                 <td data-label="Domain"><strong>POS &amp; Sales (4)</strong></td>
                 <td data-label="Tables"><code>PosSession</code> &rarr; <code>pos_sessions</code>, <code>Sale</code> &rarr; <code>sales</code>, <code>SaleLine</code> &rarr; <code>sale_lines</code>, <code>SalePayment</code> &rarr; <code>sale_payments</code></td>
-                <td data-label="Purpose">Register drawer shifts with expected vs counted cash reconciliation; split payment support across Cash, Card, BenefitPay.</td>
+                <td data-label="Purpose">Register drawer shifts with expected vs counted cash reconciliation; split payment support across Cash, Card, BenefitPay, and Customer Tab (<code>CREDIT</code> &rarr; <code>1200</code> AR), auto-creating linked <code>SALES</code> invoices.</td>
               </tr>
               <tr>
                 <td data-label="Domain"><strong>Invoicing &amp; Sequences (3)</strong></td>
-                <td data-label="Tables"><code>Invoice</code> &rarr; <code>invoices</code>, <code>InvoiceLine</code> &rarr; <code>invoice_lines</code>, <code>DocumentSequence</code> &rarr; <code>document_sequences</code></td>
-                <td data-label="Purpose">NBR tax invoices + concurrency-safe yearly counters (<code>INV-</code>, <code>SALE-</code>, <code>JE-</code>, <code>BILL-</code>).</td>
+                <td data-label="Tables"><code>Invoice</code> &rarr; <code>invoices</code> (nullable <code>customer_id</code>, <code>invoice_type</code>, <code>notes</code>), <code>InvoiceLine</code> &rarr; <code>invoice_lines</code>, <code>DocumentSequence</code> &rarr; <code>document_sequences</code></td>
+                <td data-label="Purpose">Unified Sales/Purchases/Expenses NBR invoices &amp; walk-in receipts + concurrency-safe yearly counters (<code>INV-</code>, <code>SALE-</code>, <code>JE-</code>, <code>BILL-</code>).</td>
               </tr>
               <tr>
                 <td data-label="Domain"><strong>Expenses &amp; Purchases (5)</strong></td>
-                <td data-label="Tables"><code>ExpenseCategory</code> &rarr; <code>expense_categories</code>, <code>Expense</code> &rarr; <code>expenses</code>, <code>RecurringExpense</code> &rarr; <code>recurring_expenses</code>, <code>PurchaseBill</code> &rarr; <code>purchase_bills</code>, <code>PurchaseBillItem</code> &rarr; <code>purchase_bill_items</code></td>
-                <td data-label="Purpose">Direct &amp; scheduled recurring opex + vendor bills with AVCO stock cost updates.</td>
+                <td data-label="Tables"><code>ExpenseCategory</code> &rarr; <code>expense_categories</code> (including <code>Other</code> &rarr; <code>6090</code>), <code>Expense</code> &rarr; <code>expenses</code> (includes <code>receipt_file_name</code>, <code>receipt_file_data</code>), <code>RecurringExpense</code> &rarr; <code>recurring_expenses</code>, <code>PurchaseBill</code> &rarr; <code>purchase_bills</code>, <code>PurchaseBillItem</code> &rarr; <code>purchase_bill_items</code></td>
+                <td data-label="Purpose">Direct &amp; scheduled recurring opex with binary receipt attachments &amp; IFRS edit/delete reversals + vendor bills with AVCO stock cost updates.</td>
               </tr>
               <tr>
                 <td data-label="Domain"><strong>Reliability &amp; Audit (3)</strong></td>
@@ -1929,6 +1929,7 @@ function buildAdminHeaders(extra: Record&lt;string, string&gt; = {}): Record&lt;
               <tr><td><code>admin-panel/Dockerfile</code> &amp; <code>server.mjs</code></td><td>Static Vite build served by a zero-dependency Node SPA server respecting dynamic cloud <code>PORT</code> and <code>VITE_API_BASE_URL</code>.</td></tr>
               <tr><td><code>website/</code> (<code>index.html</code>, <code>server.mjs</code>, <code>Dockerfile</code>)</td><td>Fast public marketing &amp; installer portal displaying BHD pricing, responsive comparison table, FAQ accordion, and live Ed25519 release link + SHA-256 checksum from <code>/api/v1/releases/latest</code>.</td></tr>
               <tr><td><code>docs/DEPLOYMENT_PLAN_B.md</code></td><td>Architecture Decision Record &amp; scaling runbook documenting why Apex chose <strong>Plan B</strong> (Cloudflare Pages <code>$0</code> + Neon <code>$0</code> + Render Free <code>$0</code> -&gt; Render Starter <code>$7/mo</code> -&gt; optional Phase 2 Railway Backend+DB) across Phase 0 to 100 shops.</td></tr>
+              <tr><td><code>docs/PREFLIGHT_TEST_CHECKLIST.html</code></td><td>Interactive offline-ready Pilot Pre-Flight Testing Checklist covering all 10 flight phases (<code>42</code> end-to-end verification checks across Windows installer, Auth/RBAC/2FA, Multi-Tenant Firewall, Inventory/AVCO, POS shifts/VAT, Invoicing, Double-Entry Accounting, Cold-Start/Updates, and Phase 1 Launch Gates).</td></tr>
             </tbody>
           </table>
         </div>

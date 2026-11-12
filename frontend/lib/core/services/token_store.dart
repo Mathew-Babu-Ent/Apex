@@ -15,6 +15,9 @@ abstract class TokenStore {
   Future<void> saveUpdateCacheJson(String? json);
   Future<String?> readUpdateCacheJson();
 
+  Future<void> saveReceiptsFolder(String? path);
+  Future<String?> readReceiptsFolder();
+
   Future<void> clearAuth();
 }
 
@@ -25,6 +28,7 @@ class SecureTokenStore implements TokenStore {
   static const _kBaseUrl = 'apex_api_base_url';
   static const _kSession = 'apex_session_json';
   static const _kUpdateCache = 'apex_update_policy_cache';
+  static const _kReceiptsFolder = 'apex_receipts_folder';
 
   final FlutterSecureStorage _storage;
 
@@ -80,6 +84,18 @@ class SecureTokenStore implements TokenStore {
   Future<String?> readUpdateCacheJson() => _storage.read(key: _kUpdateCache);
 
   @override
+  Future<void> saveReceiptsFolder(String? path) async {
+    if (path == null || path.isEmpty) {
+      await _storage.delete(key: _kReceiptsFolder);
+    } else {
+      await _storage.write(key: _kReceiptsFolder, value: path);
+    }
+  }
+
+  @override
+  Future<String?> readReceiptsFolder() => _storage.read(key: _kReceiptsFolder);
+
+  @override
   Future<void> clearAuth() async {
     await _storage.delete(key: _kToken);
     await _storage.delete(key: _kSession);
@@ -92,6 +108,7 @@ class MemoryTokenStore implements TokenStore {
   String? _baseUrl;
   String? _session;
   String? _updateCache;
+  String? _receiptsFolder;
 
   @override
   Future<void> saveToken(String? token) async => _token = token;
@@ -116,6 +133,12 @@ class MemoryTokenStore implements TokenStore {
 
   @override
   Future<void> saveUpdateCacheJson(String? json) async => _updateCache = json;
+
+  @override
+  Future<String?> readReceiptsFolder() async => _receiptsFolder;
+
+  @override
+  Future<void> saveReceiptsFolder(String? path) async => _receiptsFolder = path;
 
   @override
   Future<void> clearAuth() async {

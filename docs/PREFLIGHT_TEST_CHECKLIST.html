@@ -1,0 +1,1683 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <script>
+    (function () {
+      try {
+        var stored = localStorage.getItem('apex-preflight-color-scheme');
+        if (stored === 'light' || stored === 'dark') {
+          document.querySelector('meta[name="color-scheme"]').content = stored;
+        }
+      } catch (_) {}
+    })();
+  </script>
+  <title>Apex Financial OS V1 — Pilot Pre-Flight Testing Checklist</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --accent: light-dark(#1d4ed8, #60a5fa);
+      --accent-strong: light-dark(#1e40af, #93c5fd);
+      --accent-soft: light-dark(#eff6ff, #172554);
+      --bg: light-dark(#f4f6fa, #090e1a);
+      --surface: light-dark(#ffffff, #111827);
+      --surface-alt: light-dark(#f8fafc, #172033);
+      --border: light-dark(#cbd5e1, #293548);
+      --border-subtle: light-dark(#e2e8f0, #1e293b);
+      --text: light-dark(#0f172a, #f1f5f9);
+      --text-secondary: light-dark(#334155, #cbd5e1);
+      --text-muted: light-dark(#475569, #94a3b8);
+      --go: light-dark(#047857, #34d399);
+      --go-bg: light-dark(#ecfdf5, #052e22);
+      --nogo: light-dark(#b91c1c, #f87171);
+      --nogo-bg: light-dark(#fef2f2, #3b0d11);
+      --warn: light-dark(#b45309, #fbbf24);
+      --warn-bg: light-dark(#fffbeb, #332106);
+      --code-bg: light-dark(#e2e8f0, #1e293b);
+      --shadow: light-dark(0 1px 3px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(0, 0, 0, 0.4));
+      --radius: 10px;
+    }
+
+    :root:has(> head > meta[name="color-scheme"][content="dark"]) {
+      color-scheme: dark;
+    }
+
+    :root:has(> head > meta[name="color-scheme"][content="light"]) {
+      color-scheme: light;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      line-height: 1.55;
+      background-color: var(--bg);
+      color: var(--text);
+      accent-color: var(--accent);
+    }
+
+    .visually-hidden:where(:not(:focus-within, :active)) {
+      position: absolute !important;
+      clip-path: inset(50%) !important;
+      overflow: hidden !important;
+      width: 1px !important;
+      height: 1px !important;
+      margin: -1px !important;
+      padding: 0 !important;
+      border: 0 !important;
+      white-space: nowrap !important;
+    }
+
+    .skip-link:focus-visible {
+      position: fixed;
+      top: 12px;
+      left: 12px;
+      z-index: 1000;
+      padding: 10px 16px;
+      border-radius: 8px;
+      background: var(--accent);
+      color: #ffffff;
+      font-weight: 700;
+      text-decoration: none;
+    }
+
+    :where(a:any-link, button, input, select, textarea):focus-visible {
+      outline: 3px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.87em;
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: var(--code-bg);
+      color: var(--text);
+    }
+
+    .cockpit-header {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      box-shadow: var(--shadow);
+    }
+
+    .header-inner {
+      max-width: 1240px;
+      margin: 0 auto;
+      padding: 14px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .header-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .callsign-block {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .flight-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 44px;
+      min-height: 44px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      background: var(--accent);
+      color: #ffffff;
+      font-weight: 800;
+      font-size: 0.85rem;
+      letter-spacing: 0.08em;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: clamp(1.15rem, 2vw, 1.45rem);
+      font-weight: 800;
+      letter-spacing: -0.01em;
+    }
+
+    .subtitle {
+      margin: 2px 0 0;
+      font-size: 0.88rem;
+      color: var(--text-muted);
+    }
+
+    .header-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .theme-group {
+      display: inline-flex;
+      padding: 3px;
+      border-radius: 8px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      gap: 2px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-height: 36px;
+      min-width: 36px;
+      padding: 6px 12px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 0.85rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .btn:hover {
+      background: var(--surface-alt);
+    }
+
+    .btn-ghost {
+      border-color: transparent;
+      background: transparent;
+      min-height: 30px;
+      padding: 4px 10px;
+      font-size: 0.8rem;
+    }
+
+    .btn-ghost[aria-pressed="true"] {
+      background: var(--accent);
+      color: #ffffff;
+    }
+
+    .btn-danger {
+      border-color: color-mix(in srgb, var(--nogo) 45%, transparent);
+      color: var(--nogo);
+      background: var(--nogo-bg);
+    }
+
+    .btn-danger:hover {
+      filter: brightness(0.96);
+    }
+
+    .telemetry-bar {
+      display: grid;
+      grid-template-columns: auto 1fr auto;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 800;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      background: var(--warn-bg);
+      color: var(--warn);
+      border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
+    }
+
+    .status-pill.is-cleared {
+      background: var(--go-bg);
+      color: var(--go);
+      border-color: color-mix(in srgb, var(--go) 40%, transparent);
+    }
+
+    .status-pill.has-blockers {
+      background: var(--nogo-bg);
+      color: var(--nogo);
+      border-color: color-mix(in srgb, var(--nogo) 35%, transparent);
+    }
+
+    .progress-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    progress {
+      width: 100%;
+      height: 12px;
+      border-radius: 999px;
+      accent-color: var(--accent);
+    }
+
+    .telemetry-count {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.86rem;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+
+    .layout-shell {
+      max-width: 1240px;
+      margin: 0 auto;
+      padding: 20px;
+      display: grid;
+      grid-template-columns: 270px 1fr;
+      gap: 24px;
+      align-items: start;
+    }
+
+    .phase-nav {
+      position: sticky;
+      top: 128px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px;
+      box-shadow: var(--shadow);
+    }
+
+    .phase-nav h2 {
+      margin: 0 0 10px;
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--text-muted);
+    }
+
+    .phase-nav ul {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .phase-nav a {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-height: 36px;
+      padding: 6px 10px;
+      border-radius: 7px;
+      color: var(--text-secondary);
+      text-decoration: none;
+      font-size: 0.84rem;
+      font-weight: 600;
+    }
+
+    .phase-nav a:hover {
+      background: var(--surface-alt);
+      color: var(--text);
+    }
+
+    .phase-nav-count {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.76rem;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-muted);
+    }
+
+    .phase-nav-count.phase-complete {
+      background: var(--go-bg);
+      color: var(--go);
+      border-color: color-mix(in srgb, var(--go) 40%, transparent);
+    }
+
+    main {
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+      min-width: 0;
+    }
+
+    .flight-brief {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px 18px;
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .brief-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 12px;
+    }
+
+    .field-group {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .field-group label {
+      font-size: 0.78rem;
+      font-weight: 700;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .field-group input,
+    .field-group select {
+      min-height: 38px;
+      padding: 6px 10px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text);
+      font-size: 0.88rem;
+    }
+
+    .controls-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-top: 6px;
+      border-top: 1px solid var(--border-subtle);
+    }
+
+    .filter-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .filter-btn {
+      min-height: 34px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text-secondary);
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .filter-btn[aria-pressed="true"] {
+      background: var(--accent);
+      color: #ffffff;
+      border-color: var(--accent);
+    }
+
+    .phase-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      overflow: hidden;
+    }
+
+    .phase-header {
+      padding: 14px 18px;
+      background: var(--surface-alt);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .phase-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .phase-code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.78rem;
+      font-weight: 800;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: var(--accent-soft);
+      color: var(--accent-strong);
+      border: 1px solid color-mix(in srgb, var(--accent) 25%, transparent);
+    }
+
+    .phase-header h2 {
+      margin: 0;
+      font-size: 1.08rem;
+      font-weight: 800;
+    }
+
+    .phase-goal {
+      margin: 4px 0 0;
+      font-size: 0.84rem;
+      color: var(--text-muted);
+    }
+
+    .check-list {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .check-row {
+      padding: 13px 18px;
+      border-bottom: 1px solid var(--border-subtle);
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 12px;
+      align-items: start;
+      transition: background-color 0.15s ease;
+    }
+
+    .check-row:last-child {
+      border-bottom: none;
+    }
+
+    .check-row:hover {
+      background: var(--surface-alt);
+    }
+
+    .check-row.is-checked {
+      background: color-mix(in srgb, var(--go-bg) 55%, var(--surface));
+    }
+
+    .check-row.is-checked .check-title {
+      text-decoration: line-through;
+      color: var(--text-muted);
+    }
+
+    .check-row[hidden] {
+      display: none;
+    }
+
+    .phase-card[hidden] {
+      display: none;
+    }
+
+    .check-label-wrap {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 32px;
+      min-height: 32px;
+      cursor: pointer;
+    }
+
+    .check-input {
+      width: 20px;
+      height: 20px;
+      cursor: pointer;
+      margin: 0;
+    }
+
+    @supports not (accent-color: var(--accent)) {
+      .check-input {
+        position: absolute !important;
+        clip-path: inset(50%) !important;
+        overflow: hidden !important;
+        width: 1px !important;
+        height: 1px !important;
+        margin: -1px !important;
+        padding: 0 !important;
+        border: 0 !important;
+        white-space: nowrap !important;
+      }
+
+      .check-label-wrap {
+        position: relative;
+      }
+
+      .check-input + span::before {
+        content: "";
+        display: inline-block;
+        width: 20px;
+        height: 20px;
+        border: 2px solid var(--border);
+        border-radius: 4px;
+        background: var(--surface);
+      }
+
+      .check-input:checked + span::before {
+        background: var(--accent);
+        border-color: var(--accent);
+      }
+
+      .check-input:checked + span::after {
+        content: "✓";
+        position: absolute;
+        left: 10px;
+        top: 50%;
+        transform: translateY(-50%);
+        color: #ffffff;
+        font-weight: 800;
+        font-size: 0.82rem;
+      }
+    }
+
+    .check-body {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .check-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .item-id {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.78rem;
+      font-weight: 700;
+      color: var(--text-muted);
+    }
+
+    .check-title {
+      font-weight: 700;
+      font-size: 0.96rem;
+      cursor: pointer;
+    }
+
+    .sev-badge {
+      font-size: 0.7rem;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      padding: 2px 7px;
+      border-radius: 5px;
+    }
+
+    .sev-nogo {
+      background: var(--nogo-bg);
+      color: var(--nogo);
+      border: 1px solid color-mix(in srgb, var(--nogo) 30%, transparent);
+    }
+
+    .sev-advisory {
+      background: var(--accent-soft);
+      color: var(--accent-strong);
+      border: 1px solid color-mix(in srgb, var(--accent) 25%, transparent);
+    }
+
+    .check-steps {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 8px;
+      font-size: 0.86rem;
+      color: var(--text-secondary);
+    }
+
+    .step-box {
+      padding: 7px 10px;
+      border-radius: 6px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border-subtle);
+    }
+
+    .step-box strong {
+      display: block;
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      margin-bottom: 2px;
+    }
+
+    .note-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .note-input {
+      width: 100%;
+      min-height: 30px;
+      padding: 4px 9px;
+      border-radius: 6px;
+      border: 1px dashed var(--border);
+      background: transparent;
+      color: var(--text);
+      font-size: 0.82rem;
+    }
+
+    .note-input:focus {
+      border-style: solid;
+      background: var(--surface);
+    }
+
+    footer {
+      max-width: 1240px;
+      margin: 8px auto 32px;
+      padding: 0 20px;
+      font-size: 0.83rem;
+      color: var(--text-muted);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    dialog:modal {
+      max-width: 440px;
+      width: calc(100% - 32px);
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      padding: 22px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
+      overscroll-behavior: contain;
+    }
+
+    dialog::backdrop {
+      background: rgba(15, 23, 42, 0.55);
+      backdrop-filter: blur(2px);
+      overflow: hidden;
+      overscroll-behavior: contain;
+    }
+
+    dialog h2 {
+      margin: 0 0 8px;
+      font-size: 1.12rem;
+    }
+
+    dialog p {
+      margin: 0 0 18px;
+      font-size: 0.92rem;
+      color: var(--text-secondary);
+    }
+
+    .dialog-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 10px;
+    }
+
+    @media (max-width: 900px) {
+      .layout-shell {
+        grid-template-columns: 1fr;
+      }
+
+      .phase-nav {
+        position: static;
+      }
+
+      .phase-nav ul {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      }
+
+      .telemetry-bar {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media print {
+      .cockpit-header,
+      .phase-nav,
+      .controls-row,
+      .note-input[value=""] {
+        display: none !important;
+      }
+
+      .layout-shell {
+        display: block;
+        padding: 0;
+      }
+
+      .phase-card {
+        break-inside: avoid;
+        margin-bottom: 14px;
+        box-shadow: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link visually-hidden">Skip to checklist</a>
+
+  <header class="cockpit-header">
+    <div class="header-inner">
+      <div class="header-top">
+        <div class="callsign-block">
+          <div class="flight-badge" aria-hidden="true">FLT-V1</div>
+          <div>
+            <h1>Apex Financial OS — Pilot Pre-Flight Testing Checklist</h1>
+            <p class="subtitle">Complete line-by-line verification before Customer #1 takeoff (progress saves automatically in your browser)</p>
+          </div>
+        </div>
+
+        <div class="header-actions">
+          <div class="theme-group" role="group" aria-label="Color theme">
+            <button type="button" class="btn btn-ghost" data-theme-choice="system" aria-pressed="true">System</button>
+            <button type="button" class="btn btn-ghost" data-theme-choice="light" aria-pressed="false">Light</button>
+            <button type="button" class="btn btn-ghost" data-theme-choice="dark" aria-pressed="false">Dark</button>
+          </div>
+          <button type="button" class="btn" id="exportReportBtn">Export Flight Log</button>
+          <button type="button" class="btn" id="printChecklistBtn">Print</button>
+          <button type="button" class="btn btn-danger" id="openResetBtn" command="show-modal" commandfor="resetDialog">Reset Checks</button>
+        </div>
+      </div>
+
+      <div class="telemetry-bar">
+        <div class="status-pill has-blockers" id="readinessBadge">HOLD — PREFLIGHT IN PROGRESS</div>
+        <div class="progress-wrap">
+          <label for="overallProgress" class="visually-hidden">Overall checklist completion</label>
+          <progress id="overallProgress" max="100" value="0">0%</progress>
+          <span class="telemetry-count" id="telemetryText">0 / 0 Checks (0 NO-GO remaining)</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <div class="layout-shell">
+    <nav class="phase-nav" aria-label="Flight Phases">
+      <h2>Flight Phases</h2>
+      <ul id="phaseNavList"></ul>
+    </nav>
+
+    <main id="main-content" tabindex="-1">
+      <section class="flight-brief" aria-label="Flight Log Controls">
+        <div class="brief-grid">
+          <div class="field-group">
+            <label for="pilotName">Test Pilot</label>
+            <input id="pilotName" type="text" placeholder="Your name" data-meta="pilotName" />
+          </div>
+          <div class="field-group">
+            <label for="buildVersion">Build Version</label>
+            <input id="buildVersion" type="text" placeholder="ApexSetup-1.0.1.exe" data-meta="buildVersion" />
+          </div>
+          <div class="field-group">
+            <label for="testCompany">Test Shop / Neon Branch</label>
+            <input id="testCompany" type="text" placeholder="e.g. Demo Cafe W.L.L. / production" data-meta="testCompany" />
+          </div>
+          <div class="field-group">
+            <label for="searchFilter">Search Checklist</label>
+            <input id="searchFilter" type="search" placeholder="Search VAT, POS, MFA, AVCO..." />
+          </div>
+        </div>
+
+        <div class="controls-row">
+          <div class="filter-pills" role="group" aria-label="Filter checklist items">
+            <button type="button" class="filter-btn" data-filter="all" aria-pressed="true">All Checks</button>
+            <button type="button" class="filter-btn" data-filter="remaining" aria-pressed="false">Remaining Only</button>
+            <button type="button" class="filter-btn" data-filter="nogo" aria-pressed="false">NO-GO Blockers</button>
+            <button type="button" class="filter-btn" data-filter="done" aria-pressed="false">Completed</button>
+          </div>
+        </div>
+      </section>
+
+      <div id="phasesContainer"></div>
+    </main>
+  </div>
+
+  <footer>
+    <span>Apex Financial OS V1 • Ground-to-Cloud Verification Protocol</span>
+    <span id="lastSavedText">Ready — local browser persistence active.</span>
+  </footer>
+
+  <div class="visually-hidden" aria-live="polite" id="liveAnnouncer"></div>
+
+  <dialog id="resetDialog" aria-labelledby="reset-dialog-title">
+    <h2 id="reset-dialog-title">Reset Pre-Flight Checklist?</h2>
+    <p>This clears all checked boxes and flight notes saved in this browser so you can run a fresh test pass.</p>
+    <form method="dialog" class="dialog-actions">
+      <button type="submit" class="btn" value="cancel" autofocus>Cancel</button>
+      <button type="submit" class="btn btn-danger" value="confirm">Clear All Checks</button>
+    </form>
+  </dialog>
+
+  <script>
+    (function () {
+      var CHECKLIST_PHASES = [
+        {
+          id: 'phase-1',
+          code: '01 · WALKAROUND',
+          title: 'Airframe, Cloud Heartbeat & Windows Installer',
+          goal: 'Verify Render + Neon wake up cleanly and ApexSetup-1.0.1.exe fits your laptop screen.',
+          items: [
+            {
+              id: 'ENV-01',
+              severity: 'nogo',
+              title: 'Backend & Neon Database Health Heartbeat',
+              action: 'Open your Render URL + /health in Chrome (e.g. https://apex-backend-xxxx.onrender.com/health).',
+              expected: 'Returns JSON with "status":"ok" and "database":{"status":"connected"}. First wake after 15 min idle may take 30-60s on Free tier.'
+            },
+            {
+              id: 'ENV-02',
+              severity: 'nogo',
+              title: 'Install Latest Signed Installer (ApexSetup-1.0.1.exe)',
+              action: 'Download ApexSetup-1.0.1.exe from apex-downloads Releases, click More Info -> Run Anyway on SmartScreen, and finish setup.',
+              expected: 'Installs cleanly, creates Desktop shortcut, and launches Apex.exe without missing DLL errors.'
+            },
+            {
+              id: 'ENV-03',
+              severity: 'nogo',
+              title: 'Windows Resize, Maximize & Laptop DPI Fit',
+              action: 'Click the Maximize button, drag window corners smaller/larger, and press Win+Up/Down on a 125% or 150% scaled laptop.',
+              expected: 'Login screen fits cleanly inside the monitor without clipping edges or causing yellow overflow stripes.'
+            },
+            {
+              id: 'ENV-04',
+              severity: 'advisory',
+              title: 'Keep Production Clean (Test Company or Neon Dev Branch)',
+              action: 'Decide before testing: either test inside a dedicated "Demo Test Cafe" tenant or branch Neon via neon checkout dev --create.',
+              expected: 'Your test invoices and dummy stock never mix with a real customer company later.'
+            }
+          ]
+        },
+        {
+          id: 'phase-2',
+          code: '02 · IGNITION',
+          title: 'Registration, Sign-In, Validation & Persistent Session',
+          goal: 'Verify tenant creation, readable 400 validation errors, immediate Owner permissions, and DPAPI token persistence.',
+          items: [
+            {
+              id: 'AUTH-01',
+              severity: 'nogo',
+              title: 'Readable Validation Errors (400 instead of 500)',
+              action: 'In Register Business, type a 1-character password or malformed email and click Create Company & Launch Apex.',
+              expected: 'Displays exact field error (e.g. "Password must be at least 8 characters"), NOT "An unexpected internal error occurred."'
+            },
+            {
+              id: 'AUTH-02',
+              severity: 'nogo',
+              title: 'Create New Bahrain Company & Owner Account',
+              action: 'Register a complete company (Name, optional CR/VAT, Owner Name, Email, 8+ char Password).',
+              expected: 'Logs straight into Dashboard with all 40 Owner permissions active immediately (no re-login required).'
+            },
+            {
+              id: 'AUTH-03',
+              severity: 'nogo',
+              title: 'Session Persistence Across App Restart (DPAPI)',
+              action: 'Close Apex.exe completely, reopen it from the Desktop shortcut.',
+              expected: 'Restores your authenticated session automatically to Dashboard without asking you to sign in again.'
+            },
+            {
+              id: 'AUTH-04',
+              severity: 'nogo',
+              title: 'Sign Out & Invalid Password Rejection',
+              action: 'Log out, try signing back in with a wrong password, then sign in with the right password.',
+              expected: 'Wrong password is rejected clearly; valid password logs in and refreshes /auth/me + /auth/company.'
+            },
+            {
+              id: 'AUTH-05',
+              severity: 'advisory',
+              title: 'Server URL Drawer & Display Overflow',
+              action: 'Expand and inspect the "Server URL (...)" toggle at the bottom of the Auth screen.',
+              expected: 'Long Render URL truncates cleanly with ellipsis without overflowing horizontally.'
+            }
+          ]
+        },
+        {
+          id: 'phase-3',
+          code: '03 · CREW & SEALS',
+          title: 'RBAC Roles, Invites, Multi-Tenant Firewall & TOTP 2FA',
+          goal: 'Verify cashiers cannot access financial reports, tenants are strictly isolated, and 2FA blocks unauthorized logins.',
+          items: [
+            {
+              id: 'SEC-01',
+              severity: 'nogo',
+              title: 'Invite Staff & Accept Invite Flow',
+              action: 'In Staff/Members, invite a new email with the Cashier role -> copy invite token -> log out -> use Accept Invite tab.',
+              expected: 'Account activates cleanly and signs in only as Cashier (existing-user invites require credential proof).'
+            },
+            {
+              id: 'SEC-02',
+              severity: 'nogo',
+              title: 'Cashier RBAC Permission Boundary (Least Privilege)',
+              action: 'While logged in as Cashier, try viewing Accounting reports, Chart of Accounts edits, Company Settings, or Roles.',
+              expected: 'Restricted sections are blocked/hidden in UI and rejected by backend (403 Forbidden).'
+            },
+            {
+              id: 'SEC-03',
+              severity: 'nogo',
+              title: 'System Roles Immutability + Custom Role Creation',
+              action: 'As Owner, try editing or deleting system roles (Owner, Cashier, Accountant), then create and delete a custom role.',
+              expected: 'System roles are protected from edit/delete; custom roles save and apply permissions immediately.'
+            },
+            {
+              id: 'SEC-04',
+              severity: 'nogo',
+              title: 'Multi-Tenant Isolation Firewall (Zero Data Leak)',
+              action: 'Register a second test shop ("Shop B"). Compare Products, Customers, Sales, and Accounts against Shop A.',
+              expected: 'Shop B sees ZERO records from Shop A; every list starts completely clean.'
+            },
+            {
+              id: 'SEC-05',
+              severity: 'nogo',
+              title: 'TOTP Two-Factor Authentication (2FA) Enforcement',
+              action: 'In User Settings, enable MFA -> scan QR in Google Authenticator/Authy -> verify 6-digit code -> log out & log in.',
+              expected: 'Login fails without the current 6-digit code and succeeds when entered; rotating MFA requires current TOTP.'
+            },
+            {
+              id: 'SEC-06',
+              severity: 'advisory',
+              title: 'Activity Logs & Offline JSON Ledger Backup',
+              action: 'Open Activity Logs (Audit Trail) and click Export Audit Trail; also click Export Offline JSON Ledger Backup in Settings.',
+              expected: 'Shows timestamped actions (registration, login, sales, role changes) and writes a valid JSON backup file.'
+            }
+          ]
+        },
+        {
+          id: 'phase-4',
+          code: '04 · CARGO',
+          title: 'Inventory Catalog, Suppliers & Stock Movements',
+          goal: 'Verify SKUs, barcodes, 3-decimal BHD pricing, 10% VAT rates, and stock ledger integrity.',
+          items: [
+            {
+              id: 'INV-01',
+              severity: 'nogo',
+              title: 'Create Product Categories & Items (3-Decimal BHD)',
+              action: 'Add a category and 3+ products with SKUs, barcodes, purchase cost (e.g. 1.250 BHD), selling price (e.g. 2.750 BHD), and reorder thresholds.',
+              expected: 'Prices format strictly to 3 decimals (0.000 BHD); duplicate SKU or barcode within the same shop is rejected.'
+            },
+            {
+              id: 'INV-02',
+              severity: 'nogo',
+              title: 'Create Supplier Directory Entry',
+              action: 'Add a supplier with phone/email/address in Inventory -> Suppliers.',
+              expected: 'Supplier saves cleanly and appears in Purchase Bill supplier picker.'
+            },
+            {
+              id: 'INV-03',
+              severity: 'nogo',
+              title: 'Manual Stock Adjustment & Movement Ledger',
+              action: 'Record a positive stock count adjustment and a waste/negative adjustment; inspect Stock Movements.',
+              expected: 'Product quantity updates atomically and Stock Movements shows before/after delta with user attribution.'
+            },
+            {
+              id: 'INV-04',
+              severity: 'advisory',
+              title: 'Low-Stock Alert Threshold',
+              action: 'Adjust or sell an item down to or below its reorder threshold, then check Dashboard / Low Stock.',
+              expected: 'Item appears in low-stock alerts accurately.'
+            }
+          ]
+        },
+        {
+          id: 'phase-5',
+          code: '05 · FUEL',
+          title: 'Purchases (AVCO Costing) & Operational Expenses',
+          goal: 'Verify supplier bills recalculate AVCO stock cost, block overpayments, and post balanced accounting entries.',
+          items: [
+            {
+              id: 'PUR-01',
+              severity: 'nogo',
+              title: 'Purchase Bill & AVCO Moving-Average Recalculation',
+              action: 'Record a Purchase Bill for an existing product at a DIFFERENT unit cost than initial stock (e.g., 10 units @ 1.000 + 10 units @ 2.000).',
+              expected: 'Stock increases to 20 and product AVCO unit cost recalculates accurately to 1.500 BHD; AP/Inventory journal entry posts.'
+            },
+            {
+              id: 'PUR-02',
+              severity: 'nogo',
+              title: 'Pay Supplier Bill & Overpayment Guard',
+              action: 'Attempt to pay MORE than the unpaid bill balance first, then pay the exact remaining amount from Cash or Bank.',
+              expected: 'Overpayment is blocked cleanly; valid payment marks bill PAID and posts AP debit / Cash-Bank credit.'
+            },
+            {
+              id: 'EXP-01',
+              severity: 'nogo',
+              title: 'Expense Category & Direct Operational Expense',
+              action: 'Create an expense category linked to an expense account (e.g. 6010 Rent), then record an operational expense.',
+              expected: 'Expense saves cleanly and posts balanced debit (Expense) / credit (Cash/Bank) journal entry.'
+            },
+            {
+              id: 'EXP-02',
+              severity: 'advisory',
+              title: 'Recurring Expense Schedule & Process Due',
+              action: 'Create a recurring expense, toggle pause/resume, and trigger Process Due.',
+              expected: 'Due recurring expenses post cleanly once without duplicating.'
+            }
+          ]
+        },
+        {
+          id: 'phase-6',
+          code: '06 · RUNWAY POS',
+          title: 'Point of Sale Register Shifts, Checkouts & Refunds',
+          goal: 'Verify every cashier action: shift open, barcode scan, split payments, 10% VAT rounding, idempotency, refunds, and drawer close.',
+          items: [
+            {
+              id: 'POS-01',
+              severity: 'nogo',
+              title: 'Open Register Shift with Opening Float',
+              action: 'Open POS screen -> start a shift with opening cash (e.g. 50.000 BHD).',
+              expected: 'Shift opens with ACTIVE status; double-opening two shifts simultaneously on the same cashier is prevented.'
+            },
+            {
+              id: 'POS-02',
+              severity: 'nogo',
+              title: 'Cart Operations, Duplicate SKU Guard & 10% VAT Math',
+              action: 'Add the same item twice (via barcode or click), apply a discount, and check subtotal, 10% VAT, and total in BHD.',
+              expected: 'Quantities merge cleanly, totals stay ROUND_HALF_UP to 3 decimals, and duplicate SKUs cannot bypass stock limit.'
+            },
+            {
+              id: 'POS-03',
+              severity: 'nogo',
+              title: 'Single & Split Payment Checkout (Cash + Card + BenefitPay)',
+              action: 'Complete one Cash sale and one Split Payment sale (part Cash + part Card/BenefitPay).',
+              expected: 'Receipt shows SALE-... sequence, stock deducts accurately, and COGS + Revenue + VAT Output journals post balanced.'
+            },
+            {
+              id: 'POS-04',
+              severity: 'nogo',
+              title: 'Price Override Permission & Idempotency Double-Click Guard',
+              action: 'Test price override as Owner vs Cashier; click Complete Checkout quickly.',
+              expected: 'Cashier without sales.price_override cannot alter unit price; duplicate retry with same idempotency key never charges twice.'
+            },
+            {
+              id: 'POS-05',
+              severity: 'nogo',
+              title: 'Void / Refund Sale Reversal',
+              action: 'Open a completed sale from sales history and issue a refund / void.',
+              expected: 'Stock restores and reversing accounting entries post cleanly without deleting historical audit trail.'
+            },
+            {
+              id: 'POS-06',
+              severity: 'nogo',
+              title: 'Close POS Shift & Drawer Cash Reconciliation',
+              action: 'Close shift by entering an intentionally slightly different counted cash amount (e.g. off by 0.500 BHD).',
+              expected: 'Displays expected vs counted cash variance clearly and locks closed shift from new sales.'
+            }
+          ]
+        },
+        {
+          id: 'phase-7',
+          code: '07 · INVOICING',
+          title: 'Customers & Bahrain NBR Tax Invoices',
+          goal: 'Verify customer records, gapless INV- numbering, status transitions, and cancellation protections.',
+          items: [
+            {
+              id: 'B2B-01',
+              severity: 'nogo',
+              title: 'Customer Directory & Tax Invoice Issuance',
+              action: 'Create a customer, draft a B2B invoice with 10% VAT lines, then issue it.',
+              expected: 'Assigns sequential INV-YYYY-0001 number and posts AR / Revenue / VAT Output ledger entry.'
+            },
+            {
+              id: 'B2B-02',
+              severity: 'nogo',
+              title: 'Invoice Overpayment & Cancelled-Edit Guard',
+              action: 'Test cancelling an unpaid invoice and trying to edit it afterward; test paying over invoice total on another.',
+              expected: 'Overpayments above total are rejected; cancelled invoices reject further status/content edits.'
+            }
+          ]
+        },
+        {
+          id: 'phase-8',
+          code: '08 · INSTRUMENTS',
+          title: 'Double-Entry Accounting, Triggers & Financial Reports',
+          goal: 'Verify Bahrain Chart of Accounts, DB balance trigger, audit snapshots, and mathematical equality across all statements.',
+          items: [
+            {
+              id: 'ACC-01',
+              severity: 'nogo',
+              title: 'Standard 19 Bahrain Accounts & Custom Sub-Account',
+              action: 'Inspect Chart of Accounts (1010 Cash, 1020 Bank, 2100/2110 VAT, 4010 Revenue, 5010 COGS, etc.) and add a custom account.',
+              expected: 'System accounts are intact; custom sub-account saves cleanly and appears in selectors.'
+            },
+            {
+              id: 'ACC-02',
+              severity: 'nogo',
+              title: 'Manual Journal Balance Invariant (Debits == Credits)',
+              action: 'Try posting an UNBALANCED manual journal entry (off by 0.001 BHD), then post a balanced entry.',
+              expected: 'Unbalanced entry is blocked hard; balanced entry posts with JE-... number.'
+            },
+            {
+              id: 'ACC-03',
+              severity: 'nogo',
+              title: 'Edit Posted Journal -> JournalEditAudit Revision Snapshot',
+              action: 'Edit a posted manual journal entry, then inspect its Audit History; also test reversing an entry.',
+              expected: 'Before/After snapshots appear in Journal Audit History; reversal creates opposite balanced entry.'
+            },
+            {
+              id: 'ACC-04',
+              severity: 'nogo',
+              title: 'Internal Liquidity Transfer (Cash <-> Bank)',
+              action: 'Transfer e.g. 25.000 BHD from Cash on Hand (1010) to Bank Account (1020) in Banking.',
+              expected: '1010 drops by 25.000 BHD and 1020 rises by 25.000 BHD with balanced transfer journal.'
+            },
+            {
+              id: 'ACC-05',
+              severity: 'nogo',
+              title: 'Trial Balance, P&L, Balance Sheet & General Ledger Parity',
+              action: 'Open Accounting Reports: check Trial Balance totals, P&L net income, and Balance Sheet (Assets = Liabilities + Equity).',
+              expected: 'Total Debits strictly equal Total Credits to 0.001 BHD; Assets equal Liabilities + Equity; CSV/PDF exports succeed.'
+            }
+          ]
+        },
+        {
+          id: 'phase-9',
+          code: '09 · EMERGENCY',
+          title: 'Cold Starts, Updates, Offline & Failure Drills',
+          goal: 'Verify Apex degrades gracefully when Wi-Fi drops, Render sleeps, or a newer update is published.',
+          items: [
+            {
+              id: 'EMG-01',
+              severity: 'nogo',
+              title: 'Cold-Start Wake Test (After 15+ Min Render Sleep)',
+              action: 'Leave Render & Neon idle for 20 minutes, open Apex.exe and perform a login or dashboard refresh.',
+              expected: 'May pause 30-60s on first wakeup while Render Free spins up, then recovers cleanly without corrupting state.'
+            },
+            {
+              id: 'EMG-02',
+              severity: 'nogo',
+              title: 'Offline / Wi-Fi Drop Recovery Drill',
+              action: 'Temporarily disconnect Wi-Fi, click Refresh or Checkout, then reconnect Wi-Fi and retry.',
+              expected: 'Shows clean connection error message without freezing or crashing Apex.exe; works normally after reconnect.'
+            },
+            {
+              id: 'EMG-03',
+              severity: 'nogo',
+              title: 'Auto-Updater Verification (1.0.0 -> 1.0.1 Ed25519 Check)',
+              action: 'Open an older 1.0.0 build after publishing 1.0.1 (or check Settings update status).',
+              expected: 'Detects 1.0.1 via /api/v1/releases/latest, verifies Ed25519 signature, and presents update banner cleanly.'
+            }
+          ]
+        },
+        {
+          id: 'phase-10',
+          code: '10 · TAKEOFF',
+          title: 'Pre-Customer #1 Launch Gates (Phase 1 Readiness)',
+          goal: 'Final commercial switch-over right before handing ApexSetup to your first paying Bahrain business.',
+          items: [
+            {
+              id: 'OPS-01',
+              severity: 'nogo',
+              title: 'Upgrade Render Backend: Free ($0) -> Starter ($7/mo)',
+              action: 'In Render Dashboard -> apex-backend -> Instance Type -> switch to Starter ($7/mo).',
+              expected: 'Eliminates 15-minute idle sleep completely; zero URL changes and zero shop reinstalls.'
+            },
+            {
+              id: 'OPS-02',
+              severity: 'advisory',
+              title: 'Attach Custom API Domain Before Multi-Shop Rollout',
+              action: 'Point e.g. api.yourdomain.com to Render and bake it into APEX_API_BASE_URL before scaling past Shop #1.',
+              expected: 'Lets you move backends (e.g. Render -> Railway in Phase 2) via DNS without customer app reinstalls.'
+            },
+            {
+              id: 'OPS-03',
+              severity: 'advisory',
+              title: 'Verify Clean Customer Onboarding & Backups',
+              action: 'Ensure PlatformAdmin credentials, Obsidian secrets backup, and GitHub Actions tokens are stored safely.',
+              expected: 'All systems GO—cleared for commercial Customer #1 launch!'
+            }
+          ]
+        }
+      ];
+
+      var STORAGE_KEY = 'apex-preflight-checklist-v1';
+      var THEME_KEY = 'apex-preflight-color-scheme';
+      var activeFilter = 'all';
+      var searchQuery = '';
+      var wasCleared = false;
+
+      var state = loadState();
+
+      var phasesContainer = document.getElementById('phasesContainer');
+      var phaseNavList = document.getElementById('phaseNavList');
+      var overallProgress = document.getElementById('overallProgress');
+      var telemetryText = document.getElementById('telemetryText');
+      var readinessBadge = document.getElementById('readinessBadge');
+      var lastSavedText = document.getElementById('lastSavedText');
+      var liveAnnouncer = document.getElementById('liveAnnouncer');
+      var searchInput = document.getElementById('searchFilter');
+      var resetDialog = document.getElementById('resetDialog');
+      var openResetBtn = document.getElementById('openResetBtn');
+      var exportReportBtn = document.getElementById('exportReportBtn');
+      var printChecklistBtn = document.getElementById('printChecklistBtn');
+      var metaInputs = document.querySelectorAll('[data-meta]');
+      var filterButtons = document.querySelectorAll('.filter-btn');
+      var themeButtons = document.querySelectorAll('[data-theme-choice]');
+
+      function defaultState() {
+        return {
+          checks: {},
+          notes: {},
+          meta: {
+            pilotName: '',
+            buildVersion: 'ApexSetup-1.0.1.exe',
+            testCompany: ''
+          }
+        };
+      }
+
+      function loadState() {
+        try {
+          var raw = localStorage.getItem(STORAGE_KEY);
+          if (!raw) return defaultState();
+          var parsed = JSON.parse(raw);
+          return {
+            checks: parsed.checks && typeof parsed.checks === 'object' ? parsed.checks : {},
+            notes: parsed.notes && typeof parsed.notes === 'object' ? parsed.notes : {},
+            meta: Object.assign(defaultState().meta, parsed.meta || {})
+          };
+        } catch (_) {
+          return defaultState();
+        }
+      }
+
+      function saveState(reason) {
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+          var now = new Date();
+          lastSavedText.textContent = (reason || 'Saved') + ' at ' + now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        } catch (_) {
+          lastSavedText.textContent = 'Browser storage unavailable — changes apply to this session only.';
+        }
+      }
+
+      function announce(msg) {
+        liveAnnouncer.textContent = '';
+        setTimeout(function () {
+          liveAnnouncer.textContent = msg;
+        }, 30);
+      }
+
+      function buildChecklistDom() {
+        var navFrag = document.createDocumentFragment();
+        var bodyFrag = document.createDocumentFragment();
+
+        CHECKLIST_PHASES.forEach(function (phase) {
+          var li = document.createElement('li');
+          var link = document.createElement('a');
+          link.href = '#' + phase.id;
+          var labelSpan = document.createElement('span');
+          labelSpan.textContent = phase.code.replace(/^0?/, '');
+          var countSpan = document.createElement('span');
+          countSpan.className = 'phase-nav-count';
+          countSpan.id = 'nav-count-' + phase.id;
+          link.appendChild(labelSpan);
+          link.appendChild(countSpan);
+          li.appendChild(link);
+          navFrag.appendChild(li);
+
+          var section = document.createElement('section');
+          section.className = 'phase-card';
+          section.id = phase.id;
+          section.setAttribute('aria-labelledby', phase.id + '-heading');
+
+          var header = document.createElement('div');
+          header.className = 'phase-header';
+
+          var titleCol = document.createElement('div');
+          var titleWrap = document.createElement('div');
+          titleWrap.className = 'phase-title-wrap';
+          var code = document.createElement('span');
+          code.className = 'phase-code';
+          code.textContent = phase.code;
+          var h2 = document.createElement('h2');
+          h2.id = phase.id + '-heading';
+          h2.textContent = phase.title;
+          titleWrap.appendChild(code);
+          titleWrap.appendChild(h2);
+
+          var goal = document.createElement('p');
+          goal.className = 'phase-goal';
+          goal.textContent = phase.goal;
+
+          titleCol.appendChild(titleWrap);
+          titleCol.appendChild(goal);
+
+          var phaseBadge = document.createElement('span');
+          phaseBadge.className = 'phase-nav-count';
+          phaseBadge.id = 'card-count-' + phase.id;
+
+          header.appendChild(titleCol);
+          header.appendChild(phaseBadge);
+          section.appendChild(header);
+
+          var listWrap = document.createElement('div');
+          listWrap.className = 'check-list';
+
+          phase.items.forEach(function (item) {
+            var checked = Boolean(state.checks[item.id]);
+            var row = document.createElement('article');
+            row.className = 'check-row' + (checked ? ' is-checked' : '');
+            row.dataset.itemId = item.id;
+            row.dataset.severity = item.severity;
+            row.dataset.searchText = [item.id, item.title, item.action, item.expected, phase.title].join(' ').toLowerCase();
+
+            var inputId = 'chk-' + item.id;
+            var noteId = 'note-' + item.id;
+
+            var labelWrap = document.createElement('label');
+            labelWrap.className = 'check-label-wrap';
+            labelWrap.setAttribute('for', inputId);
+
+            var checkbox = document.createElement('input');
+            checkbox.type = 'checkbox';
+            checkbox.id = inputId;
+            checkbox.className = 'check-input';
+            checkbox.checked = checked;
+            checkbox.setAttribute('aria-label', item.id + ': ' + item.title);
+
+            var fallbackBox = document.createElement('span');
+            fallbackBox.setAttribute('aria-hidden', 'true');
+
+            labelWrap.appendChild(checkbox);
+            labelWrap.appendChild(fallbackBox);
+
+            var body = document.createElement('div');
+            body.className = 'check-body';
+
+            var top = document.createElement('div');
+            top.className = 'check-top';
+
+            var idCode = document.createElement('span');
+            idCode.className = 'item-id';
+            idCode.textContent = item.id;
+
+            var titleLabel = document.createElement('label');
+            titleLabel.className = 'check-title';
+            titleLabel.setAttribute('for', inputId);
+            titleLabel.textContent = item.title;
+
+            var sev = document.createElement('span');
+            sev.className = 'sev-badge ' + (item.severity === 'nogo' ? 'sev-nogo' : 'sev-advisory');
+            sev.textContent = item.severity === 'nogo' ? 'NO-GO Blocker' : 'Advisory';
+
+            top.appendChild(idCode);
+            top.appendChild(titleLabel);
+            top.appendChild(sev);
+
+            var steps = document.createElement('div');
+            steps.className = 'check-steps';
+
+            var actionBox = document.createElement('div');
+            actionBox.className = 'step-box';
+            var actionLabel = document.createElement('strong');
+            actionLabel.textContent = 'Pilot Action';
+            actionBox.appendChild(actionLabel);
+            actionBox.appendChild(document.createTextNode(item.action));
+
+            var expectedBox = document.createElement('div');
+            expectedBox.className = 'step-box';
+            var expectedLabel = document.createElement('strong');
+            expectedLabel.textContent = 'Expected Gauge Reading';
+            expectedBox.appendChild(expectedLabel);
+            expectedBox.appendChild(document.createTextNode(item.expected));
+
+            steps.appendChild(actionBox);
+            steps.appendChild(expectedBox);
+
+            var noteRow = document.createElement('div');
+            noteRow.className = 'note-row';
+            var noteLabel = document.createElement('label');
+            noteLabel.className = 'visually-hidden';
+            noteLabel.setAttribute('for', noteId);
+            noteLabel.textContent = 'Flight note for ' + item.id;
+
+            var noteInput = document.createElement('input');
+            noteInput.type = 'text';
+            noteInput.id = noteId;
+            noteInput.className = 'note-input';
+            noteInput.placeholder = 'Optional pilot note / bug observed...';
+            noteInput.value = state.notes[item.id] || '';
+            noteInput.setAttribute('value', noteInput.value);
+
+            noteRow.appendChild(noteLabel);
+            noteRow.appendChild(noteInput);
+
+            body.appendChild(top);
+            body.appendChild(steps);
+            body.appendChild(noteRow);
+
+            row.appendChild(labelWrap);
+            row.appendChild(body);
+            listWrap.appendChild(row);
+          });
+
+          section.appendChild(listWrap);
+          bodyFrag.appendChild(section);
+        });
+
+        phaseNavList.appendChild(navFrag);
+        phasesContainer.appendChild(bodyFrag);
+      }
+
+      function updateTelemetryAndFilters() {
+        var total = 0;
+        var done = 0;
+        var blockersRemaining = 0;
+
+        CHECKLIST_PHASES.forEach(function (phase) {
+          var phaseTotal = phase.items.length;
+          var phaseDone = 0;
+          var visibleCount = 0;
+
+          var section = document.getElementById(phase.id);
+          phase.items.forEach(function (item) {
+            total += 1;
+            var isDone = Boolean(state.checks[item.id]);
+            if (isDone) {
+              done += 1;
+              phaseDone += 1;
+            } else if (item.severity === 'nogo') {
+              blockersRemaining += 1;
+            }
+
+            var row = section.querySelector('[data-item-id="' + item.id + '"]');
+            row.classList.toggle('is-checked', isDone);
+            var cb = row.querySelector('.check-input');
+            if (cb.checked !== isDone) cb.checked = isDone;
+
+            var matchesFilter =
+              activeFilter === 'all' ||
+              (activeFilter === 'remaining' && !isDone) ||
+              (activeFilter === 'done' && isDone) ||
+              (activeFilter === 'nogo' && item.severity === 'nogo' && !isDone);
+
+            var matchesSearch = !searchQuery || row.dataset.searchText.indexOf(searchQuery) !== -1;
+            var visible = matchesFilter && matchesSearch;
+            row.hidden = !visible;
+            if (visible) visibleCount += 1;
+          });
+
+          section.hidden = visibleCount === 0;
+          var countText = phaseDone + '/' + phaseTotal;
+          var navCount = document.getElementById('nav-count-' + phase.id);
+          var cardCount = document.getElementById('card-count-' + phase.id);
+          navCount.textContent = countText;
+          cardCount.textContent = countText + ' Done';
+          navCount.classList.toggle('phase-complete', phaseDone === phaseTotal);
+          cardCount.classList.toggle('phase-complete', phaseDone === phaseTotal);
+        });
+
+        var pct = total > 0 ? Math.round((done / total) * 100) : 0;
+        overallProgress.value = pct;
+        overallProgress.textContent = pct + '%';
+        telemetryText.textContent = done + ' / ' + total + ' Checks (' + blockersRemaining + ' NO-GO left)';
+
+        readinessBadge.classList.remove('is-cleared', 'has-blockers');
+        if (done === total && total > 0) {
+          readinessBadge.textContent = 'CLEARED FOR TAKEOFF (100%)';
+          readinessBadge.classList.add('is-cleared');
+          if (!wasCleared) {
+            wasCleared = true;
+            announce('All ' + total + ' pre-flight checks complete. Cleared for takeoff.');
+          }
+        } else if (blockersRemaining > 0) {
+          readinessBadge.textContent = 'NO-GO — ' + blockersRemaining + ' BLOCKERS LEFT';
+          readinessBadge.classList.add('has-blockers');
+          wasCleared = false;
+        } else {
+          readinessBadge.textContent = 'ADVISORIES ONLY LEFT (' + pct + '%)';
+          wasCleared = false;
+        }
+      }
+
+      function syncThemeUi() {
+        var stored = null;
+        try {
+          stored = localStorage.getItem(THEME_KEY);
+        } catch (_) {}
+        var current = (stored === 'light' || stored === 'dark') ? stored : 'system';
+        document.querySelector('meta[name="color-scheme"]').content = current === 'system' ? 'light dark' : current;
+        themeButtons.forEach(function (btn) {
+          btn.setAttribute('aria-pressed', btn.dataset.themeChoice === current ? 'true' : 'false');
+        });
+      }
+
+      themeButtons.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var choice = btn.dataset.themeChoice;
+          try {
+            if (choice === 'system') {
+              localStorage.removeItem(THEME_KEY);
+            } else {
+              localStorage.setItem(THEME_KEY, choice);
+            }
+          } catch (_) {}
+          syncThemeUi();
+        });
+      });
+
+      window.addEventListener('storage', function (e) {
+        if (e.key === THEME_KEY) syncThemeUi();
+        if (e.key === STORAGE_KEY) {
+          state = loadState();
+          metaInputs.forEach(function (inp) {
+            inp.value = state.meta[inp.dataset.meta] || '';
+          });
+          updateTelemetryAndFilters();
+        }
+      });
+
+      metaInputs.forEach(function (input) {
+        input.value = state.meta[input.dataset.meta] || '';
+        input.addEventListener('input', function () {
+          state.meta[input.dataset.meta] = input.value;
+          saveState('Updated flight log');
+        });
+      });
+
+      phasesContainer.addEventListener('change', function (e) {
+        var target = e.target;
+        if (!target.classList.contains('check-input')) return;
+        var row = target.closest('[data-item-id]');
+        if (!row) return;
+        state.checks[row.dataset.itemId] = target.checked;
+        saveState('Checked ' + row.dataset.itemId);
+        updateTelemetryAndFilters();
+      });
+
+      phasesContainer.addEventListener('input', function (e) {
+        var target = e.target;
+        if (!target.classList.contains('note-input')) return;
+        var row = target.closest('[data-item-id]');
+        if (!row) return;
+        var val = target.value;
+        target.setAttribute('value', val);
+        if (val.trim()) {
+          state.notes[row.dataset.itemId] = val;
+        } else {
+          delete state.notes[row.dataset.itemId];
+        }
+        saveState('Saved note');
+      });
+
+      filterButtons.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          activeFilter = btn.dataset.filter;
+          filterButtons.forEach(function (b) {
+            b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+          });
+          updateTelemetryAndFilters();
+        });
+      });
+
+      searchInput.addEventListener('input', function () {
+        searchQuery = searchInput.value.trim().toLowerCase();
+        updateTelemetryAndFilters();
+      });
+
+      if (!('commandForElement' in HTMLButtonElement.prototype)) {
+        openResetBtn.addEventListener('click', function () {
+          resetDialog.showModal();
+        });
+      }
+
+      resetDialog.addEventListener('close', function () {
+        var action = resetDialog.returnValue;
+        resetDialog.returnValue = '';
+        if (action === 'confirm') {
+          state.checks = {};
+          state.notes = {};
+          phasesContainer.querySelectorAll('.note-input').forEach(function (inp) {
+            inp.value = '';
+            inp.setAttribute('value', '');
+          });
+          saveState('Reset checklist');
+          updateTelemetryAndFilters();
+          announce('All pre-flight checks and notes cleared.');
+        }
+      });
+
+      exportReportBtn.addEventListener('click', function () {
+        var lines = [
+          'APEX FINANCIAL OS V1 — PILOT PRE-FLIGHT LOG',
+          '==========================================',
+          'Date: ' + new Date().toISOString(),
+          'Test Pilot: ' + (state.meta.pilotName || 'Unspecified'),
+          'Build: ' + (state.meta.buildVersion || 'Unspecified'),
+          'Company / Branch: ' + (state.meta.testCompany || 'Unspecified'),
+          'Status: ' + readinessBadge.textContent + ' (' + telemetryText.textContent + ')',
+          ''
+        ];
+        CHECKLIST_PHASES.forEach(function (phase) {
+          lines.push('--- ' + phase.code + ': ' + phase.title + ' ---');
+          phase.items.forEach(function (item) {
+            var mark = state.checks[item.id] ? '[PASS]' : '[    ]';
+            var note = state.notes[item.id] ? ' | Note: ' + state.notes[item.id] : '';
+            lines.push(mark + ' ' + item.id + ' (' + item.severity.toUpperCase() + ') — ' + item.title + note);
+          });
+          lines.push('');
+        });
+        var blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement('a');
+        a.href = url;
+        a.download = 'apex-preflight-log-' + new Date().toISOString().slice(0, 10) + '.txt';
+        a.click();
+        setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+        announce('Flight log exported.');
+      });
+
+      printChecklistBtn.addEventListener('click', function () {
+        window.print();
+      });
+
+      buildChecklistDom();
+      syncThemeUi();
+      updateTelemetryAndFilters();
+    })();
+  </script>
+</body>
+</html>

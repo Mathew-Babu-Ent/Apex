@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { InvoiceStatus } from '@prisma/client';
 
+export const customerCategorySchema = z.enum(['CUSTOMER', 'CORPORATE', 'TAB']);
+
 export const invoiceLineSchema = z.object({
   productId: z.string().uuid().optional(),
   description: z.string().min(2, 'Description must be at least 2 characters'),
@@ -9,8 +11,19 @@ export const invoiceLineSchema = z.object({
   taxRate: z.number().min(0).max(1).default(0.10), // 10% Bahrain standard VAT
 });
 
+export const inlineCustomerSchema = z.object({
+  name: z.string().trim().min(2, 'Customer name must be at least 2 characters'),
+  category: customerCategorySchema.default('CUSTOMER'),
+  email: z.string().email().optional().nullable().or(z.literal('')),
+  phone: z.string().optional().nullable(),
+  crNumber: z.string().optional().nullable(),
+  vatNumber: z.string().optional().nullable(),
+  address: z.string().optional().nullable(),
+});
+
 export const createInvoiceSchema = z.object({
-  customerId: z.string().uuid('Customer ID is required'),
+  customerId: z.string().uuid().optional().nullable(),
+  inlineCustomer: inlineCustomerSchema.optional(),
   saleId: z.string().uuid().optional(),
   dueDate: z.string().datetime().or(z.string().regex(/^\d{4}-\d{2}-\d{2}$/)),
   lines: z.array(invoiceLineSchema).min(1, 'Invoice must have at least one line item'),
@@ -22,17 +35,36 @@ export type CreateInvoiceInput = z.infer<typeof createInvoiceSchema>;
 export const updateInvoiceStatusSchema = z.object({
   status: z.nativeEnum(InvoiceStatus),
   amountPaid: z.number().min(0).optional(),
+  paymentMethod: z.enum(['CASH', 'BANK']).default('BANK'),
 });
 
 export type UpdateInvoiceStatusInput = z.infer<typeof updateInvoiceStatusSchema>;
 
 export const createCustomerSchema = z.object({
-  name: z.string().min(2, 'Customer name must be at least 2 characters'),
-  email: z.string().email().optional().nullable(),
+  name: z.string().trim().min(2, 'Customer name must be at least 2 characters'),
+  category: customerCategorySchema.default('CUSTOMER'),
+  email: z.string().email().optional().nullable().or(z.literal('')),
   phone: z.string().optional().nullable(),
   crNumber: z.string().optional().nullable(), // B2B CR
   vatNumber: z.string().optional().nullable(), // B2B VAT
   address: z.string().optional().nullable(),
+  notes: z.string().max(400).optional().nullable(),
+  payablesBalance: z.number().min(0).default(0),
 });
 
 export type CreateCustomerInput = z.infer<typeof createCustomerSchema>;
+
+export const updateCustomerSchema = createCustomerSchema.partial().extend({
+  isActive: z.boolean().optional(),
+});
+
+export type UpdateCustomerInput = z.infer<typeof updateCustomerSchema>;
+
+export const customerTabTransactionSchema = z.object({
+  action: z.enum(['CHARGE', 'COLLECT_PAYMENT', 'ADD_PAYABLE', 'SETTLE_PAYABLE']),
+  amount: z.number().positive('Amount must be greater than zero'),
+  paymentMethod: z.enum(['CASH', 'BANK']).default('CASH'),
+  description: z.string().trim().max(300).optional(),
+});
+
+export type CustomerTabTransactionInput = z.infer<typeof customerTabTransactionSchema>;

@@ -72,7 +72,7 @@ export class AnalyticsService {
           where: {
             journalEntry: {
               companyId,
-              status: 'POSTED',
+              status: { in: ['POSTED', 'REVERSED'] },
             },
           },
         },

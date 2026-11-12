@@ -1,5 +1,5 @@
 import Decimal from 'decimal.js';
-import { Prisma } from '@prisma/client';
+import { AccountCategory, NormalBalance, Prisma } from '@prisma/client';
 import { rawPrisma } from '../../core/database/prisma.client.js';
 import { BadRequestError, NotFoundError } from '../../core/errors/app.error.js';
 import { BHDDecimal } from '../../core/math/decimal.util.js';
@@ -9,14 +9,90 @@ import {
   CreateExpenseCategoryInput,
   CreateExpenseInput,
   CreateRecurringExpenseInput,
+  UpdateExpenseInput,
   UpdateRecurringExpenseInput,
 } from './expenses.schemas.js';
 
 export class ExpensesService {
+  private static readonly DEFAULT_CATEGORY_SPECS = [
+    { name: 'Rent & Lease', accountCode: '6010', accountName: 'Rent Expense' },
+    { name: 'Salaries & Wages', accountCode: '6020', accountName: 'Salaries & Wages' },
+    { name: 'Electricity & Water (EWA)', accountCode: '6030', accountName: 'Electricity & Water (EWA)' },
+    { name: 'Internet & Telecom', accountCode: '6040', accountName: 'Internet & Telecom (Batelco/Zain/stc)' },
+    { name: 'Marketing & Advertising', accountCode: '6050', accountName: 'Marketing & Advertising' },
+    { name: 'Office Supplies', accountCode: '6060', accountName: 'General Office Supplies' },
+    { name: 'Other', accountCode: '6090', accountName: 'Other Expenses' },
+  ] as const;
+
+  private static inferAccountCode(categoryName: string): string {
+    const lower = categoryName.toLowerCase();
+    if (lower.includes('rent') || lower.includes('lease')) return '6010';
+    if (lower.includes('salar') || lower.includes('wage') || lower.includes('payroll')) return '6020';
+    if (lower.includes('electric') || lower.includes('water') || lower.includes('ewa') || lower.includes('util')) return '6030';
+    if (lower.includes('internet') || lower.includes('telecom') || lower.includes('phone')) return '6040';
+    if (lower.includes('market') || lower.includes('advert')) return '6050';
+    if (lower.includes('suppl') || lower.includes('office')) return '6060';
+    return '6090'; // Other Expenses
+  }
+
+  private static async ensureOtherAccountExists(
+    companyId: string,
+    tx: Prisma.TransactionClient | typeof rawPrisma = rawPrisma
+  ) {
+    let otherAcc = await tx.account.findUnique({
+      where: { companyId_code: { companyId, code: '6090' } },
+    });
+    if (!otherAcc) {
+      otherAcc = await tx.account.create({
+        data: {
+          companyId,
+          code: '6090',
+          name: 'Other Expenses',
+          category: AccountCategory.EXPENSE,
+          normalBalance: NormalBalance.DEBIT,
+          isSystem: false,
+        },
+      });
+    }
+    return otherAcc;
+  }
+
   /**
-   * List expense categories for a company.
+   * List expense categories for a company, auto-provisioning default categories and `6090 Other Expenses`.
    */
   static async listCategories(companyId: string) {
+    await this.ensureOtherAccountExists(companyId);
+
+    const existing = await rawPrisma.expenseCategory.findMany({
+      where: { companyId },
+      include: { defaultAccount: true },
+    });
+
+    const existingLower = new Set(existing.map((c) => c.name.trim().toLowerCase()));
+    const missingSpecs = existing.length === 0
+      ? this.DEFAULT_CATEGORY_SPECS
+      : this.DEFAULT_CATEGORY_SPECS.filter((s) => s.name === 'Other' && !existingLower.has('other'));
+
+    if (missingSpecs.length > 0) {
+      const accounts = await rawPrisma.account.findMany({
+        where: {
+          companyId,
+          code: { in: Array.from(new Set(missingSpecs.map((s) => s.accountCode))) },
+        },
+        select: { id: true, code: true },
+      });
+      const accByCode = new Map(accounts.map((a) => [a.code, a.id]));
+
+      await rawPrisma.expenseCategory.createMany({
+        data: missingSpecs.map((spec) => ({
+          companyId,
+          name: spec.name,
+          defaultAccountId: accByCode.get(spec.accountCode),
+        })),
+        skipDuplicates: true,
+      });
+    }
+
     return rawPrisma.expenseCategory.findMany({
       where: { companyId },
       include: {
@@ -30,7 +106,7 @@ export class ExpensesService {
   }
 
   /**
-   * Create an expense category.
+   * Create an expense category with automatic ledger account resolution (`6090 Other Expenses` fallback).
    */
   static async createCategory(companyId: string, input: CreateExpenseCategoryInput) {
     const existing = await rawPrisma.expenseCategory.findUnique({
@@ -41,24 +117,42 @@ export class ExpensesService {
       throw new BadRequestError(`Expense category '${input.name}' already exists.`);
     }
 
-    if (input.defaultAccountId) {
+    let resolvedDefaultAccountId = input.defaultAccountId;
+    if (resolvedDefaultAccountId) {
       await assertTenantOwned(
-        rawPrisma.account.findFirst({ where: { id: input.defaultAccountId, companyId } }),
+        rawPrisma.account.findFirst({ where: { id: resolvedDefaultAccountId, companyId } }),
         'Default Account',
-        input.defaultAccountId
+        resolvedDefaultAccountId
       );
+    } else {
+      const targetCode = this.inferAccountCode(input.name);
+      if (targetCode === '6090') {
+        const otherAcc = await this.ensureOtherAccountExists(companyId);
+        resolvedDefaultAccountId = otherAcc.id;
+      } else {
+        const acc = await rawPrisma.account.findUnique({
+          where: { companyId_code: { companyId, code: targetCode } },
+        });
+        resolvedDefaultAccountId = acc?.id ?? (await this.ensureOtherAccountExists(companyId)).id;
+      }
     }
 
     return rawPrisma.expenseCategory.create({
       data: {
         companyId,
         name: input.name,
-        defaultAccountId: input.defaultAccountId,
+        defaultAccountId: resolvedDefaultAccountId,
       },
       include: {
         defaultAccount: true,
       },
     });
+  }
+
+  private static creditCodeForMethod(method: string): string {
+    if (method === 'BANK_TRANSFER') return '1020';
+    if (method === 'PETTY_CASH') return '1030';
+    return '1010';
   }
 
   /**
@@ -86,20 +180,18 @@ export class ExpensesService {
     const amountDec = BHDDecimal.roundBHD(new Decimal(input.amount));
     const taxDec = BHDDecimal.roundBHD(new Decimal(input.taxAmount ?? 0));
     const totalDec = amountDec.add(taxDec);
-
-    // Resolve credit account (source of funds)
-    let creditAccountCode = '1010'; // Cash
-    if (input.paymentMethod === 'BANK_TRANSFER') {
-      creditAccountCode = '1020'; // Bank
-    } else if (input.paymentMethod === 'PETTY_CASH') {
-      creditAccountCode = '1030'; // Petty cash
-    }
-
-    // Resolve debit account (expense category or fallback 6060)
-    const debitAccountCode = category.defaultAccount?.code || '6060';
+    const creditAccountCode = this.creditCodeForMethod(input.paymentMethod);
 
     return rawPrisma.$transaction(async (tx) => {
-      // 1. Double-Entry Journal Lines
+      let debitAccountCode = category.defaultAccount?.code;
+      if (!debitAccountCode) {
+        const inferred = this.inferAccountCode(category.name);
+        if (inferred === '6090') {
+          await this.ensureOtherAccountExists(companyId, tx);
+        }
+        debitAccountCode = inferred;
+      }
+
       const lines = [
         {
           accountCode: debitAccountCode,
@@ -125,7 +217,6 @@ export class ExpensesService {
         description: `Disbursement via ${input.paymentMethod} for ${category.name}`,
       });
 
-      // Post Journal Entry
       const journalEntry = await JournalService.postEntry(
         {
           companyId,
@@ -138,7 +229,6 @@ export class ExpensesService {
         tx
       );
 
-      // 2. Create Expense Record
       const expense = await tx.expense.create({
         data: {
           companyId,
@@ -152,15 +242,30 @@ export class ExpensesService {
           expenseDate,
           description: input.description,
           receiptUrl: input.receiptUrl,
+          receiptFileName: input.receiptFileName ?? undefined,
+          receiptFileData: input.receiptFileData ?? undefined,
         },
-        include: {
-          category: true,
+        select: {
+          id: true,
+          companyId: true,
+          categoryId: true,
+          supplierId: true,
+          journalEntryId: true,
+          amount: true,
+          taxAmount: true,
+          total: true,
+          paymentMethod: true,
+          expenseDate: true,
+          description: true,
+          receiptUrl: true,
+          receiptFileName: true,
+          createdAt: true,
+          category: { include: { defaultAccount: true } },
           supplier: true,
-          journalEntry: true,
+          journalEntry: { select: { id: true, entryNumber: true, status: true } },
         },
       });
 
-      // 3. Audit Log
       await tx.auditLog.create({
         data: {
           companyId,
@@ -172,16 +277,254 @@ export class ExpensesService {
             categoryName: category.name,
             total: expense.total,
             paymentMethod: expense.paymentMethod,
+            journalEntryNumber: journalEntry.entryNumber,
           },
         },
       });
 
-      return expense;
+      return {
+        ...expense,
+        hasReceipt: Boolean(expense.receiptFileName || expense.receiptUrl),
+      };
     });
   }
 
   /**
-   * List direct expenses with category and date range filters.
+   * Edit an existing expense and synchronize its linked JournalEntry cleanly.
+   */
+  static async editExpense(
+    companyId: string,
+    userId: string,
+    expenseId: string,
+    input: UpdateExpenseInput
+  ) {
+    return rawPrisma.$transaction(async (tx) => {
+      const existing = await tx.expense.findFirst({
+        where: { id: expenseId, companyId },
+        include: {
+          category: { include: { defaultAccount: true } },
+          journalEntry: { include: { lines: { include: { account: true } } } },
+        },
+      });
+      if (!existing) {
+        throw new NotFoundError('Expense', expenseId);
+      }
+
+      let category = existing.category;
+      if (input.categoryId && input.categoryId !== existing.categoryId) {
+        const nextCat = await tx.expenseCategory.findFirst({
+          where: { id: input.categoryId, companyId },
+          include: { defaultAccount: true },
+        });
+        if (!nextCat) throw new NotFoundError('Expense Category', input.categoryId);
+        category = nextCat;
+      }
+
+      const amountDec = BHDDecimal.roundBHD(
+        new Decimal(input.amount ?? existing.amount.toString())
+      );
+      const taxDec = BHDDecimal.roundBHD(
+        new Decimal(input.taxAmount ?? existing.taxAmount.toString())
+      );
+      const totalDec = amountDec.add(taxDec);
+      const paymentMethod = input.paymentMethod ?? existing.paymentMethod;
+      const description = input.description ?? existing.description;
+      const creditAccountCode = this.creditCodeForMethod(paymentMethod);
+      const debitAccountCode =
+        category.defaultAccount?.code ?? this.inferAccountCode(category.name);
+      if (debitAccountCode === '6090') {
+        await this.ensureOtherAccountExists(companyId, tx);
+      }
+
+      if (existing.journalEntry && existing.journalEntry.status === 'POSTED') {
+        const lines = [
+          {
+            accountCode: debitAccountCode,
+            debit: amountDec,
+            credit: new Decimal(0),
+            description: `Expense: ${category.name} - ${description}`,
+          },
+          ...(taxDec.gt(0)
+            ? [
+                {
+                  accountCode: '2110',
+                  debit: taxDec,
+                  credit: new Decimal(0),
+                  description: `VAT 10% on ${category.name}`,
+                },
+              ]
+            : []),
+          {
+            accountCode: creditAccountCode,
+            debit: new Decimal(0),
+            credit: totalDec,
+            description: `Disbursement via ${paymentMethod} for ${category.name}`,
+          },
+        ];
+
+        const codes = Array.from(new Set(lines.map((l) => l.accountCode)));
+        const accs = await tx.account.findMany({
+          where: { companyId, code: { in: codes } },
+        });
+        const accMap = new Map(accs.map((a) => [a.code, a.id]));
+
+        await tx.journalEditAudit.create({
+          data: {
+            journalEntryId: existing.journalEntry.id,
+            editedById: userId,
+            reasonNote: input.reasonNote || 'Expense record edited',
+            previousSnapshot: {
+              description: existing.journalEntry.description,
+              lines: existing.journalEntry.lines.map((l) => ({
+                accountCode: l.account.code,
+                debit: l.debit.toString(),
+                credit: l.credit.toString(),
+              })),
+            },
+            newSnapshot: {
+              description: `Expense: ${category.name} - ${description}`,
+              lines: lines.map((l) => ({
+                accountCode: l.accountCode,
+                debit: l.debit.toString(),
+                credit: l.credit.toString(),
+              })),
+            },
+          },
+        });
+
+        await tx.journalLine.deleteMany({ where: { journalEntryId: existing.journalEntry.id } });
+        await tx.journalEntry.update({
+          where: { id: existing.journalEntry.id },
+          data: {
+            description: `Expense: ${category.name} - ${description}`,
+            lines: {
+              create: lines.map((l) => ({
+                accountId: accMap.get(l.accountCode)!,
+                debit: l.debit.toNumber(),
+                credit: l.credit.toNumber(),
+                description: l.description,
+              })),
+            },
+          },
+        });
+      }
+
+      const updated = await tx.expense.update({
+        where: { id: existing.id },
+        data: {
+          categoryId: category.id,
+          description,
+          amount: amountDec.toNumber(),
+          taxAmount: taxDec.toNumber(),
+          total: totalDec.toNumber(),
+          paymentMethod,
+          ...(input.receiptFileName !== undefined ? { receiptFileName: input.receiptFileName } : {}),
+          ...(input.receiptFileData !== undefined ? { receiptFileData: input.receiptFileData } : {}),
+        },
+        select: {
+          id: true,
+          companyId: true,
+          categoryId: true,
+          supplierId: true,
+          journalEntryId: true,
+          amount: true,
+          taxAmount: true,
+          total: true,
+          paymentMethod: true,
+          expenseDate: true,
+          description: true,
+          receiptUrl: true,
+          receiptFileName: true,
+          createdAt: true,
+          category: { include: { defaultAccount: true } },
+          supplier: true,
+          journalEntry: { select: { id: true, entryNumber: true, status: true } },
+        },
+      });
+
+      return { ...updated, hasReceipt: Boolean(updated.receiptFileName || updated.receiptUrl) };
+    });
+  }
+
+  /**
+   * Delete an expense and post an IFRS-safe compensating REVERSAL JournalEntry inside one transaction.
+   */
+  static async deleteExpense(companyId: string, userId: string, expenseId: string) {
+    return rawPrisma.$transaction(async (tx) => {
+      const existing = await tx.expense.findFirst({
+        where: { id: expenseId, companyId },
+        include: {
+          journalEntry: { include: { lines: { include: { account: true } } } },
+        },
+      });
+      if (!existing) throw new NotFoundError('Expense', expenseId);
+
+      let reversalEntryNumber: string | null = null;
+      if (
+        existing.journalEntry &&
+        existing.journalEntry.status === 'POSTED' &&
+        !existing.journalEntry.reversalPairId
+      ) {
+        const reversalEntry = await JournalService.postEntry(
+          {
+            companyId,
+            userId,
+            description: `REVERSAL of ${existing.journalEntry.entryNumber} (Deleted Expense)`,
+            referenceType: 'REVERSAL',
+            referenceId: existing.journalEntry.id,
+            lines: existing.journalEntry.lines.map((line) => ({
+              accountCode: line.account.code,
+              debit: new Decimal(line.credit.toString()),
+              credit: new Decimal(line.debit.toString()),
+              description: `Reversal of deleted expense (${existing.description})`,
+            })),
+          },
+          tx
+        );
+        reversalEntryNumber = reversalEntry.entryNumber;
+        await tx.journalEntry.update({
+          where: { id: existing.journalEntry.id },
+          data: { status: 'REVERSED', reversedById: userId, reversalPairId: reversalEntry.id },
+        });
+        await tx.journalEntry.update({
+          where: { id: reversalEntry.id },
+          data: { reversalPairId: existing.journalEntry.id },
+        });
+      }
+
+      await tx.expense.delete({ where: { id: existing.id } });
+      await tx.auditLog.create({
+        data: {
+          companyId,
+          userId,
+          action: 'EXPENSE_DELETED',
+          entityType: 'Expense',
+          entityId: existing.id,
+          previousState: { description: existing.description, total: Number(existing.total) },
+          newState: { reversalEntryNumber },
+        },
+      });
+
+      return { deletedId: existing.id, reversalEntryNumber };
+    });
+  }
+
+  static async getExpenseReceipt(companyId: string, expenseId: string) {
+    const expense = await rawPrisma.expense.findFirst({
+      where: { id: expenseId, companyId },
+      select: {
+        id: true,
+        receiptFileName: true,
+        receiptFileData: true,
+        receiptUrl: true,
+      },
+    });
+    if (!expense) throw new NotFoundError('Expense', expenseId);
+    return expense;
+  }
+
+  /**
+   * List direct expenses (omitting heavy base64 attachment payloads for fast table loading).
    */
   static async listExpenses(
     companyId: string,
@@ -214,10 +557,24 @@ export class ExpensesService {
     const [expenses, total] = await Promise.all([
       rawPrisma.expense.findMany({
         where,
-        include: {
-          category: true,
+        select: {
+          id: true,
+          companyId: true,
+          categoryId: true,
+          supplierId: true,
+          journalEntryId: true,
+          amount: true,
+          taxAmount: true,
+          total: true,
+          paymentMethod: true,
+          expenseDate: true,
+          description: true,
+          receiptUrl: true,
+          receiptFileName: true,
+          createdAt: true,
+          category: { include: { defaultAccount: true } },
           supplier: true,
-          journalEntry: true,
+          journalEntry: { select: { id: true, entryNumber: true, status: true } },
         },
         orderBy: { expenseDate: 'desc' },
         take: limit,
@@ -226,7 +583,15 @@ export class ExpensesService {
       rawPrisma.expense.count({ where }),
     ]);
 
-    return { total, limit, offset, expenses };
+    return {
+      total,
+      limit,
+      offset,
+      expenses: expenses.map((e) => ({
+        ...e,
+        hasReceipt: Boolean(e.receiptFileName || e.receiptUrl),
+      })),
+    };
   }
 
   /**
@@ -312,9 +677,6 @@ export class ExpensesService {
     });
   }
 
-  /**
-   * Calculate subsequent due date based on frequency.
-   */
   private static calculateNextDate(current: Date, frequency: string): Date {
     const next = new Date(current.getTime());
     switch (frequency) {
@@ -342,11 +704,9 @@ export class ExpensesService {
 
   /**
    * Automatically process due recurring expenses.
-   * Logs expenses and advances recurring dates.
    */
   static async processDueRecurringExpenses(companyId: string, userId: string) {
     const today = new Date();
-    // End of current day in local/Bahrain time
     today.setHours(23, 59, 59, 999);
 
     const dueList = await rawPrisma.recurringExpense.findMany({
@@ -367,7 +727,6 @@ export class ExpensesService {
       const taxRateDec = new Decimal(rec.taxRate.toString());
       const taxAmountDec = BHDDecimal.roundBHD(amountDec.mul(taxRateDec));
 
-      // Record direct expense
       const expense = await this.createExpense(companyId, userId, {
         categoryId: rec.categoryId,
         description: `[Recurring] ${rec.title}: ${rec.description}`,
@@ -377,7 +736,6 @@ export class ExpensesService {
         expenseDate: rec.nextExpenseDate.toISOString(),
       });
 
-      // Advance schedule
       const nextDate = this.calculateNextDate(rec.nextExpenseDate, rec.frequency);
       await rawPrisma.recurringExpense.update({
         where: { id: rec.id },

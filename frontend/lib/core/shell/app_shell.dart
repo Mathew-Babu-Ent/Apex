@@ -35,38 +35,6 @@ class AppShell extends StatefulWidget {
 class _AppShellState extends State<AppShell> {
   String _activeModuleKey = 'dashboard';
   bool _isSidebarCollapsed = false;
-  int _unreadNotifications = 3;
-
-  final List<_NotificationItem> _notifications = [
-    _NotificationItem(
-      title: 'New POS Sale Completed',
-      subtitle: 'Sale #SALE-1048 for BHD 20.240 by Rashid Salman',
-      time: '5m ago',
-      icon: Icons.check_circle_outline,
-      color: AppColors.success,
-    ),
-    _NotificationItem(
-      title: 'Low Stock Alert',
-      subtitle: 'Artisan Country Sourdough Loaf is down to 4 pcs (Threshold: 8)',
-      time: '25m ago',
-      icon: Icons.warning_amber_outlined,
-      color: AppColors.warning,
-    ),
-    _NotificationItem(
-      title: 'Tax Invoice Overdue',
-      subtitle: 'Invoice #INV-2026-0106 for BHD 1,210.000 is 5 days overdue',
-      time: '2h ago',
-      icon: Icons.error_outline,
-      color: AppColors.danger,
-    ),
-    _NotificationItem(
-      title: 'Manual Journal Posted',
-      subtitle: 'JE-2026-0089 posted and balanced by Sarah Khan',
-      time: '4h ago',
-      icon: Icons.account_balance_outlined,
-      color: AppColors.primaryAccent,
-    ),
-  ];
 
   void _navigateTo(String moduleKey) {
     setState(() {
@@ -74,14 +42,44 @@ class _AppShellState extends State<AppShell> {
     });
   }
 
+  IconData _iconForNotification(String kind) {
+    switch (kind) {
+      case 'reminder':
+        return Icons.event_available_outlined;
+      case 'low_stock':
+        return Icons.warning_amber_outlined;
+      case 'overdue_invoice':
+        return Icons.error_outline;
+      default:
+        return Icons.notifications_outlined;
+    }
+  }
+
+  Color _colorForNotification(String kind) {
+    switch (kind) {
+      case 'reminder':
+        return AppColors.primaryAccent;
+      case 'low_stock':
+        return AppColors.warning;
+      case 'overdue_invoice':
+        return AppColors.danger;
+      default:
+        return AppColors.secondaryText;
+    }
+  }
+
   void _openNotificationsPopup() {
+    final store = ApexScope.of(context).apexStore;
+    final notifications = store.liveNotifications;
+    final unread = store.unreadNotificationCount;
+
     showDialog(
       context: context,
       builder: (ctx) => Dialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
         backgroundColor: AppColors.surface,
         child: Container(
-          width: 440,
+          width: 460,
           padding: const EdgeInsets.all(20),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -95,67 +93,108 @@ class _AppShellState extends State<AppShell> {
                       const Icon(Icons.notifications_active_outlined, size: 20, color: AppColors.primaryAccent),
                       const SizedBox(width: 8),
                       Text('Notifications', style: AppTypography.sectionHeading),
-                      const SizedBox(width: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: AppColors.danger,
-                          borderRadius: BorderRadius.circular(10),
+                      if (unread > 0) ...[
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: AppColors.danger,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Text('$unread', style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)),
                         ),
-                        child: Text('$_unreadNotifications', style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)),
-                      ),
+                      ],
                     ],
                   ),
-                  TextButton(
-                    onPressed: () {
-                      setState(() => _unreadNotifications = 0);
-                      Navigator.pop(ctx);
-                    },
-                    child: Text('Mark all as read', style: AppTypography.metadata.copyWith(color: AppColors.primaryAccent)),
-                  ),
+                  if (unread > 0)
+                    TextButton(
+                      onPressed: () {
+                        store.markAllNotificationsRead();
+                        Navigator.pop(ctx);
+                      },
+                      child: Text('Mark all as read', style: AppTypography.metadata.copyWith(color: AppColors.primaryAccent)),
+                    ),
                 ],
               ),
               const Divider(height: 20, color: AppColors.borderSubtle),
-              SizedBox(
-                height: 280,
-                child: ListView.separated(
-                  itemCount: _notifications.length,
-                  separatorBuilder: (_, _) => const Divider(height: 16, color: AppColors.borderSubtle),
-                  itemBuilder: (context, idx) {
-                    final item = _notifications[idx];
-                    return Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+              if (notifications.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 32),
+                  child: Center(
+                    child: Column(
                       children: [
-                        Container(
-                          padding: const EdgeInsets.all(8),
-                          decoration: BoxDecoration(
-                            color: item.color.withValues(alpha: 0.12),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Icon(item.icon, size: 16, color: item.color),
+                        Icon(Icons.notifications_none_outlined, size: 36, color: AppColors.mutedText),
+                        const SizedBox(height: 10),
+                        Text('No active alerts', style: AppTypography.bodyMedium.copyWith(fontWeight: FontWeight.w600)),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Due purchase reminders, low stock items, and overdue invoices appear here automatically.',
+                          style: AppTypography.metadata,
+                          textAlign: TextAlign.center,
                         ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
+                      ],
+                    ),
+                  ),
+                )
+              else
+                SizedBox(
+                  height: 280,
+                  child: ListView.separated(
+                    itemCount: notifications.length,
+                    separatorBuilder: (_, _) => const Divider(height: 16, color: AppColors.borderSubtle),
+                    itemBuilder: (context, idx) {
+                      final item = notifications[idx];
+                      final color = _colorForNotification(item.kind);
+                      return InkWell(
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          _navigateTo(item.targetModule);
+                        },
+                        borderRadius: BorderRadius.circular(6),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 2),
+                          child: Row(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Row(
-                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                children: [
-                                  Text(item.title, style: AppTypography.bodyMedium.copyWith(fontWeight: FontWeight.w600)),
-                                  Text(item.time, style: AppTypography.metadata),
-                                ],
+                              Container(
+                                padding: const EdgeInsets.all(8),
+                                decoration: BoxDecoration(
+                                  color: color.withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Icon(_iconForNotification(item.kind), size: 16, color: color),
                               ),
-                              const SizedBox(height: 2),
-                              Text(item.subtitle, style: AppTypography.bodySecondary.copyWith(fontSize: 12)),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            item.title,
+                                            style: AppTypography.bodyMedium.copyWith(fontWeight: FontWeight.w600),
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Text(item.timeLabel, style: AppTypography.metadata),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(item.subtitle, style: AppTypography.bodySecondary.copyWith(fontSize: 12)),
+                                  ],
+                                ),
+                              ),
                             ],
                           ),
                         ),
-                      ],
-                    );
-                  },
+                      );
+                    },
+                  ),
                 ),
-              ),
               const SizedBox(height: 8),
               Align(
                 alignment: Alignment.centerRight,
@@ -390,30 +429,35 @@ class _AppShellState extends State<AppShell> {
                 ),
                 const Spacer(),
                 // Notification Button with unread badge
-                Stack(
-                  clipBehavior: Clip.none,
-                  children: [
-                    IconButton(
-                      icon: const Icon(Icons.notifications_outlined, size: 19, color: AppColors.secondaryText),
-                      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                      padding: EdgeInsets.zero,
-                      onPressed: _openNotificationsPopup,
-                      tooltip: 'Notifications',
-                    ),
-                    if (_unreadNotifications > 0)
-                      Positioned(
-                        right: 4,
-                        top: 4,
-                        child: Container(
-                          width: 7,
-                          height: 7,
-                          decoration: const BoxDecoration(
-                            color: AppColors.danger,
-                            shape: BoxShape.circle,
-                          ),
+                Builder(
+                  builder: (context) {
+                    final unread = ApexScope.of(context).apexStore.unreadNotificationCount;
+                    return Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        IconButton(
+                          icon: const Icon(Icons.notifications_outlined, size: 19, color: AppColors.secondaryText),
+                          constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                          padding: EdgeInsets.zero,
+                          onPressed: _openNotificationsPopup,
+                          tooltip: 'Notifications',
                         ),
-                      ),
-                  ],
+                        if (unread > 0)
+                          Positioned(
+                            right: 4,
+                            top: 4,
+                            child: Container(
+                              width: 7,
+                              height: 7,
+                              decoration: const BoxDecoration(
+                                color: AppColors.danger,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                          ),
+                      ],
+                    );
+                  },
                 ),
                 // Collapse Sidebar Button
                 IconButton(
@@ -579,20 +623,4 @@ class _AppShellState extends State<AppShell> {
       ),
     );
   }
-}
-
-class _NotificationItem {
-  final String title;
-  final String subtitle;
-  final String time;
-  final IconData icon;
-  final Color color;
-
-  _NotificationItem({
-    required this.title,
-    required this.subtitle,
-    required this.time,
-    required this.icon,
-    required this.color,
-  });
 }

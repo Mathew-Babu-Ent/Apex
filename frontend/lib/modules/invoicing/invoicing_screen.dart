@@ -1,14 +1,19 @@
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+import '../../core/config/platform_helper.dart';
 import '../../core/models/apex_models.dart';
 import '../../core/services/apex_scope.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_typography.dart';
 import '../../core/utils/currency_formatter.dart';
+import '../../core/utils/receipt_pdf_helper.dart';
 import '../../core/widgets/app_card.dart';
 import '../../core/widgets/status_badge.dart';
 
-/// Invoicing and Document Management Screen adhering to Section 9 of the Blueprint.
-/// Replicates invoice-editor workflow and provides realistic compliant A4 preview.
+/// Unified Invoices & Billing Hub across all 3 invoice streams:
+/// - Sales (POS receipts + B2B Tax Invoices)
+/// - Purchases (Supplier bills + Stock purchase receipts)
+/// - Expenses (Categorized vouchers such as Expenses/Rent & Expenses/Other)
 class InvoicingScreen extends StatefulWidget {
   const InvoicingScreen({super.key});
 
@@ -17,21 +22,19 @@ class InvoicingScreen extends StatefulWidget {
 }
 
 class _InvoicingScreenState extends State<InvoicingScreen> {
+  String _selectedTypeFilter = 'ALL'; // ALL | SALES | PURCHASES | EXPENSES
+
   void _openCreateInvoiceDialog() {
     final store = ApexScope.of(context).apexStore;
-    if (store.customers.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Create a customer first in the Customers tab before issuing an invoice.')),
-      );
-      return;
-    }
     showDialog(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => _CreateInvoiceModal(
-        onInvoiceCreated: (newInv) async {
+        onInvoiceCreated: (newInv, {Map<String, dynamic>? inlineCustomer}) async {
           final res = await store.createInvoice({
-            'customerId': newInv.customerId ?? store.customers.first.id,
+            if (newInv.customerId != null && newInv.customerId!.isNotEmpty)
+              'customerId': newInv.customerId,
+            if (inlineCustomer != null) 'inlineCustomer': inlineCustomer,
             'dueDate': newInv.dueDate.toIso8601String(),
             if (newInv.notes.isNotEmpty) 'notes': newInv.notes,
             'lines': newInv.lines
@@ -46,8 +49,9 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
           if (!mounted) return;
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text(res.success ? 'Tax invoice posted to AR ledger.' : res.message),
+              content: Text(res.message),
               backgroundColor: res.success ? AppColors.success : AppColors.danger,
+              behavior: SnackBarBehavior.floating,
             ),
           );
         },
@@ -57,6 +61,16 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
 
   Future<void> _openEditInvoiceDialog(InvoiceModel invoice) async {
     final store = ApexScope.of(context).apexStore;
+    if (invoice.isReadOnlyEntry || invoice.invoiceType != 'SALES') {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '${invoice.categoryLabel} document ${invoice.invoiceNumber} is managed from its source module.',
+          ),
+        ),
+      );
+      return;
+    }
     if (invoice.status == 'Paid' || invoice.status == 'Cancelled') {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Invoice ${invoice.invoiceNumber} is ${invoice.status} and cannot be modified.')),
@@ -66,44 +80,62 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
 
     final amtCtrl = TextEditingController(text: invoice.balanceDue.toStringAsFixed(3));
     String targetStatus = 'PAID';
+    String paymentMethod = 'BANK';
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Update Status: ${invoice.invoiceNumber}'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            DropdownButtonFormField<String>(
-              initialValue: targetStatus,
-              decoration: const InputDecoration(labelText: 'New Status'),
-              items: const [
-                DropdownMenuItem(value: 'PAID', child: Text('Mark Paid (Collect Full/Partial)')),
-                DropdownMenuItem(value: 'PARTIAL', child: Text('Partial Payment')),
-                DropdownMenuItem(value: 'CANCELLED', child: Text('Cancel Invoice')),
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setModalState) => AlertDialog(
+          title: Text('Update Status: ${invoice.invoiceNumber}'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              DropdownButtonFormField<String>(
+                initialValue: targetStatus,
+                decoration: const InputDecoration(labelText: 'New Status'),
+                items: const [
+                  DropdownMenuItem(value: 'PAID', child: Text('Mark Paid (Collect Payment)')),
+                  DropdownMenuItem(value: 'PARTIALLY_PAID', child: Text('Partial Payment')),
+                  DropdownMenuItem(value: 'CANCELLED', child: Text('Cancel Invoice')),
+                ],
+                onChanged: (v) => setModalState(() => targetStatus = v ?? 'PAID'),
+              ),
+              if (targetStatus != 'CANCELLED') ...[
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  initialValue: paymentMethod,
+                  decoration: const InputDecoration(labelText: 'Received Into Account'),
+                  items: const [
+                    DropdownMenuItem(value: 'BANK', child: Text('Bank Account (1020)')),
+                    DropdownMenuItem(value: 'CASH', child: Text('Cash on Hand (1010)')),
+                  ],
+                  onChanged: (v) => setModalState(() => paymentMethod = v ?? 'BANK'),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: amtCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(labelText: 'Total Amount Paid (BHD)'),
+                ),
               ],
-              onChanged: (v) => targetStatus = v ?? 'PAID',
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: amtCtrl,
-              keyboardType: TextInputType.number,
-              decoration: const InputDecoration(labelText: 'Amount Collected Now (BHD)'),
-            ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Confirm')),
           ],
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Confirm')),
-        ],
       ),
     );
     if (confirmed != true || !mounted) return;
 
-    final paidNow = targetStatus == 'CANCELLED' ? null : (double.tryParse(amtCtrl.text) ?? invoice.balanceDue);
+    final paidNow = targetStatus == 'CANCELLED'
+        ? null
+        : (double.tryParse(amtCtrl.text) ?? invoice.totalAmount);
     final res = await store.updateInvoiceStatus(
       invoice.id,
       status: targetStatus,
       amountPaid: paidNow,
+      paymentMethod: paymentMethod,
     );
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -111,14 +143,6 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
         content: Text(res.message),
         backgroundColor: res.success ? AppColors.success : AppColors.danger,
         behavior: SnackBarBehavior.floating,
-      ),
-    );
-  }
-
-  void _confirmDeleteInvoice(InvoiceModel invoice) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Use Cancel Invoice in Edit to void ${invoice.invoiceNumber} with an audit trail.'),
       ),
     );
   }
@@ -315,7 +339,7 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
                                       .copyWith(fontWeight: FontWeight.w600, color: const Color(0xFF0F172A))),
                               if (customer != null) ...[
                                 const SizedBox(height: 4),
-                                Text('Payment Terms: ${customer.paymentTerms}',
+                                Text('Category: ${customer.categoryDisplayLabel}',
                                     style: AppTypography.metadata.copyWith(color: const Color(0xFF64748B))),
                               ],
                             ],
@@ -576,11 +600,46 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
                         ),
                         const SizedBox(width: 12),
                         ElevatedButton.icon(
-                          onPressed: () {
+                          onPressed: () async {
+                            final scope = ApexScope.of(context);
+                            final company = scope.authService.currentCompany;
+                            final folder = await scope.apexStore.ensureDefaultReceiptsFolder();
+                            final pdfBytes = ReceiptPdfHelper.buildReceiptPdf(
+                              companyName: company?.name ?? 'Apex Business',
+                              crNumber: company?.crNumber,
+                              vatNumber: company?.vatNumber,
+                              documentTitle: invoice.categoryLabel.toUpperCase(),
+                              documentNumber: invoice.invoiceNumber,
+                              dateStr: DateFormat('yyyy-MM-dd').format(invoice.issueDate),
+                              partyLabel: invoice.customerName,
+                              paymentMethod: invoice.status,
+                              lines: linesToRender
+                                  .map((l) => PdfReceiptLine(
+                                        description: l.description,
+                                        quantity: l.quantity,
+                                        unitPrice: l.unitPrice,
+                                        lineTotal: l.totalAmount,
+                                      ))
+                                  .toList(),
+                              subtotal: invoice.subtotal,
+                              taxTotal: invoice.taxAmount,
+                              total: invoice.totalAmount,
+                              notes: invoice.notes,
+                            );
+                            final savedPath = await PlatformHelper.saveFileToDirectory(
+                              folder,
+                              '${invoice.invoiceNumber}.pdf',
+                              pdfBytes,
+                            );
+                            await PlatformHelper.writeTempAttachmentAndOpen(
+                              '${invoice.invoiceNumber}.pdf',
+                              pdfBytes,
+                            );
+                            if (!ctx.mounted) return;
                             Navigator.pop(ctx);
                             ScaffoldMessenger.of(context).showSnackBar(
                               SnackBar(
-                                content: Text('Printing / Generating PDF for ${invoice.invoiceNumber}...'),
+                                content: Text('PDF saved & opened: $savedPath'),
                                 backgroundColor: AppColors.success,
                               ),
                             );
@@ -604,10 +663,23 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
   @override
   Widget build(BuildContext context) {
     final store = ApexScope.of(context).apexStore;
-    final double totalInvoiced = store.invoices.fold(0.0, (sum, i) => sum + i.totalAmount);
-    final double totalCollected = store.invoices.fold(0.0, (sum, i) => sum + i.paidAmount);
-    final double outstanding = store.invoices.fold(0.0, (sum, i) => sum + (i.status != 'Overdue' ? i.balanceDue : 0.0));
-    final double overdue = store.invoices.where((i) => i.status == 'Overdue').fold(0.0, (sum, i) => sum + i.balanceDue);
+    final filteredInvoices = store.invoices.where((inv) {
+      if (_selectedTypeFilter == 'ALL') return true;
+      return inv.invoiceType.toUpperCase() == _selectedTypeFilter;
+    }).toList();
+
+    final double totalInvoiced = filteredInvoices.fold(0.0, (sum, i) => sum + i.totalAmount);
+    final double totalCollected = filteredInvoices.fold(0.0, (sum, i) => sum + i.paidAmount);
+    final double outstanding = filteredInvoices
+        .where((i) => i.invoiceType == 'SALES')
+        .fold(0.0, (sum, i) => sum + (i.status != 'Overdue' ? i.balanceDue : 0.0));
+    final double overdue = filteredInvoices
+        .where((i) => i.status == 'Overdue')
+        .fold(0.0, (sum, i) => sum + i.balanceDue);
+
+    final salesCount = store.invoices.where((i) => i.invoiceType == 'SALES').length;
+    final purchasesCount = store.invoices.where((i) => i.invoiceType == 'PURCHASES').length;
+    final expensesCount = store.invoices.where((i) => i.invoiceType == 'EXPENSES').length;
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(28),
@@ -622,11 +694,13 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('Invoices & Billing', style: AppTypography.pageHeading),
+                    Text('Invoices & Billing Hub', style: AppTypography.pageHeading),
                     const SizedBox(height: 4),
-                    Text('Official customer commercial tax invoices and automated ledger postings.',
-                        style: AppTypography.bodySecondary,
-                        overflow: TextOverflow.ellipsis),
+                    Text(
+                      'All Sales (POS & Tax), Purchases, and Categorized Expense invoices in one ledger-synced view.',
+                      style: AppTypography.bodySecondary,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ],
                 ),
               ),
@@ -639,17 +713,47 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
             ],
           ),
 
-          const SizedBox(height: 24),
+          const SizedBox(height: 18),
+
+          // Unified Type Filter Pills
+          Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            children: [
+              ChoiceChip(
+                label: Text('All (${store.invoices.length})'),
+                selected: _selectedTypeFilter == 'ALL',
+                onSelected: (_) => setState(() => _selectedTypeFilter = 'ALL'),
+              ),
+              ChoiceChip(
+                label: Text('Sales ($salesCount)'),
+                selected: _selectedTypeFilter == 'SALES',
+                onSelected: (_) => setState(() => _selectedTypeFilter = 'SALES'),
+              ),
+              ChoiceChip(
+                label: Text('Purchases ($purchasesCount)'),
+                selected: _selectedTypeFilter == 'PURCHASES',
+                onSelected: (_) => setState(() => _selectedTypeFilter = 'PURCHASES'),
+              ),
+              ChoiceChip(
+                label: Text('Expenses ($expensesCount)'),
+                selected: _selectedTypeFilter == 'EXPENSES',
+                onSelected: (_) => setState(() => _selectedTypeFilter = 'EXPENSES'),
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 18),
 
           // KPI Summary Cards
           Row(
             children: [
-              _buildSummaryCard('Total Invoiced', CurrencyFormatter.formatBHD(totalInvoiced), Icons.receipt_outlined),
+              _buildSummaryCard('Total Amount', CurrencyFormatter.formatBHD(totalInvoiced), Icons.receipt_outlined),
               const SizedBox(width: 16),
-              _buildSummaryCard('Collected Payments', CurrencyFormatter.formatBHD(totalCollected), Icons.check_circle_outline,
+              _buildSummaryCard('Settled / Paid', CurrencyFormatter.formatBHD(totalCollected), Icons.check_circle_outline,
                   color: AppColors.success),
               const SizedBox(width: 16),
-              _buildSummaryCard('Outstanding Receivables', CurrencyFormatter.formatBHD(outstanding), Icons.pending_actions,
+              _buildSummaryCard('Open Receivables', CurrencyFormatter.formatBHD(outstanding), Icons.pending_actions,
                   color: AppColors.warning),
               const SizedBox(width: 16),
               _buildSummaryCard('Overdue Invoices', CurrencyFormatter.formatBHD(overdue), Icons.error_outline,
@@ -659,21 +763,24 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
 
           const SizedBox(height: 24),
 
-          // Invoices Table
+          // Unified Invoices Table
           AppCard(
-            title: 'Sales Invoices',
-            subtitle: 'Click any invoice number to view realistic A4 preview',
+            title: _selectedTypeFilter == 'ALL'
+                ? 'All Software Invoices'
+                : '${_selectedTypeFilter[0]}${_selectedTypeFilter.substring(1).toLowerCase()} Invoices',
+            subtitle: 'Click any invoice number to view A4 preview or export PDF',
             padding: EdgeInsets.zero,
             child: Table(
               columnWidths: const {
-                0: FlexColumnWidth(1.8),
-                1: FlexColumnWidth(2.6),
-                2: FlexColumnWidth(1.3),
-                3: FlexColumnWidth(1.3),
-                4: FlexColumnWidth(1.6),
-                5: FlexColumnWidth(1.6),
-                6: FlexColumnWidth(1.3),
-                7: FlexColumnWidth(1.7),
+                0: FlexColumnWidth(1.6),
+                1: FlexColumnWidth(1.9),
+                2: FlexColumnWidth(2.3),
+                3: FlexColumnWidth(1.2),
+                4: FlexColumnWidth(1.2),
+                5: FlexColumnWidth(1.4),
+                6: FlexColumnWidth(1.4),
+                7: FlexColumnWidth(1.1),
+                8: FlexColumnWidth(1.4),
               },
               children: [
                 TableRow(
@@ -683,7 +790,8 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
                   ),
                   children: [
                     Padding(padding: const EdgeInsets.all(12), child: Text('Invoice #', style: AppTypography.tableHeader)),
-                    Padding(padding: const EdgeInsets.all(12), child: Text('Customer', style: AppTypography.tableHeader)),
+                    Padding(padding: const EdgeInsets.all(12), child: Text('Type / Category', style: AppTypography.tableHeader)),
+                    Padding(padding: const EdgeInsets.all(12), child: Text('Customer / Party', style: AppTypography.tableHeader)),
                     Padding(padding: const EdgeInsets.all(12), child: Text('Issue Date', style: AppTypography.tableHeader)),
                     Padding(padding: const EdgeInsets.all(12), child: Text('Due Date', style: AppTypography.tableHeader)),
                     Padding(
@@ -696,7 +804,12 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
                     Padding(padding: const EdgeInsets.all(12), child: Text('Actions', style: AppTypography.tableHeader)),
                   ],
                 ),
-                ...store.invoices.map((inv) {
+                ...filteredInvoices.map((inv) {
+                  final (typeColor, typeBg) = switch (inv.invoiceType) {
+                    'PURCHASES' => (AppColors.warning, AppColors.warningLight),
+                    'EXPENSES' => (AppColors.danger, AppColors.dangerLight),
+                    _ => (AppColors.primaryAccent, AppColors.primaryAccentLight),
+                  };
                   return TableRow(
                     decoration: const BoxDecoration(
                       border: Border(bottom: BorderSide(color: AppColors.borderSubtle, width: 1)),
@@ -714,6 +827,25 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
                               color: AppColors.primaryAccent,
                               fontWeight: FontWeight.w600,
                               decoration: TextDecoration.underline,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: typeBg,
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            inv.categoryLabel,
+                            style: AppTypography.metadata.copyWith(
+                              color: typeColor,
+                              fontWeight: FontWeight.w700,
+                              fontSize: 11,
                             ),
                             overflow: TextOverflow.ellipsis,
                           ),
@@ -750,19 +882,15 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
                           children: [
                             IconButton(
                               icon: const Icon(Icons.visibility_outlined, size: 17, color: AppColors.secondaryText),
-                              tooltip: 'Preview Invoice',
+                              tooltip: 'Preview / Export PDF',
                               onPressed: () => _openInvoicePreview(inv),
                             ),
-                            IconButton(
-                              icon: const Icon(Icons.edit_outlined, size: 17, color: AppColors.primaryAccent),
-                              tooltip: 'Edit Invoice',
-                              onPressed: () => _openEditInvoiceDialog(inv),
-                            ),
-                            IconButton(
-                              icon: const Icon(Icons.delete_outline, size: 17, color: AppColors.danger),
-                              tooltip: 'Delete Invoice',
-                              onPressed: () => _confirmDeleteInvoice(inv),
-                            ),
+                            if (!inv.isReadOnlyEntry && inv.invoiceType == 'SALES')
+                              IconButton(
+                                icon: const Icon(Icons.edit_outlined, size: 17, color: AppColors.primaryAccent),
+                                tooltip: 'Collect Payment / Edit Status',
+                                onPressed: () => _openEditInvoiceDialog(inv),
+                              ),
                           ],
                         ),
                       ),
@@ -841,7 +969,7 @@ class _LineDraft {
 
 /// Full MixCon-Style Create Invoice Modal Dialog
 class _CreateInvoiceModal extends StatefulWidget {
-  final void Function(InvoiceModel newInvoice) onInvoiceCreated;
+  final void Function(InvoiceModel newInvoice, {Map<String, dynamic>? inlineCustomer}) onInvoiceCreated;
 
   const _CreateInvoiceModal({required this.onInvoiceCreated});
 
@@ -850,7 +978,10 @@ class _CreateInvoiceModal extends StatefulWidget {
 }
 
 class _CreateInvoiceModalState extends State<_CreateInvoiceModal> {
-  String? _selectedCustomerId;
+  String _selectedCustomerMode = '__WALKIN__'; // customerId | '__WALKIN__' | '__NEW__'
+  final TextEditingController _inlineNameCtrl = TextEditingController();
+  final TextEditingController _inlinePhoneCtrl = TextEditingController();
+  String _inlineCategory = 'CUSTOMER';
   late DateTime _supplyDate;
   late DateTime _dueDate;
   final TextEditingController _notesCtrl = TextEditingController();
@@ -860,11 +991,9 @@ class _CreateInvoiceModalState extends State<_CreateInvoiceModal> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (_selectedCustomerId == null) {
-      final customers = ApexScope.of(context).apexStore.customers;
-      if (customers.isNotEmpty) {
-        _selectedCustomerId = customers.first.id;
-      }
+    final customers = ApexScope.of(context).apexStore.customers;
+    if (_selectedCustomerMode == '__WALKIN__' && customers.isNotEmpty) {
+      _selectedCustomerMode = customers.first.id;
     }
   }
 
@@ -874,12 +1003,13 @@ class _CreateInvoiceModalState extends State<_CreateInvoiceModal> {
     _supplyDate = DateTime.now();
     _dueDate = DateTime.now().add(const Duration(days: 30));
 
-    // Initial first line
-    _lines.add(_LineDraft(description: 'Specialty Coffee Beans Wholesale', qty: '20', unitPrice: '12.000'));
+    _lines.add(_LineDraft(description: 'Commercial Item / Service', qty: '1', unitPrice: '10.000'));
   }
 
   @override
   void dispose() {
+    _inlineNameCtrl.dispose();
+    _inlinePhoneCtrl.dispose();
     _notesCtrl.dispose();
     for (var l in _lines) {
       l.dispose();
@@ -907,11 +1037,27 @@ class _CreateInvoiceModalState extends State<_CreateInvoiceModal> {
 
   void _save(bool isDraft) {
     final store = ApexScope.of(context).apexStore;
-    if (store.customers.isEmpty) return;
-    final customer = store.customers.firstWhere(
-      (c) => c.id == _selectedCustomerId,
-      orElse: () => store.customers.first,
-    );
+
+    Map<String, dynamic>? inlineCust;
+    CustomerModel? existingCust;
+    if (_selectedCustomerMode == '__NEW__') {
+      if (_inlineNameCtrl.text.trim().length < 2) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Please enter a name for the new customer or choose Walk-in Customer.'),
+            backgroundColor: AppColors.danger,
+          ),
+        );
+        return;
+      }
+      inlineCust = {
+        'name': _inlineNameCtrl.text.trim(),
+        'category': _inlineCategory,
+        if (_inlinePhoneCtrl.text.trim().isNotEmpty) 'phone': _inlinePhoneCtrl.text.trim(),
+      };
+    } else if (_selectedCustomerMode != '__WALKIN__') {
+      existingCust = store.customers.where((c) => c.id == _selectedCustomerMode).firstOrNull;
+    }
 
     final invoiceLines = _lines
         .where((l) => l.descriptionCtrl.text.trim().isNotEmpty && l.unitPrice > 0)
@@ -935,8 +1081,8 @@ class _CreateInvoiceModalState extends State<_CreateInvoiceModal> {
     final invoice = InvoiceModel(
       id: 'inv_${DateTime.now().millisecondsSinceEpoch}',
       invoiceNumber: newInvoiceNumber,
-      customerId: customer.id,
-      customerName: customer.name,
+      customerId: existingCust?.id,
+      customerName: existingCust?.name ?? inlineCust?['name']?.toString() ?? 'Walk-in Customer',
       issueDate: _supplyDate,
       dueDate: _dueDate,
       subtotal: _subtotal,
@@ -948,7 +1094,7 @@ class _CreateInvoiceModalState extends State<_CreateInvoiceModal> {
       notes: _notesCtrl.text.trim(),
     );
 
-    widget.onInvoiceCreated(invoice);
+    widget.onInvoiceCreated(invoice, inlineCustomer: inlineCust);
     Navigator.pop(context);
   }
 
@@ -1004,21 +1150,67 @@ class _CreateInvoiceModalState extends State<_CreateInvoiceModal> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text('Client Company *', style: AppTypography.tableHeader),
+                              Text('Customer / Client', style: AppTypography.tableHeader),
                               const SizedBox(height: 6),
                               DropdownButtonFormField<String>(
-                                initialValue: _selectedCustomerId,
+                                initialValue: _selectedCustomerMode,
                                 decoration: const InputDecoration(contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12)),
-                                items: ApexScope.of(context).apexStore.customers.map((c) {
-                                  return DropdownMenuItem(
-                                    value: c.id,
-                                    child: Text('${c.name} (${c.paymentTerms})', style: AppTypography.body),
-                                  );
-                                }).toList(),
+                                items: [
+                                  const DropdownMenuItem(
+                                    value: '__WALKIN__',
+                                    child: Text('Walk-in Customer (No profile required)'),
+                                  ),
+                                  const DropdownMenuItem(
+                                    value: '__NEW__',
+                                    child: Text('+ Add New Customer Inline'),
+                                  ),
+                                  ...ApexScope.of(context).apexStore.customers.map((c) {
+                                    return DropdownMenuItem(
+                                      value: c.id,
+                                      child: Text('${c.name} (${c.categoryDisplayLabel})', style: AppTypography.body),
+                                    );
+                                  }),
+                                ],
                                 onChanged: (val) {
-                                  if (val != null) setState(() => _selectedCustomerId = val);
+                                  if (val != null) setState(() => _selectedCustomerMode = val);
                                 },
                               ),
+                              if (_selectedCustomerMode == '__NEW__') ...[
+                                const SizedBox(height: 10),
+                                TextField(
+                                  controller: _inlineNameCtrl,
+                                  decoration: const InputDecoration(
+                                    labelText: 'New Customer Name *',
+                                    isDense: true,
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: DropdownButtonFormField<String>(
+                                        initialValue: _inlineCategory,
+                                        decoration: const InputDecoration(labelText: 'Category', isDense: true),
+                                        items: const [
+                                          DropdownMenuItem(value: 'CUSTOMER', child: Text('Customer')),
+                                          DropdownMenuItem(value: 'CORPORATE', child: Text('Corporate')),
+                                          DropdownMenuItem(value: 'TAB', child: Text('Tabs')),
+                                        ],
+                                        onChanged: (v) {
+                                          if (v != null) setState(() => _inlineCategory = v);
+                                        },
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: TextField(
+                                        controller: _inlinePhoneCtrl,
+                                        decoration: const InputDecoration(labelText: 'Phone', isDense: true),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
                             ],
                           ),
                         ),

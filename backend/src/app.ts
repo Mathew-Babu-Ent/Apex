@@ -79,7 +79,7 @@ export async function buildApp(): Promise<FastifyInstance> {
       info: {
         title: 'Apex Financial OS & POS API',
         description: 'Comprehensive REST API documentation for Apex POS, Accounting, Inventory & Financial Engine',
-        version: '1.0.0',
+        version: '1.0.2',
       },
       servers: [
         {

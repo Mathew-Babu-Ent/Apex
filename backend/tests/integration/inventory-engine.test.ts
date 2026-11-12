@@ -113,7 +113,7 @@ describe('Phase 5: Inventory Engine & AVCO Valuation Integration Tests', () => {
   });
 
   it('3. POST /api/v1/products creates a new product and initial stock movement', async () => {
-    const sku = `OATMILK-${Date.now()}`;
+    const sku = `PR-${Date.now().toString().slice(-6)}`;
     const barcode = `608400${Date.now().toString().slice(-7)}`;
 
     const res = await app.inject({
@@ -241,5 +241,85 @@ describe('Phase 5: Inventory Engine & AVCO Valuation Integration Tests', () => {
     const types = body.movements.map((m: { movementType: string }) => m.movementType);
     expect(types).toContain('PURCHASE_RECEIPT');
     expect(types).toContain('DAMAGE_LOSS');
+  });
+
+  it('8. POST /api/v1/inventory/stock-log enforces PR-XXX SKU format and posts balanced JournalEntry for split purchase', async () => {
+    const badRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/inventory/stock-log',
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: {
+        mode: 'NEW_PRODUCT',
+        name: 'Invalid SKU Widget',
+        sku: 'sdsdsd',
+        purchaseCost: 2.0,
+        sellingPrice: 4.0,
+        initialStock: 5,
+      },
+    });
+    expect(badRes.statusCode).toBe(400);
+
+    const suffix = Date.now().toString().slice(-5);
+    const sku = `PR-${suffix}`;
+    const remindDate = new Date().toISOString().split('T')[0];
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/inventory/stock-log',
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: {
+        mode: 'NEW_PRODUCT',
+        name: 'Unified Split Stock Item',
+        sku,
+        purchaseCost: 4.0,
+        sellingPrice: 8.5,
+        initialStock: 5, // Total = 20.000 BHD
+        remindAt: remindDate,
+        inlineSupplier: {
+          name: `Al-Manama Wholesale ${suffix}`,
+          phone: '+973 17000111',
+        },
+        paymentMethod: 'SPLIT',
+        cashAmount: 8.0,
+        bankAmount: 12.0,
+        referenceId: `BILL-${suffix}`,
+      },
+    });
+
+    expect(res.statusCode).toBe(201);
+    const body = res.json();
+    expect(body.product.sku).toBe(sku);
+    expect(body.product.remindAt).toBe(remindDate);
+    expect(body.product.isReminderDue).toBe(true);
+    expect(body.movement.paymentMethod).toBe('SPLIT');
+    expect(body.movement.journalEntryId).toBeTruthy();
+
+    // Edit movement -> quantity 5 -> 6 @ 4.000 = 24.000 via BANK
+    const editRes = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/inventory/movements/${body.movement.id}`,
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: {
+        quantity: 6,
+        costPerUnit: 4.0,
+        paymentMethod: 'BANK',
+        reasonNote: 'Corrected bill count',
+      },
+    });
+    expect(editRes.statusCode).toBe(200);
+    expect(editRes.json().product.stockQuantity).toBe(6);
+    expect(editRes.json().movement.totalCost).toBe(24);
+    expect(editRes.json().movement.paymentMethod).toBe('BANK');
+
+    // Delete movement -> restores stock to 0 and posts REVERSAL journal entry
+    const delRes = await app.inject({
+      method: 'DELETE',
+      url: `/api/v1/inventory/movements/${body.movement.id}`,
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: { reason: 'Duplicate entry cleanup' },
+    });
+    expect(delRes.statusCode).toBe(200);
+    expect(delRes.json().product.stockQuantity).toBe(0);
+    expect(delRes.json().reversalEntryNumber).toBeTruthy();
   });
 });

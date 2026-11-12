@@ -20,7 +20,7 @@ export class ReportsService {
           where: {
             journalEntry: {
               companyId,
-              status: 'POSTED',
+              status: { in: ['POSTED', 'REVERSED'] },
               transactionDate: { lte: cutOff },
             },
           },
@@ -125,7 +125,7 @@ export class ReportsService {
         ...accountFilter,
         journalEntry: {
           companyId,
-          status: 'POSTED',
+          status: { in: ['POSTED', 'REVERSED'] },
           transactionDate: { lt: startDate },
         },
       },
@@ -153,7 +153,7 @@ export class ReportsService {
           ...accountFilter,
           journalEntry: {
             companyId,
-            status: 'POSTED',
+            status: { in: ['POSTED', 'REVERSED'] },
             transactionDate: { gte: startDate, lte: endDate },
           },
         },
@@ -183,7 +183,7 @@ export class ReportsService {
           ...accountFilter,
           journalEntry: {
             companyId,
-            status: 'POSTED',
+            status: { in: ['POSTED', 'REVERSED'] },
             transactionDate: { gte: startDate, lte: endDate },
           },
         },
@@ -263,7 +263,7 @@ export class ReportsService {
           where: {
             journalEntry: {
               companyId,
-              status: 'POSTED',
+              status: { in: ['POSTED', 'REVERSED'] },
               transactionDate: { gte: start, lte: end },
             },
           },
@@ -374,7 +374,7 @@ export class ReportsService {
           where: {
             journalEntry: {
               companyId,
-              status: 'POSTED',
+              status: { in: ['POSTED', 'REVERSED'] },
               transactionDate: { lte: cutOff },
             },
           },

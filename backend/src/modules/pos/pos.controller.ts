@@ -113,7 +113,7 @@ export const posRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
                 type: 'object',
                 required: ['method', 'amount'],
                 properties: {
-                  method: { type: 'string', enum: ['CASH', 'CARD', 'BENEFIT_PAY'], example: 'CASH' },
+                  method: { type: 'string', enum: ['CASH', 'CARD', 'BENEFIT_PAY', 'CREDIT'], example: 'CASH' },
                   amount: { type: 'number', example: 19.8 },
                   reference: { type: 'string', example: 'POS-TX-9988' },
                 },

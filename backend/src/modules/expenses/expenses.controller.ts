@@ -4,6 +4,7 @@ import {
   createExpenseSchema,
   createExpenseCategorySchema,
   createRecurringExpenseSchema,
+  updateExpenseSchema,
   updateRecurringExpenseSchema,
 } from './expenses.schemas.js';
 import { authenticate, requirePermissions } from '../rbac/rbac.guard.js';
@@ -78,6 +79,8 @@ export const expensesRoutes: FastifyPluginAsync = async (app: FastifyInstance) =
             expenseDate: { type: 'string', format: 'date-time' },
             supplierId: { type: 'string', format: 'uuid' },
             receiptUrl: { type: 'string', format: 'uri' },
+            receiptFileName: { type: 'string' },
+            receiptFileData: { type: 'string' },
           },
         },
       },
@@ -89,6 +92,66 @@ export const expensesRoutes: FastifyPluginAsync = async (app: FastifyInstance) =
 
       const expense = await ExpensesService.createExpense(companyId, userId, validated);
       return reply.status(201).send({ expense });
+    }
+  );
+
+  // 2b. Get Expense Receipt Attachment (Lazy Load)
+  app.get(
+    '/expenses/:id/receipt',
+    {
+      preHandler: [authenticate, requirePermissions('expenses.view')],
+      schema: {
+        description: 'Fetch attached image/PDF receipt payload for an expense',
+        tags: ['Expenses & Operations'],
+        security: [{ bearerAuth: [] }],
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const companyId = request.tenantContext!.companyId;
+      const receipt = await ExpensesService.getExpenseReceipt(companyId, id);
+      return reply.send({ receipt });
+    }
+  );
+
+  // 2c. Edit Expense (Synchronizes linked JournalEntry)
+  app.patch(
+    '/expenses/:id',
+    {
+      preHandler: [authenticate, requirePermissions('expenses.create')],
+      schema: {
+        description: 'Update an expense and synchronize its linked general ledger entry',
+        tags: ['Expenses & Operations'],
+        security: [{ bearerAuth: [] }],
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const companyId = request.tenantContext!.companyId;
+      const userId = request.tenantContext!.userId;
+      const validated = updateExpenseSchema.parse(request.body);
+      const expense = await ExpensesService.editExpense(companyId, userId, id, validated);
+      return reply.send({ expense });
+    }
+  );
+
+  // 2d. Delete Expense (Posts compensating REVERSAL JournalEntry)
+  app.delete(
+    '/expenses/:id',
+    {
+      preHandler: [authenticate, requirePermissions('expenses.create')],
+      schema: {
+        description: 'Delete an expense with IFRS compensating ledger reversal',
+        tags: ['Expenses & Operations'],
+        security: [{ bearerAuth: [] }],
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const companyId = request.tenantContext!.companyId;
+      const userId = request.tenantContext!.userId;
+      const result = await ExpensesService.deleteExpense(companyId, userId, id);
+      return reply.send(result);
     }
   );
 

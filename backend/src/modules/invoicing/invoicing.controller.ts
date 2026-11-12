@@ -4,6 +4,8 @@ import {
   createInvoiceSchema,
   updateInvoiceStatusSchema,
   createCustomerSchema,
+  updateCustomerSchema,
+  customerTabTransactionSchema,
 } from './invoicing.schemas.js';
 import { authenticate, requirePermissions, requireAnyPermission } from '../rbac/rbac.guard.js';
 import { clampPagination } from '../../core/security/security.middleware.js';
@@ -18,30 +20,6 @@ export const invoicingRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
         description: 'Create a Bahrain NBR-compliant tax invoice with automatic Accounts Receivable posting',
         tags: ['Invoicing & Customers'],
         security: [{ bearerAuth: [] }],
-        body: {
-          type: 'object',
-          required: ['customerId', 'dueDate', 'lines'],
-          properties: {
-            customerId: { type: 'string', format: 'uuid' },
-            saleId: { type: 'string', format: 'uuid' },
-            dueDate: { type: 'string', example: '2026-12-01' },
-            notes: { type: 'string', example: 'Net 30 payment terms' },
-            lines: {
-              type: 'array',
-              items: {
-                type: 'object',
-                required: ['description', 'quantity', 'unitPrice'],
-                properties: {
-                  productId: { type: 'string', format: 'uuid' },
-                  description: { type: 'string', example: 'Consulting Services' },
-                  quantity: { type: 'number', example: 10 },
-                  unitPrice: { type: 'number', example: 50.0 },
-                  taxRate: { type: 'number', default: 0.1, example: 0.1 },
-                },
-              },
-            },
-          },
-        },
       },
     },
     async (request, reply) => {
@@ -53,19 +31,20 @@ export const invoicingRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
     }
   );
 
-  // 2. List Invoices
+  // 2. List Unified Invoices (Sales, Purchases, Expenses)
   app.get(
     '/invoices',
     {
       preHandler: [authenticate, requirePermissions('invoicing.view')],
       schema: {
-        description: 'List issued tax invoices with filtering and pagination',
+        description: 'List unified invoices across Sales (POS + B2B), Purchases, and Expenses',
         tags: ['Invoicing & Customers'],
         security: [{ bearerAuth: [] }],
         querystring: {
           type: 'object',
           properties: {
             status: { type: 'string' },
+            type: { type: 'string', enum: ['ALL', 'SALES', 'PURCHASES', 'EXPENSES'] },
             customerId: { type: 'string', format: 'uuid' },
             limit: { type: 'integer', default: 50 },
             offset: { type: 'integer', default: 0 },
@@ -75,8 +54,9 @@ export const invoicingRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
     },
     async (request, reply) => {
       const companyId = request.tenantContext!.companyId;
-      const { status, customerId, limit, offset } = request.query as {
+      const { status, type, customerId, limit, offset } = request.query as {
         status?: string;
+        type?: 'ALL' | 'SALES' | 'PURCHASES' | 'EXPENSES';
         customerId?: string;
         limit?: number;
         offset?: number;
@@ -87,7 +67,8 @@ export const invoicingRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
         status,
         customerId,
         bounded.limit,
-        bounded.offset
+        bounded.offset,
+        type
       );
       return reply.send(result);
     }
@@ -119,13 +100,13 @@ export const invoicingRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
     }
   );
 
-  // 4. Update Invoice Status / Record Payment
+  // 4. Update Invoice Status / Record Payment (Updates AR & Cash/Bank Accounts)
   app.patch(
     '/invoices/:id/status',
     {
       preHandler: [authenticate, requirePermissions('invoicing.edit')],
       schema: {
-        description: 'Update invoice status and record payment received',
+        description: 'Update invoice status and record payment received into Cash/Bank & AR ledger',
         tags: ['Invoicing & Customers'],
         security: [{ bearerAuth: [] }],
         params: {
@@ -135,21 +116,14 @@ export const invoicingRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
             id: { type: 'string', format: 'uuid' },
           },
         },
-        body: {
-          type: 'object',
-          required: ['status'],
-          properties: {
-            status: { type: 'string', enum: ['DRAFT', 'ISSUED', 'PARTIALLY_PAID', 'PAID', 'OVERDUE', 'CANCELLED'] },
-            amountPaid: { type: 'number', example: 100.0 },
-          },
-        },
       },
     },
     async (request, reply) => {
       const { id } = request.params as { id: string };
       const companyId = request.tenantContext!.companyId;
+      const userId = request.tenantContext!.userId;
       const validated = updateInvoiceStatusSchema.parse(request.body);
-      const invoice = await InvoicingService.updateInvoiceStatus(companyId, id, validated);
+      const invoice = await InvoicingService.updateInvoiceStatus(companyId, userId, id, validated);
       return reply.send({ invoice });
     }
   );
@@ -160,21 +134,9 @@ export const invoicingRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
     {
       preHandler: [authenticate, requireAnyPermission('sales.create', 'invoicing.create')],
       schema: {
-        description: 'Create a B2B or retail customer record with CR and VAT numbers',
+        description: 'Create a customer record (Customer, Corporate, or Tab account)',
         tags: ['Invoicing & Customers'],
         security: [{ bearerAuth: [] }],
-        body: {
-          type: 'object',
-          required: ['name'],
-          properties: {
-            name: { type: 'string', example: 'Al-Hilal Trading Co.' },
-            email: { type: 'string', format: 'email', example: 'accounts@alhilal.bh' },
-            phone: { type: 'string', example: '+973 17112233' },
-            crNumber: { type: 'string', example: '99881-2' },
-            vatNumber: { type: 'string', example: '200088776600002' },
-            address: { type: 'string', example: 'Seef District, Building 100, Manama, Bahrain' },
-          },
-        },
       },
     },
     async (request, reply) => {
@@ -185,28 +147,94 @@ export const invoicingRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
     }
   );
 
-  // 6. List Customers
+  // 6. List Customers (with live Receivables & Payables balances and Category filter)
   app.get(
     '/customers',
     {
       preHandler: [authenticate, requireAnyPermission('sales.view', 'invoicing.view')],
       schema: {
-        description: 'List and search customers by name, phone, email, or CR number',
+        description: 'List customers by category with live receivables and payables balances',
         tags: ['Invoicing & Customers'],
         security: [{ bearerAuth: [] }],
         querystring: {
           type: 'object',
           properties: {
             search: { type: 'string' },
+            category: { type: 'string', enum: ['CUSTOMER', 'CORPORATE', 'TAB'] },
           },
         },
       },
     },
     async (request, reply) => {
       const companyId = request.tenantContext!.companyId;
-      const { search } = request.query as { search?: string };
-      const customers = await InvoicingService.listCustomers(companyId, search);
+      const { search, category } = request.query as { search?: string; category?: string };
+      const customers = await InvoicingService.listCustomers(companyId, search, category);
       return reply.send({ customers });
+    }
+  );
+
+  // 7. Get Customer Ledger Details (Popup Data)
+  app.get(
+    '/customers/:id',
+    {
+      preHandler: [authenticate, requireAnyPermission('sales.view', 'invoicing.view')],
+      schema: {
+        description: 'Get itemized receivables, payables, invoices, and tab activity for a customer',
+        tags: ['Invoicing & Customers'],
+        security: [{ bearerAuth: [] }],
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const companyId = request.tenantContext!.companyId;
+      const details = await InvoicingService.getCustomerDetails(companyId, id);
+      return reply.send(details);
+    }
+  );
+
+  // 8. Update / Archive Customer
+  app.patch(
+    '/customers/:id',
+    {
+      preHandler: [authenticate, requireAnyPermission('sales.create', 'invoicing.edit')],
+      schema: {
+        description: 'Update customer details, category, or archive status',
+        tags: ['Invoicing & Customers'],
+        security: [{ bearerAuth: [] }],
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const companyId = request.tenantContext!.companyId;
+      const validated = updateCustomerSchema.parse(request.body);
+      const customer = await InvoicingService.updateCustomer(companyId, id, validated);
+      return reply.send({ customer });
+    }
+  );
+
+  // 9. Customer Tab / Receivable / Payable Action (Atomic Ledger Posting)
+  app.post(
+    '/customers/:id/tab-transactions',
+    {
+      preHandler: [authenticate, requireAnyPermission('sales.create', 'invoicing.create')],
+      schema: {
+        description: 'Charge tab, collect tab payment, record customer payable credit, or settle payable',
+        tags: ['Invoicing & Customers'],
+        security: [{ bearerAuth: [] }],
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const companyId = request.tenantContext!.companyId;
+      const userId = request.tenantContext!.userId;
+      const validated = customerTabTransactionSchema.parse(request.body);
+      const result = await InvoicingService.recordCustomerTabTransaction(
+        companyId,
+        userId,
+        id,
+        validated
+      );
+      return reply.status(201).send(result);
     }
   );
 };

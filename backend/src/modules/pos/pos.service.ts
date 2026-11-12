@@ -193,6 +193,11 @@ export class PosService {
         );
       }
 
+      const hasTabPayment = input.payments.some((p) => p.method === 'CREDIT');
+      if (hasTabPayment && !input.customerId) {
+        throw new BadRequestError('Please select a Customer to put a POS sale on a Tab (credit).');
+      }
+
       // 2. Fetch unique products within this company
       const uniqueProductIds = Array.from(new Set(input.items.map((i) => i.productId)));
       const products = await tx.product.findMany({
@@ -347,9 +352,15 @@ export class PosService {
       }
 
       // 9. Route through Central Transaction Engine to post balanced double-entry Journal Entry
-      const paymentAccountCode = primaryPaymentMethod === 'CASH' ? '1010' : '1020'; // 1010 Cash, 1020 Bank
+      const paymentAccountCode =
+        primaryPaymentMethod === 'CASH'
+          ? '1010'
+          : primaryPaymentMethod === 'CREDIT'
+            ? '1200'
+            : '1020';
       const paymentLines = input.payments.map((p) => ({
-        accountCode: p.method === 'CASH' ? '1010' : '1020',
+        accountCode:
+          p.method === 'CASH' ? '1010' : p.method === 'CREDIT' ? '1200' : '1020',
         amount: new Decimal(p.amount),
       }));
 
@@ -372,6 +383,46 @@ export class PosService {
         tx
       );
 
+      // 9b. Persist matching Sales Invoice record so every POS checkout appears immediately in Invoices/Billing & Customer Tabs
+      const creditPaidDec = input.payments
+        .filter((p) => p.method === 'CREDIT')
+        .reduce((acc, p) => acc.add(BHDDecimal.roundBHD(p.amount)), new Decimal(0));
+      const immediatePaidDec = grandTotal.sub(creditPaidDec);
+      const invoiceStatus = creditPaidDec.lte(0)
+        ? 'PAID'
+        : immediatePaidDec.gt(0)
+          ? 'PARTIALLY_PAID'
+          : 'ISSUED';
+
+      const posInvoice = await tx.invoice.create({
+        data: {
+          companyId,
+          saleId: sale.id,
+          customerId: input.customerId ?? undefined,
+          invoiceNumber: receiptNumber,
+          invoiceType: 'SALES',
+          issueDate: new Date(),
+          dueDate: new Date(),
+          subtotal: grandSubtotal.toNumber(),
+          taxTotal: runningTaxTotal.toNumber(),
+          total: grandTotal.toNumber(),
+          amountPaid: immediatePaidDec.toNumber(),
+          status: invoiceStatus,
+          notes: hasTabPayment ? 'POS Sale (Customer Tab)' : 'POS Receipt',
+          lines: {
+            create: computedLines.map((l) => ({
+              productId: l.productId,
+              description: l.productName,
+              quantity: l.quantity.toNumber(),
+              unitPrice: l.unitPrice.toNumber(),
+              taxRate: l.taxRate.toNumber(),
+              taxAmount: l.taxAmount.toNumber(),
+              lineTotal: l.lineTotal.toNumber(),
+            })),
+          },
+        },
+      });
+
       // 10. Record Outbox Event for async receipt sending/printing
       await tx.outboxEvent.create({
         data: {
@@ -379,6 +430,7 @@ export class PosService {
           eventType: 'POS_RECEIPT_GENERATED',
           payload: {
             saleId: sale.id,
+            invoiceId: posInvoice.id,
             receiptNumber,
             total: grandTotal.toNumber(),
             cashierId,
@@ -388,6 +440,8 @@ export class PosService {
 
       const responsePayload = {
         saleId: sale.id,
+        invoiceId: posInvoice.id,
+        saleNumber: sale.receiptNumber,
         receiptNumber: sale.receiptNumber,
         subtotal: sale.subtotal,
         taxTotal: sale.taxTotal,

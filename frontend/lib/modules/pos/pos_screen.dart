@@ -1,9 +1,13 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
+import '../../core/config/platform_helper.dart';
 import '../../core/models/apex_models.dart';
 import '../../core/services/apex_scope.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_typography.dart';
 import '../../core/utils/currency_formatter.dart';
+import '../../core/utils/receipt_pdf_helper.dart';
 import '../../core/widgets/status_badge.dart';
 
 /// Point of Sale (POS) Interface with:
@@ -35,10 +39,15 @@ class _PosScreenState extends State<PosScreen> {
 
   // Category Filter Horizontal Scroll Controller
   final ScrollController _categoryScrollCtrl = ScrollController();
+  bool _folderInitialized = false;
 
   @override
-  void initState() {
-    super.initState();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_folderInitialized) {
+      _folderInitialized = true;
+      ApexScope.of(context).apexStore.ensureDefaultReceiptsFolder();
+    }
   }
 
   @override
@@ -86,53 +95,115 @@ class _PosScreenState extends State<PosScreen> {
     );
   }
 
-  void _openCheckoutDialog() {
+  void _openCheckoutDialog() async {
     final scope = ApexScope.of(context);
     final store = scope.apexStore;
+    final company = scope.authService.currentCompany;
     if (_cart.isEmpty) return;
+
+    final resolvedDefaultFolder = await store.ensureDefaultReceiptsFolder();
+    if (!mounted) return;
 
     showDialog(
       context: context,
+      barrierDismissible: false,
       builder: (ctx) => _CheckoutModal(
         subtotal: subtotal,
         vat: vatAmount,
         total: totalAmount,
         cartItems: List.from(_cart),
-        onConfirmed: (paymentSummary, lines, cashAmt, bankAmt, saveFolder) async {
+        customers: store.customers,
+        defaultFolder: resolvedDefaultFolder,
+        onFolderPicked: (picked) => store.setPosReceiptsFolder(picked),
+        onConfirmed: (paymentSummary, lines, cashAmt, bankAmt, tabCustomer, saveFolder) async {
           final completedLines = List<CartItemModel>.from(_cart);
           final finalSubtotal = subtotal;
           final finalVat = vatAmount;
           final finalTotal = totalAmount;
 
           final payments = <Map<String, dynamic>>[];
-          if (cashAmt > 0.0005) {
-            payments.add({'method': 'CASH', 'amount': double.parse(cashAmt.toStringAsFixed(3))});
-          }
-          if (bankAmt > 0.0005) {
-            payments.add({'method': 'BENEFIT_PAY', 'amount': double.parse(bankAmt.toStringAsFixed(3))});
-          }
-          if (payments.isEmpty) {
-            payments.add({'method': 'CASH', 'amount': double.parse(finalTotal.toStringAsFixed(3))});
+          if (tabCustomer != null) {
+            payments.add({'method': 'CREDIT', 'amount': double.parse(finalTotal.toStringAsFixed(3))});
+          } else {
+            if (cashAmt > 0.0005) {
+              payments.add({'method': 'CASH', 'amount': double.parse(cashAmt.toStringAsFixed(3))});
+            }
+            if (bankAmt > 0.0005) {
+              payments.add({'method': 'BENEFIT_PAY', 'amount': double.parse(bankAmt.toStringAsFixed(3))});
+            }
+            if (payments.isEmpty) {
+              payments.add({'method': 'CASH', 'amount': double.parse(finalTotal.toStringAsFixed(3))});
+            }
           }
 
           final res = await store.checkoutPos(
             items: completedLines,
             payments: payments,
+            customerId: tabCustomer?.id,
             discountTotal: _overallDiscount,
           );
-          if (!mounted) return;
+          if (!mounted) return false;
 
           if (!res.success) {
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(content: Text(res.message), backgroundColor: AppColors.danger),
             );
-            return;
+            return false;
           }
 
           _clearCart();
           final saleRef = res.sale?['saleNumber']?.toString() ??
-              res.sale?['id']?.toString() ??
-              'SALE-${DateTime.now().millisecondsSinceEpoch.toString().substring(7)}';
+              res.sale?['receiptNumber']?.toString() ??
+              'REC-${DateTime.now().millisecondsSinceEpoch.toString().substring(7)}';
+          final now = DateTime.now();
+          final dateStr =
+              '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+
+          final pdfBytes = ReceiptPdfHelper.buildReceiptPdf(
+            companyName: company?.name ?? 'Apex Business',
+            crNumber: company?.crNumber,
+            vatNumber: company?.vatNumber,
+            documentTitle: 'TAX INVOICE & RECEIPT',
+            documentNumber: saleRef,
+            dateStr: dateStr,
+            partyLabel: tabCustomer != null ? '${tabCustomer.name} (Tab)' : 'Walk-in Customer',
+            paymentMethod: paymentSummary,
+            lines: completedLines
+                .map((l) => PdfReceiptLine(
+                      description: l.product.name,
+                      quantity: l.quantity.toDouble(),
+                      unitPrice: l.product.sellingPrice,
+                      lineTotal: l.lineTotal,
+                    ))
+                .toList(),
+            subtotal: finalSubtotal,
+            taxTotal: finalVat,
+            total: finalTotal,
+          );
+
+          String savedPath = '';
+          try {
+            savedPath = await PlatformHelper.saveFileToDirectory(
+              saveFolder,
+              '$saleRef.pdf',
+              pdfBytes,
+            );
+          } catch (_) {
+            savedPath = '';
+          }
+
+          if (!mounted) return true;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                savedPath.isNotEmpty
+                    ? 'Sale $saleRef completed & saved to $savedPath'
+                    : 'Sale $saleRef completed and posted to Sales Invoices & Ledger.',
+              ),
+              backgroundColor: AppColors.success,
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
 
           _showInvoiceReceiptModal(
             saleRef: saleRef,
@@ -142,7 +213,11 @@ class _PosScreenState extends State<PosScreen> {
             vat: finalVat,
             total: finalTotal,
             defaultSaveFolder: saveFolder,
+            pdfBytes: pdfBytes,
+            savedFilePath: savedPath,
+            partyLabel: tabCustomer != null ? '${tabCustomer.name} (Tab)' : 'Walk-in Customer',
           );
+          return true;
         },
       ),
     );
@@ -155,10 +230,24 @@ class _PosScreenState extends State<PosScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Open POS Register Shift'),
-        content: TextField(
-          controller: floatCtrl,
-          keyboardType: TextInputType.number,
-          decoration: const InputDecoration(labelText: 'Opening Cash Drawer Float (BHD)'),
+        content: SizedBox(
+          width: 400,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Opening a cashier shift logs your starting cash drawer float so when you close the shift, Apex compares expected drawer cash (Opening Float + Cash Sales) against your physical cash count to detect any overage or shortage.',
+                style: AppTypography.metadata,
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                controller: floatCtrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(labelText: 'Opening Cash Drawer Float (BHD)'),
+              ),
+            ],
+          ),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -213,7 +302,10 @@ class _PosScreenState extends State<PosScreen> {
     required double subtotal,
     required double vat,
     required double total,
-    String defaultSaveFolder = 'C:\\Apex\\Receipts\\',
+    required String defaultSaveFolder,
+    required Uint8List pdfBytes,
+    String savedFilePath = '',
+    String partyLabel = 'Walk-in Customer',
   }) {
     showDialog(
       context: context,
@@ -374,7 +466,9 @@ class _PosScreenState extends State<PosScreen> {
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
-                        'Save Destination: $defaultSaveFolder',
+                        savedFilePath.isNotEmpty
+                            ? 'Saved PDF: $savedFilePath'
+                            : 'Save Destination: $defaultSaveFolder ($partyLabel)',
                         style: AppTypography.metadata.copyWith(fontSize: 11),
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -385,15 +479,21 @@ class _PosScreenState extends State<PosScreen> {
 
               const SizedBox(height: 16),
 
-              // Actions: Print, Save Document, New Sale
+              // Actions: Save PDF, Print / Open PDF, New Sale
               Row(
                 children: [
                   Expanded(
                     child: OutlinedButton.icon(
-                      onPressed: () {
+                      onPressed: () async {
+                        final path = await PlatformHelper.saveFileToDirectory(
+                          defaultSaveFolder,
+                          '$saleRef.pdf',
+                          pdfBytes,
+                        );
+                        if (!mounted) return;
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(
-                            content: Text('Receipt successfully archived to: $defaultSaveFolder$saleRef.pdf'),
+                            content: Text('Receipt PDF saved: $path'),
                             backgroundColor: AppColors.success,
                           ),
                         );
@@ -405,9 +505,21 @@ class _PosScreenState extends State<PosScreen> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: OutlinedButton.icon(
-                      onPressed: () {
+                      onPressed: () async {
+                        final path = savedFilePath.isNotEmpty
+                            ? savedFilePath
+                            : await PlatformHelper.saveFileToDirectory(
+                                defaultSaveFolder,
+                                '$saleRef.pdf',
+                                pdfBytes,
+                              );
+                        await PlatformHelper.writeTempAttachmentAndOpen('$saleRef.pdf', pdfBytes);
+                        if (!mounted) return;
                         ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Sent to receipt thermal printer...'), backgroundColor: AppColors.primaryAccent),
+                          SnackBar(
+                            content: Text('Opened $path for printing'),
+                            backgroundColor: AppColors.primaryAccent,
+                          ),
                         );
                       },
                       icon: const Icon(Icons.print, size: 16),
@@ -483,20 +595,28 @@ class _PosScreenState extends State<PosScreen> {
                         ),
                         const SizedBox(width: 10),
                         if (store.activePosSessionId == null)
-                          OutlinedButton.icon(
-                            onPressed: _openShiftDialog,
-                            icon: const Icon(Icons.point_of_sale, size: 16),
-                            label: const Text('Open Shift'),
+                          Tooltip(
+                            message:
+                                'Start a cashier register shift with your opening cash drawer float so Close Shift can reconcile cash sales vs physical drawer count.',
+                            child: OutlinedButton.icon(
+                              onPressed: _openShiftDialog,
+                              icon: const Icon(Icons.point_of_sale, size: 16),
+                              label: const Text('Open Shift'),
+                            ),
                           )
                         else
-                          OutlinedButton.icon(
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: AppColors.success,
-                              side: const BorderSide(color: AppColors.success),
+                          Tooltip(
+                            message:
+                                'Shift active (Float ${CurrencyFormatter.formatBHD(store.activePosOpeningFloat)}). Click to count cash & reconcile drawer.',
+                            child: OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: AppColors.success,
+                                side: const BorderSide(color: AppColors.success),
+                              ),
+                              onPressed: _closeShiftDialog,
+                              icon: const Icon(Icons.lock_clock_outlined, size: 16),
+                              label: const Text('Close Shift'),
                             ),
-                            onPressed: _closeShiftDialog,
-                            icon: const Icon(Icons.lock_clock_outlined, size: 16),
-                            label: const Text('Close Shift'),
                           ),
                         const SizedBox(width: 10),
                         // 3 Types of Product Views Toggle Buttons
@@ -1080,19 +1200,32 @@ class _PosScreenState extends State<PosScreen> {
   }
 }
 
-/// Checkout Modal with Ledger Account Destination Indicators & Save Folder Selection
+/// Checkout Modal with Ledger Account Destination Indicators, Customer Tab Option & Real Folder Picker
 class _CheckoutModal extends StatefulWidget {
   final double subtotal;
   final double vat;
   final double total;
   final List<CartItemModel> cartItems;
-  final Function(String paymentSummary, List<CartItemModel> lines, double cashAmount, double bankAmount, String saveDestination) onConfirmed;
+  final List<CustomerModel> customers;
+  final String defaultFolder;
+  final Future<void> Function(String folderPath) onFolderPicked;
+  final Future<bool> Function(
+    String paymentSummary,
+    List<CartItemModel> lines,
+    double cashAmount,
+    double bankAmount,
+    CustomerModel? tabCustomer,
+    String saveDestination,
+  ) onConfirmed;
 
   const _CheckoutModal({
     required this.subtotal,
     required this.vat,
     required this.total,
     required this.cartItems,
+    required this.customers,
+    required this.defaultFolder,
+    required this.onFolderPicked,
     required this.onConfirmed,
   });
 
@@ -1101,19 +1234,33 @@ class _CheckoutModal extends StatefulWidget {
 }
 
 class _CheckoutModalState extends State<_CheckoutModal> {
-  String _paymentMethod = 'Bank / QR Code'; // 'Bank / QR Code', 'Cash', 'Split'
+  String _paymentMethod = 'Bank / QR Code'; // 'Bank / QR Code', 'Cash', 'Split', 'Tab'
   double _cashAmount = 0.0;
   double _cardAmount = 0.0;
+  CustomerModel? _selectedTabCustomer;
 
   bool _useCustomFolder = false;
-  final _customFolderCtrl = TextEditingController(text: 'D:\\ApexReceipts\\');
+  late TextEditingController _customFolderCtrl;
+  bool _isSubmitting = false;
 
   @override
   void initState() {
     super.initState();
-    // Default split values 50/50
-    _cashAmount = (widget.total / 2);
+    _cashAmount = widget.total / 2;
     _cardAmount = widget.total - _cashAmount;
+    _customFolderCtrl = TextEditingController(text: widget.defaultFolder);
+    final tabFirst = widget.customers.where((c) => c.category == 'TAB').toList();
+    if (tabFirst.isNotEmpty) {
+      _selectedTabCustomer = tabFirst.first;
+    } else if (widget.customers.isNotEmpty) {
+      _selectedTabCustomer = widget.customers.first;
+    }
+  }
+
+  @override
+  void dispose() {
+    _customFolderCtrl.dispose();
+    super.dispose();
   }
 
   double get splitRemaining => widget.total - (_cashAmount + _cardAmount);
@@ -1121,11 +1268,19 @@ class _CheckoutModalState extends State<_CheckoutModal> {
 
   @override
   Widget build(BuildContext context) {
+    final sortedCustomers = [
+      ...widget.customers.where((c) => c.category == 'TAB'),
+      ...widget.customers.where((c) => c.category != 'TAB'),
+    ];
+    final bool canConfirm = !_isSubmitting &&
+        (_paymentMethod != 'Split' || isSplitBalanced) &&
+        (_paymentMethod != 'Tab' || _selectedTabCustomer != null);
+
     return Dialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       backgroundColor: AppColors.surface,
       child: Container(
-        width: 520,
+        width: 560,
         padding: const EdgeInsets.all(26),
         child: SingleChildScrollView(
           child: Column(
@@ -1142,70 +1297,82 @@ class _CheckoutModalState extends State<_CheckoutModal> {
                       Text('Complete Sale Checkout', style: AppTypography.sectionHeading),
                     ],
                   ),
-                  IconButton(icon: const Icon(Icons.close, size: 18), onPressed: () => Navigator.pop(context)),
+                  IconButton(
+                    icon: const Icon(Icons.close, size: 18),
+                    onPressed: _isSubmitting ? null : () => Navigator.pop(context),
+                  ),
                 ],
               ),
               const SizedBox(height: 6),
-              Text('Transaction Amount: ${CurrencyFormatter.formatBHD(widget.total)} (Incl. 10% VAT)', style: AppTypography.metadata),
+              Text(
+                'Transaction Amount: ${CurrencyFormatter.formatBHD(widget.total)} (Incl. 10% VAT)',
+                style: AppTypography.metadata,
+              ),
               const SizedBox(height: 18),
 
-              // Payment Method Selector
               Text('Payment Method & Account Destination', style: AppTypography.cardHeading.copyWith(fontSize: 13)),
               const SizedBox(height: 10),
-              Row(
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
                 children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: () => setState(() => _paymentMethod = 'Cash'),
-                      style: OutlinedButton.styleFrom(
-                        backgroundColor: _paymentMethod == 'Cash' ? Colors.amber.withValues(alpha: 0.15) : AppColors.surface,
-                        side: BorderSide(color: _paymentMethod == 'Cash' ? Colors.amber.shade800 : AppColors.border),
-                      ),
-                      icon: Icon(Icons.payments_outlined, size: 18, color: _paymentMethod == 'Cash' ? Colors.amber.shade800 : AppColors.secondaryText),
-                      label: Text('Cash', style: TextStyle(color: _paymentMethod == 'Cash' ? Colors.amber.shade900 : AppColors.primaryText)),
+                  OutlinedButton.icon(
+                    onPressed: () => setState(() => _paymentMethod = 'Cash'),
+                    style: OutlinedButton.styleFrom(
+                      backgroundColor: _paymentMethod == 'Cash' ? Colors.amber.withValues(alpha: 0.15) : AppColors.surface,
+                      side: BorderSide(color: _paymentMethod == 'Cash' ? Colors.amber.shade800 : AppColors.border),
                     ),
+                    icon: Icon(Icons.payments_outlined, size: 17, color: _paymentMethod == 'Cash' ? Colors.amber.shade800 : AppColors.secondaryText),
+                    label: Text('Cash', style: TextStyle(color: _paymentMethod == 'Cash' ? Colors.amber.shade900 : AppColors.primaryText)),
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: () => setState(() => _paymentMethod = 'Bank / QR Code'),
-                      style: OutlinedButton.styleFrom(
-                        backgroundColor: _paymentMethod == 'Bank / QR Code' ? AppColors.primaryAccentLight : AppColors.surface,
-                        side: BorderSide(color: _paymentMethod == 'Bank / QR Code' ? AppColors.primaryAccent : AppColors.border),
-                      ),
-                      icon: Icon(Icons.qr_code_scanner, size: 18, color: _paymentMethod == 'Bank / QR Code' ? AppColors.primaryAccent : AppColors.secondaryText),
-                      label: Text('Bank / Card', style: TextStyle(color: _paymentMethod == 'Bank / QR Code' ? AppColors.primaryAccent : AppColors.primaryText)),
+                  OutlinedButton.icon(
+                    onPressed: () => setState(() => _paymentMethod = 'Bank / QR Code'),
+                    style: OutlinedButton.styleFrom(
+                      backgroundColor: _paymentMethod == 'Bank / QR Code' ? AppColors.primaryAccentLight : AppColors.surface,
+                      side: BorderSide(color: _paymentMethod == 'Bank / QR Code' ? AppColors.primaryAccent : AppColors.border),
                     ),
+                    icon: Icon(Icons.qr_code_scanner, size: 17, color: _paymentMethod == 'Bank / QR Code' ? AppColors.primaryAccent : AppColors.secondaryText),
+                    label: Text('Bank / Card', style: TextStyle(color: _paymentMethod == 'Bank / QR Code' ? AppColors.primaryAccent : AppColors.primaryText)),
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: () => setState(() => _paymentMethod = 'Split'),
-                      style: OutlinedButton.styleFrom(
-                        backgroundColor: _paymentMethod == 'Split' ? AppColors.primaryAccentLight : AppColors.surface,
-                        side: BorderSide(color: _paymentMethod == 'Split' ? AppColors.primaryAccent : AppColors.border),
-                      ),
-                      icon: Icon(Icons.call_split, size: 18, color: _paymentMethod == 'Split' ? AppColors.primaryAccent : AppColors.secondaryText),
-                      label: Text('Split', style: TextStyle(color: _paymentMethod == 'Split' ? AppColors.primaryAccent : AppColors.primaryText)),
+                  OutlinedButton.icon(
+                    onPressed: () => setState(() => _paymentMethod = 'Split'),
+                    style: OutlinedButton.styleFrom(
+                      backgroundColor: _paymentMethod == 'Split' ? AppColors.primaryAccentLight : AppColors.surface,
+                      side: BorderSide(color: _paymentMethod == 'Split' ? AppColors.primaryAccent : AppColors.border),
                     ),
+                    icon: Icon(Icons.call_split, size: 17, color: _paymentMethod == 'Split' ? AppColors.primaryAccent : AppColors.secondaryText),
+                    label: Text('Split', style: TextStyle(color: _paymentMethod == 'Split' ? AppColors.primaryAccent : AppColors.primaryText)),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => setState(() => _paymentMethod = 'Tab'),
+                    style: OutlinedButton.styleFrom(
+                      backgroundColor: _paymentMethod == 'Tab' ? AppColors.warningLight : AppColors.surface,
+                      side: BorderSide(color: _paymentMethod == 'Tab' ? AppColors.warning : AppColors.border),
+                    ),
+                    icon: Icon(Icons.receipt_long_outlined, size: 17, color: _paymentMethod == 'Tab' ? AppColors.warning : AppColors.secondaryText),
+                    label: Text('Customer Tab', style: TextStyle(color: _paymentMethod == 'Tab' ? AppColors.warning : AppColors.primaryText)),
                   ),
                 ],
               ),
 
               const SizedBox(height: 12),
 
-              // Explicit Ledger Account Destination Indicator Banner
+              // Explicit Ledger Account Destination Banner
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                 decoration: BoxDecoration(
                   color: _paymentMethod == 'Cash'
                       ? Colors.amber.withValues(alpha: 0.1)
-                      : (_paymentMethod == 'Bank / QR Code' ? AppColors.primaryAccentLight.withValues(alpha: 0.4) : AppColors.surfaceSubtle),
+                      : _paymentMethod == 'Tab'
+                          ? AppColors.warningLight
+                          : AppColors.primaryAccentLight.withValues(alpha: 0.4),
                   borderRadius: BorderRadius.circular(6),
                   border: Border.all(
                     color: _paymentMethod == 'Cash'
                         ? Colors.amber.shade400
-                        : (_paymentMethod == 'Bank / QR Code' ? AppColors.primaryAccent.withValues(alpha: 0.5) : AppColors.border),
+                        : _paymentMethod == 'Tab'
+                            ? AppColors.warningBorder
+                            : AppColors.primaryAccent.withValues(alpha: 0.4),
                   ),
                 ),
                 child: Row(
@@ -1213,22 +1380,34 @@ class _CheckoutModalState extends State<_CheckoutModal> {
                     Icon(
                       _paymentMethod == 'Cash'
                           ? Icons.account_balance_wallet_outlined
-                          : (_paymentMethod == 'Bank / QR Code' ? Icons.account_balance_outlined : Icons.shuffle),
+                          : _paymentMethod == 'Tab'
+                              ? Icons.person_pin_outlined
+                              : Icons.account_balance_outlined,
                       size: 16,
-                      color: _paymentMethod == 'Cash' ? Colors.amber.shade900 : AppColors.primaryAccent,
+                      color: _paymentMethod == 'Cash'
+                          ? Colors.amber.shade900
+                          : _paymentMethod == 'Tab'
+                              ? AppColors.warning
+                              : AppColors.primaryAccent,
                     ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
                         _paymentMethod == 'Cash'
-                            ? 'Ledger Destination: Cash Account will receive funds.'
-                            : (_paymentMethod == 'Bank / QR Code'
-                                ? 'Ledger Destination: Bank Account will receive funds.'
-                                : 'Ledger Destination: Cash and Bank accounts will be credited according to split.'),
+                            ? 'Ledger: Cash (1010) increases & Sales Invoice added automatically.'
+                            : _paymentMethod == 'Bank / QR Code'
+                                ? 'Ledger: Bank (1020) increases & Sales Invoice added automatically.'
+                                : _paymentMethod == 'Split'
+                                    ? 'Ledger: Cash (1010) + Bank (1020) split & Sales Invoice created.'
+                                    : 'Ledger: Customer Receivable / Tab (1200) increases & unpaid Sales Invoice added.',
                         style: AppTypography.metadata.copyWith(
                           fontSize: 11.5,
                           fontWeight: FontWeight.w600,
-                          color: _paymentMethod == 'Cash' ? Colors.amber.shade900 : AppColors.primaryAccent,
+                          color: _paymentMethod == 'Cash'
+                              ? Colors.amber.shade900
+                              : _paymentMethod == 'Tab'
+                                  ? AppColors.warning
+                                  : AppColors.primaryAccent,
                         ),
                       ),
                     ),
@@ -1236,9 +1415,40 @@ class _CheckoutModalState extends State<_CheckoutModal> {
                 ),
               ),
 
+              if (_paymentMethod == 'Tab') ...[
+                const SizedBox(height: 14),
+                if (sortedCustomers.isEmpty)
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AppColors.dangerLight,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: const Text(
+                      'No customers found. Create a Customer (category: Tabs) in the Customers screen first.',
+                    ),
+                  )
+                else
+                  DropdownButtonFormField<CustomerModel>(
+                    initialValue: _selectedTabCustomer,
+                    decoration: const InputDecoration(labelText: 'Select Customer Tab *'),
+                    items: sortedCustomers
+                        .map(
+                          (c) => DropdownMenuItem(
+                            value: c,
+                            child: Text(
+                              '${c.name} [${c.categoryDisplayLabel}] (Rec: ${CurrencyFormatter.formatBHD(c.receivablesBalance)})',
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (val) => setState(() => _selectedTabCustomer = val),
+                  ),
+              ],
+
               const SizedBox(height: 16),
 
-              // Proper Interactive Split Payment Calculator
               if (_paymentMethod == 'Split') ...[
                 Container(
                   padding: const EdgeInsets.all(16),
@@ -1290,9 +1500,7 @@ class _CheckoutModalState extends State<_CheckoutModal> {
                               controller: TextEditingController(text: _cardAmount.toStringAsFixed(3)),
                               onChanged: (val) {
                                 final d = double.tryParse(val) ?? 0.0;
-                                setState(() {
-                                  _cardAmount = d;
-                                });
+                                setState(() => _cardAmount = d);
                               },
                             ),
                           ),
@@ -1335,8 +1543,8 @@ class _CheckoutModalState extends State<_CheckoutModal> {
 
               const SizedBox(height: 16),
 
-              // Save Receipt Folder Selection
-              Text('Receipt Archival Folder', style: AppTypography.cardHeading.copyWith(fontSize: 13)),
+              // Save Receipt Folder Selection + Real File Explorer Folder Picker
+              Text('Invoice / Receipt Save Folder', style: AppTypography.cardHeading.copyWith(fontSize: 13)),
               const SizedBox(height: 8),
               Material(
                 color: Colors.transparent,
@@ -1348,7 +1556,7 @@ class _CheckoutModalState extends State<_CheckoutModal> {
                         groupValue: _useCustomFolder,
                         onChanged: (val) => setState(() => _useCustomFolder = val ?? false),
                         title: Text('Default Folder', style: AppTypography.bodyMedium.copyWith(fontSize: 12)),
-                        subtitle: Text('C:\\Apex\\Receipts\\', style: AppTypography.metadata.copyWith(fontSize: 10)),
+                        subtitle: Text(widget.defaultFolder, style: AppTypography.metadata.copyWith(fontSize: 10), overflow: TextOverflow.ellipsis),
                         contentPadding: EdgeInsets.zero,
                         dense: true,
                       ),
@@ -1358,8 +1566,8 @@ class _CheckoutModalState extends State<_CheckoutModal> {
                         value: true,
                         groupValue: _useCustomFolder,
                         onChanged: (val) => setState(() => _useCustomFolder = val ?? true),
-                        title: Text('Custom Folder', style: AppTypography.bodyMedium.copyWith(fontSize: 12)),
-                        subtitle: Text('Select or type path', style: AppTypography.metadata.copyWith(fontSize: 10)),
+                        title: Text('Choose Folder', style: AppTypography.bodyMedium.copyWith(fontSize: 12)),
+                        subtitle: Text('Browse in File Explorer', style: AppTypography.metadata.copyWith(fontSize: 10)),
                         contentPadding: EdgeInsets.zero,
                         dense: true,
                       ),
@@ -1369,54 +1577,99 @@ class _CheckoutModalState extends State<_CheckoutModal> {
               ),
               if (_useCustomFolder) ...[
                 const SizedBox(height: 6),
-                TextField(
-                  controller: _customFolderCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Custom Folder Destination',
-                    hintText: 'e.g. D:\\MyReceipts\\',
-                    isDense: true,
-                    prefixIcon: Icon(Icons.folder_open, size: 16),
-                  ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _customFolderCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Invoices / Receipts Folder',
+                          isDense: true,
+                          prefixIcon: Icon(Icons.folder_open, size: 16),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    OutlinedButton.icon(
+                      onPressed: () async {
+                        final picked = await PlatformHelper.pickDirectory(
+                          initialDirectory: _customFolderCtrl.text.trim(),
+                        );
+                        if (picked != null && mounted) {
+                          setState(() => _customFolderCtrl.text = picked);
+                          await widget.onFolderPicked(picked);
+                        }
+                      },
+                      icon: const Icon(Icons.folder_outlined, size: 16),
+                      label: const Text('Browse'),
+                    ),
+                  ],
                 ),
               ],
 
               const SizedBox(height: 22),
 
-              // Confirm Actions
               Row(
                 children: [
                   Expanded(
                     child: OutlinedButton(
-                      onPressed: () => Navigator.pop(context),
+                      onPressed: _isSubmitting ? null : () => Navigator.pop(context),
                       child: const Text('Cancel'),
                     ),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
-                    child: ElevatedButton(
-                      onPressed: (_paymentMethod == 'Split' && !isSplitBalanced)
+                    child: ElevatedButton.icon(
+                      onPressed: !canConfirm
                           ? null
-                          : () {
-                              Navigator.pop(context);
+                          : () async {
+                              setState(() => _isSubmitting = true);
                               double cash = 0.0;
                               double bank = 0.0;
+                              CustomerModel? tabCust;
                               if (_paymentMethod == 'Cash') {
                                 cash = widget.total;
                               } else if (_paymentMethod == 'Bank / QR Code') {
                                 bank = widget.total;
-                              } else {
+                              } else if (_paymentMethod == 'Split') {
                                 cash = _cashAmount;
                                 bank = _cardAmount;
+                              } else {
+                                tabCust = _selectedTabCustomer;
                               }
 
-                              final saveDest = _useCustomFolder ? _customFolderCtrl.text.trim() : 'C:\\Apex\\Receipts\\';
+                              final saveDest = _useCustomFolder
+                                  ? _customFolderCtrl.text.trim()
+                                  : widget.defaultFolder;
                               final summary = _paymentMethod == 'Split'
                                   ? 'Split (Cash: ${CurrencyFormatter.formatBHD(_cashAmount)}, Bank/QR: ${CurrencyFormatter.formatBHD(_cardAmount)})'
-                                  : _paymentMethod;
+                                  : _paymentMethod == 'Tab'
+                                      ? 'Customer Tab (${tabCust?.name ?? ""})'
+                                      : _paymentMethod;
 
-                              widget.onConfirmed(summary, widget.cartItems, cash, bank, saveDest);
+                              final ok = await widget.onConfirmed(
+                                summary,
+                                widget.cartItems,
+                                cash,
+                                bank,
+                                tabCust,
+                                saveDest,
+                              );
+                              if (!context.mounted) return;
+                              if (ok) {
+                                Navigator.pop(context);
+                              } else {
+                                setState(() => _isSubmitting = false);
+                              }
                             },
-                      child: const Text('Confirm & Print Receipt'),
+                      icon: _isSubmitting
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                            )
+                          : const Icon(Icons.print_outlined, size: 17),
+                      label: Text(_isSubmitting ? 'Processing...' : 'Confirm & Print Receipt'),
                     ),
                   ),
                 ],

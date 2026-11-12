@@ -1,15 +1,18 @@
 import { FastifyInstance, FastifyPluginAsync } from 'fastify';
+import { ForbiddenError } from '../../core/errors/app.error.js';
 import { InventoryService } from './inventory.service.js';
 import {
   createProductSchema,
   updateProductSchema,
   purchaseReceiptSchema,
   stockAdjustmentSchema,
+  unifiedStockLogSchema,
+  updateStockMovementSchema,
   createCategorySchema,
   createSupplierSchema,
   updateSupplierSchema,
 } from './inventory.schemas.js';
-import { authenticate, requirePermissions } from '../rbac/rbac.guard.js';
+import { authenticate, requireAnyPermission, requirePermissions } from '../rbac/rbac.guard.js';
 import { clampPagination } from '../../core/security/security.middleware.js';
 
 export const inventoryRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
@@ -96,8 +99,8 @@ export const inventoryRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       const companyId = request.tenantContext!.companyId;
       const userId = request.tenantContext!.userId;
       const validated = createProductSchema.parse(request.body);
-      const product = await InventoryService.createProduct(companyId, userId, validated);
-      return reply.status(201).send({ product });
+      const result = await InventoryService.createProduct(companyId, userId, validated);
+      return reply.status(201).send(result);
     }
   );
 
@@ -239,6 +242,118 @@ export const inventoryRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
         bounded.limit,
         bounded.offset
       );
+      return reply.send(result);
+    }
+  );
+
+  // 8b. Unified Stock Intake / Movement (New Product OR Existing Product Purchase / Adjustment)
+  app.post(
+    '/inventory/stock-log',
+    {
+      preHandler: [authenticate, requireAnyPermission('inventory.create', 'inventory.adjust')],
+      schema: {
+        description:
+          'Unified stock log: create a new product with initial stock intake + accounting journal OR record purchase receipt / adjustment for an existing product',
+        tags: ['Inventory & Products'],
+        security: [{ bearerAuth: [] }],
+      },
+    },
+    async (request, reply) => {
+      const companyId = request.tenantContext!.companyId;
+      const userId = request.tenantContext!.userId;
+      const perms = new Set(request.tenantContext!.permissions);
+      const validated = unifiedStockLogSchema.parse(request.body);
+
+      if (validated.mode === 'NEW_PRODUCT' && !perms.has('inventory.create')) {
+        throw new ForbiddenError('Access denied. inventory.create permission is required to add new products.');
+      }
+      if (validated.mode === 'EXISTING_PRODUCT' && !perms.has('inventory.adjust')) {
+        throw new ForbiddenError('Access denied. inventory.adjust permission is required to update stock levels.');
+      }
+
+      const result = await InventoryService.logUnifiedStockMovement(companyId, userId, validated);
+      return reply.status(201).send(result);
+    }
+  );
+
+  // 8c. Lazy-load Stock Movement Receipt Attachment
+  app.get(
+    '/inventory/movements/:id/receipt',
+    {
+      preHandler: [authenticate, requirePermissions('inventory.view')],
+      schema: {
+        description: 'Fetch attached supplier invoice/bill image or PDF payload for a stock movement',
+        tags: ['Inventory & Products'],
+        security: [{ bearerAuth: [] }],
+        params: {
+          type: 'object',
+          required: ['id'],
+          properties: {
+            id: { type: 'string', format: 'uuid' },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const companyId = request.tenantContext!.companyId;
+      const receipt = await InventoryService.getMovementReceipt(companyId, id);
+      return reply.send({ receipt });
+    }
+  );
+
+  // 8d. Edit Stock Movement (Atomic stock + linked JournalEntry sync + audit)
+  app.patch(
+    '/inventory/movements/:id',
+    {
+      preHandler: [authenticate, requirePermissions('inventory.adjust')],
+      schema: {
+        description: 'Edit a stock movement entry safely (adjusts product stock and updates linked ledger journal entry)',
+        tags: ['Inventory & Products'],
+        security: [{ bearerAuth: [] }],
+        params: {
+          type: 'object',
+          required: ['id'],
+          properties: {
+            id: { type: 'string', format: 'uuid' },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const companyId = request.tenantContext!.companyId;
+      const userId = request.tenantContext!.userId;
+      const validated = updateStockMovementSchema.parse(request.body);
+      const result = await InventoryService.editStockMovement(companyId, userId, id, validated);
+      return reply.send(result);
+    }
+  );
+
+  // 8e. Delete Stock Movement (Restores stock & posts compensating IFRS reversal journal entry)
+  app.delete(
+    '/inventory/movements/:id',
+    {
+      preHandler: [authenticate, requirePermissions('inventory.adjust')],
+      schema: {
+        description: 'Delete a stock movement and post an IFRS-safe compensating reversal entry to the ledger',
+        tags: ['Inventory & Products'],
+        security: [{ bearerAuth: [] }],
+        params: {
+          type: 'object',
+          required: ['id'],
+          properties: {
+            id: { type: 'string', format: 'uuid' },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const companyId = request.tenantContext!.companyId;
+      const userId = request.tenantContext!.userId;
+      const body = (request.body ?? {}) as { reason?: string };
+      const result = await InventoryService.deleteStockMovement(companyId, userId, id, body.reason);
       return reply.send(result);
     }
   );

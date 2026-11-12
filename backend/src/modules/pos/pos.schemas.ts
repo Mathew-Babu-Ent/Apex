@@ -19,7 +19,7 @@ export const cartItemSchema = z.object({
 });
 
 export const paymentSplitSchema = z.object({
-  method: z.enum(['CASH', 'CARD', 'BENEFIT_PAY']),
+  method: z.enum(['CASH', 'CARD', 'BENEFIT_PAY', 'CREDIT']),
   amount: z.number().positive('Payment amount must be greater than zero'),
   reference: z.string().optional(),
 });
