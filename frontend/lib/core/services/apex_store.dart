@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 
 import '../config/platform_helper.dart';
 import '../database/local_database.dart';
+import '../database/local_repository.dart';
 import '../database/outbox_repository.dart';
 import '../models/apex_models.dart';
 import '../network/api_client.dart';
@@ -143,9 +144,36 @@ class ApexStore extends ChangeNotifier {
     return DateTime.now().difference(createdAt).inMinutes < 30;
   }
 
+  /// Instant offline hydration from local SQLite database (sub-10ms response).
+  Future<void> hydrateFromLocalStorage(String companyId) async {
+    if (!LocalDatabase.isInitialized || companyId.isEmpty) return;
+    try {
+      final localProds = await LocalRepository.loadProducts(companyId);
+      final localCats = await LocalRepository.loadCategories(companyId);
+      final localCusts = await LocalRepository.loadCustomers(companyId);
+      final localInvs = await LocalRepository.loadInvoices(companyId);
+      final localExps = await LocalRepository.loadExpenses(companyId);
+
+      if (localProds.isNotEmpty) products = localProds;
+      if (localCats.isNotEmpty) productCategories = localCats;
+      if (localCusts.isNotEmpty) customers = localCusts;
+      if (localInvs.isNotEmpty) invoices = localInvs;
+      if (localExps.isNotEmpty) expenses = localExps;
+
+      notifyListeners();
+    } catch (e) {
+      debugPrint('Local SQLite hydration note: $e');
+    }
+  }
+
   /// Load initial workspace snapshot cleanly across authorized modules.
   Future<void> refreshAll({String timeframe = 'this_month'}) async {
     if (!authService.isAuthenticated) return;
+    final companyId = authService.currentCompany?.id ?? '';
+    if (companyId.isNotEmpty) {
+      await hydrateFromLocalStorage(companyId);
+    }
+
     _isLoading = true;
     _lastError = null;
     notifyListeners();
@@ -244,6 +272,11 @@ class ApexStore extends ChangeNotifier {
           .map(StockMovementModel.fromJson)
           .toList();
     }
+    final compId = authService.currentCompany?.id ?? '';
+    if (compId.isNotEmpty && products.isNotEmpty) {
+      unawaited(LocalRepository.saveProducts(products, compId));
+      unawaited(LocalRepository.saveCategories(productCategories, compId));
+    }
     notifyListeners();
   }
 
@@ -290,6 +323,11 @@ class ApexStore extends ChangeNotifier {
           .map(CustomerModel.fromJson)
           .toList();
     }
+    final compId = authService.currentCompany?.id ?? '';
+    if (compId.isNotEmpty) {
+      if (invoices.isNotEmpty) unawaited(LocalRepository.saveInvoices(invoices, compId));
+      if (customers.isNotEmpty) unawaited(LocalRepository.saveCustomers(customers, compId));
+    }
     notifyListeners();
   }
 
@@ -333,6 +371,10 @@ class ApexStore extends ChangeNotifier {
           .whereType<Map<String, dynamic>>()
           .map(RecurringExpenseModel.fromJson)
           .toList();
+    }
+    final compId = authService.currentCompany?.id ?? '';
+    if (compId.isNotEmpty && expenses.isNotEmpty) {
+      unawaited(LocalRepository.saveExpenses(expenses, compId));
     }
     notifyListeners();
   }
