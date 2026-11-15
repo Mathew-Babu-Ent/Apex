@@ -25,6 +25,7 @@ import { purchasesRoutes } from './modules/purchases/purchases.controller.js';
 import { expensesRoutes } from './modules/expenses/expenses.controller.js';
 import { adminRoutes } from './modules/admin/admin.controller.js';
 import { releasesRoutes } from './modules/releases/releases.controller.js';
+import { syncRoutes } from './modules/sync/sync.controller.js';
 
 export async function buildApp(): Promise<FastifyInstance> {
   const app = fastify({
@@ -161,6 +162,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(auditRoutes, { prefix: '/api/v1' });
   await app.register(adminRoutes, { prefix: '/api/v1/admin' });
   await app.register(releasesRoutes, { prefix: '/api/v1/releases' });
+  await app.register(syncRoutes, { prefix: '/api/v1/sync' });
 
   // Healthcheck Route with Live DB Probe
   app.get(

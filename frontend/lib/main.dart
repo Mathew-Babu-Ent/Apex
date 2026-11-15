@@ -7,13 +7,19 @@ import 'core/services/auth_service.dart';
 import 'core/services/token_store.dart';
 import 'core/services/update_service.dart';
 import 'core/shell/app_shell.dart';
+import 'core/database/local_database.dart';
 import 'core/theme/app_theme.dart';
 import 'core/widgets/apex_splash_screen.dart';
 import 'core/widgets/update_lock_overlay.dart';
 import 'modules/auth/auth_screen.dart';
 
-void main() {
+void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  try {
+    await LocalDatabase.init();
+  } catch (e) {
+    debugPrint('LocalDatabase initialization note: $e');
+  }
   runApp(const ApexApp());
 }
 
@@ -72,8 +78,15 @@ class _ApexAppState extends State<ApexApp> {
       _updateService.initialize(),
     ]);
     if (_authService.isAuthenticated) {
+      _apexStore.syncEngine.start();
       await _syncWorkspaceIfNeeded();
     }
+  }
+
+  @override
+  void dispose() {
+    _apexStore.syncEngine.dispose();
+    super.dispose();
   }
 
   Future<void> _syncWorkspaceIfNeeded() async {

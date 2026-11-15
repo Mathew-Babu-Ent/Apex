@@ -1,0 +1,245 @@
+import 'dart:io';
+import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+/// Embedded SQLite database manager for Apex V1.1.0 Offline-First Engine.
+/// Provides sub-millisecond local reads/writes, WAL concurrency, and atomic outbox commits.
+class LocalDatabase {
+  static Database? _db;
+  static bool _ffiInitialized = false;
+
+  /// Returns the singleton local database instance.
+  static Database get instance {
+    if (_db == null) {
+      throw StateError('LocalDatabase has not been initialized. Call LocalDatabase.init() first.');
+    }
+    return _db!;
+  }
+
+  /// Check whether the database has been initialized.
+  static bool get isInitialized => _db != null;
+
+  /// Initializes SQLite FFI and creates/migrates schema tables.
+  static Future<Database> init({String? inMemoryPath}) async {
+    if (_db != null && _db!.isOpen) {
+      return _db!;
+    }
+
+    if (!kIsWeb && (Platform.isWindows || Platform.isLinux || Platform.isMacOS)) {
+      if (!_ffiInitialized) {
+        sqfliteFfiInit();
+        _ffiInitialized = true;
+      }
+      databaseFactory = databaseFactoryFfi;
+    }
+
+    String dbPath;
+    if (inMemoryPath != null) {
+      dbPath = inMemoryPath;
+    } else {
+      final appSupportDir = await getApplicationSupportDirectory();
+      final dbDir = Directory(p.join(appSupportDir.path, 'Apex', 'database'));
+      if (!await dbDir.exists()) {
+        await dbDir.create(recursive: true);
+      }
+      dbPath = p.join(dbDir.path, 'apex_local.db');
+    }
+
+    _db = await databaseFactory.openDatabase(
+      dbPath,
+      options: OpenDatabaseOptions(
+        version: 1,
+        onConfigure: (db) async {
+          // Enable WAL (Write-Ahead Logging) mode and foreign keys for high-speed concurrent I/O
+          await db.execute('PRAGMA journal_mode = WAL;');
+          await db.execute('PRAGMA synchronous = NORMAL;');
+          await db.execute('PRAGMA foreign_keys = ON;');
+        },
+        onCreate: (db, version) async {
+          await _createSchemaTables(db);
+        },
+      ),
+    );
+
+    return _db!;
+  }
+
+  /// Closes database connection (used during cleanup or tests).
+  static Future<void> close() async {
+    if (_db != null && _db!.isOpen) {
+      await _db!.close();
+      _db = null;
+    }
+  }
+
+  /// Creates all local tables for POS, Inventory, Finance, and Outbox Sync.
+  static Future<void> _createSchemaTables(Database db) async {
+    final batch = db.batch();
+
+    // 1. Local Products
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS local_products (
+        id TEXT PRIMARY KEY,
+        company_id TEXT NOT NULL,
+        sku TEXT NOT NULL,
+        barcode TEXT,
+        name TEXT NOT NULL,
+        cost_price REAL NOT NULL DEFAULT 0.0,
+        selling_price REAL NOT NULL DEFAULT 0.0,
+        stock_quantity INTEGER NOT NULL DEFAULT 0,
+        min_threshold INTEGER NOT NULL DEFAULT 5,
+        category_id TEXT,
+        category_name TEXT,
+        unit TEXT NOT NULL DEFAULT 'pcs',
+        tax_rate REAL NOT NULL DEFAULT 0.10,
+        updated_at TEXT NOT NULL
+      );
+    ''');
+
+    // 2. Local Categories
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS local_categories (
+        id TEXT PRIMARY KEY,
+        company_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        color_hex TEXT,
+        updated_at TEXT NOT NULL
+      );
+    ''');
+
+    // 3. Local Customers
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS local_customers (
+        id TEXT PRIMARY KEY,
+        company_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        phone TEXT,
+        email TEXT,
+        category TEXT NOT NULL DEFAULT 'REGULAR',
+        cr_number TEXT,
+        vat_number TEXT,
+        receivables_balance REAL NOT NULL DEFAULT 0.0,
+        payables_balance REAL NOT NULL DEFAULT 0.0,
+        updated_at TEXT NOT NULL
+      );
+    ''');
+
+    // 4. Local Sales
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS local_sales (
+        id TEXT PRIMARY KEY,
+        company_id TEXT NOT NULL,
+        receipt_number TEXT NOT NULL,
+        cashier_id TEXT NOT NULL,
+        cashier_name TEXT,
+        customer_id TEXT,
+        customer_name TEXT,
+        subtotal REAL NOT NULL,
+        tax_total REAL NOT NULL,
+        total REAL NOT NULL,
+        payment_method TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'COMPLETED',
+        notes TEXT,
+        created_at TEXT NOT NULL
+      );
+    ''');
+
+    // 5. Local Sale Lines
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS local_sale_lines (
+        id TEXT PRIMARY KEY,
+        sale_id TEXT NOT NULL,
+        product_id TEXT NOT NULL,
+        description TEXT NOT NULL,
+        quantity INTEGER NOT NULL,
+        unit_price REAL NOT NULL,
+        tax_rate REAL NOT NULL DEFAULT 0.10,
+        tax_amount REAL NOT NULL DEFAULT 0.0,
+        line_total REAL NOT NULL,
+        FOREIGN KEY (sale_id) REFERENCES local_sales(id) ON DELETE CASCADE
+      );
+    ''');
+
+    // 6. Local Invoices
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS local_invoices (
+        id TEXT PRIMARY KEY,
+        company_id TEXT NOT NULL,
+        invoice_number TEXT NOT NULL,
+        invoice_type TEXT NOT NULL DEFAULT 'SALES',
+        category_label TEXT NOT NULL,
+        customer_id TEXT,
+        customer_name TEXT NOT NULL,
+        issue_date TEXT NOT NULL,
+        due_date TEXT NOT NULL,
+        subtotal REAL NOT NULL,
+        tax_amount REAL NOT NULL,
+        total_amount REAL NOT NULL,
+        paid_amount REAL NOT NULL DEFAULT 0.0,
+        status TEXT NOT NULL,
+        notes TEXT,
+        is_read_only INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      );
+    ''');
+
+    // 7. Local Expenses
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS local_expenses (
+        id TEXT PRIMARY KEY,
+        company_id TEXT NOT NULL,
+        expense_code TEXT,
+        category_id TEXT NOT NULL,
+        category_name TEXT NOT NULL,
+        description TEXT NOT NULL,
+        amount REAL NOT NULL,
+        tax_amount REAL NOT NULL DEFAULT 0.0,
+        total REAL NOT NULL,
+        payment_source TEXT NOT NULL DEFAULT 'BANK',
+        expense_date TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+    ''');
+
+    // 8. Local Accounts (Chart of Accounts snapshot)
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS local_accounts (
+        id TEXT PRIMARY KEY,
+        company_id TEXT NOT NULL,
+        code TEXT NOT NULL,
+        name TEXT NOT NULL,
+        category TEXT NOT NULL,
+        balance REAL NOT NULL DEFAULT 0.0
+      );
+    ''');
+
+    // 9. Transactional Sync Outbox
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS sync_outbox (
+        id TEXT PRIMARY KEY,
+        company_id TEXT NOT NULL,
+        entity_type TEXT NOT NULL,
+        action TEXT NOT NULL,
+        entity_id TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'PENDING',
+        attempts INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT
+      );
+    ''');
+
+    // 10. Sync Metadata (key-value storage for last_sync_time, device_id, etc.)
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS sync_metadata (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+    ''');
+
+    await batch.commit(noResult: true);
+  }
+}

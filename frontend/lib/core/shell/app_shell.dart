@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../services/apex_scope.dart';
+import '../sync/sync_engine.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import '../widgets/update_lock_overlay.dart';
@@ -551,6 +552,35 @@ class _AppShellState extends State<AppShell> {
                 ),
               ],
             ),
+          ),
+          // Cloud Sync Status
+          Builder(
+            builder: (context) {
+              final sync = ApexScope.of(context).apexStore.syncEngine;
+              final isSyncing = sync.status == SyncStatus.syncing;
+              final isOffline = !sync.isOnline || sync.status == SyncStatus.offline;
+              return IconButton(
+                icon: isSyncing
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : Icon(
+                        isOffline ? Icons.cloud_off_outlined : Icons.cloud_done_outlined,
+                        size: 17,
+                        color: isOffline ? AppColors.warning : AppColors.success,
+                      ),
+                constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                padding: EdgeInsets.zero,
+                tooltip: isSyncing
+                    ? 'Syncing with cloud...'
+                    : isOffline
+                        ? 'Offline Mode (${sync.pendingCount} queued)'
+                        : 'Cloud Connected',
+                onPressed: () => sync.syncNow(),
+              );
+            },
           ),
           // Settings Gear Button
           IconButton(

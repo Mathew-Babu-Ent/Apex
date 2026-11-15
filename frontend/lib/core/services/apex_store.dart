@@ -1,10 +1,14 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
 
 import '../config/platform_helper.dart';
+import '../database/local_database.dart';
+import '../database/outbox_repository.dart';
 import '../models/apex_models.dart';
 import '../network/api_client.dart';
+import '../sync/sync_engine.dart';
 import 'auth_service.dart';
 import 'update_service.dart';
 
@@ -60,12 +64,16 @@ class ApexStore extends ChangeNotifier {
   double activePosOpeningFloat = 0.0;
   String posReceiptsFolder = '';
   final Set<String> _dismissedNotificationKeys = {};
+  late final SyncEngine syncEngine;
 
   ApexStore({
     required this.apiClient,
     required this.authService,
     required this.updateService,
-  });
+    SyncEngine? syncEngine,
+  }) {
+    this.syncEngine = syncEngine ?? SyncEngine(apiClient: apiClient, autoStart: false);
+  }
 
   bool get isLoading => _isLoading;
   String? get lastError => _lastError;
@@ -523,8 +531,82 @@ class ApexStore extends ChangeNotifier {
         message: 'Sale ${res['saleNumber'] ?? res['receiptNumber'] ?? ''} completed.',
         sale: res,
       );
-    } on ApiException catch (e) {
-      return (success: false, message: e.message, sale: null);
+    } catch (e) {
+      // Offline fallback: write to local outbox so POS checkout NEVER fails or halts cashier flow
+      final companyId = authService.currentCompany?.id ?? '';
+      if (LocalDatabase.isInitialized && companyId.isNotEmpty) {
+        try {
+          final outboxId = 'sale_${DateTime.now().microsecondsSinceEpoch}';
+          final localReceiptNumber = 'REC-R1-${DateTime.now().millisecondsSinceEpoch % 100000}';
+          final salePayload = {
+            if (activePosSessionId != null) 'sessionId': activePosSessionId,
+            if (customerId != null && customerId.isNotEmpty) 'customerId': customerId,
+            'items': items
+                .map((c) => {
+                      'productId': c.product.id,
+                      'quantity': c.quantity,
+                      'discount': c.discount,
+                    })
+                .toList(),
+            'payments': payments,
+            'discountTotal': discountTotal,
+          };
+
+          await OutboxRepository.enqueue(
+            id: '00000000-0000-0000-0000-${DateTime.now().millisecondsSinceEpoch.toRadixString(16).padLeft(12, '0')}',
+            companyId: companyId,
+            entityType: 'SALE',
+            action: 'CREATE',
+            entityId: outboxId,
+            payload: salePayload,
+          );
+
+          // Deduct local in-memory stock immediately
+          for (final cartItem in items) {
+            final idx = products.indexWhere((p) => p.id == cartItem.product.id);
+            if (idx >= 0) {
+              final current = products[idx];
+              products[idx] = ProductModel(
+                id: current.id,
+                name: current.name,
+                sku: current.sku,
+                barcode: current.barcode,
+                category: current.category,
+                categoryId: current.categoryId,
+                purchaseCost: current.purchaseCost,
+                sellingPrice: current.sellingPrice,
+                stockQuantity: (current.stockQuantity - cartItem.quantity).clamp(0, 9999999),
+                reorderThreshold: current.reorderThreshold,
+                unit: current.unit,
+                taxRate: current.taxRate,
+                remindAt: current.remindAt,
+                createdAt: current.createdAt,
+              );
+            }
+          }
+          notifyListeners();
+
+          // Trigger background sync
+          unawaited(syncEngine.syncNow());
+
+          final mockSale = {
+            'id': outboxId,
+            'receiptNumber': localReceiptNumber,
+            'createdAt': DateTime.now().toIso8601String(),
+            'total': items.fold(0.0, (sum, i) => sum + (i.product.sellingPrice * i.quantity)),
+            'isOffline': true,
+          };
+
+          return (
+            success: true,
+            message: 'Sale recorded locally (Offline Mode). Will sync when online.',
+            sale: mockSale,
+          );
+        } catch (localErr) {
+          debugPrint('Local outbox write error: $localErr');
+        }
+      }
+      return (success: false, message: e is ApiException ? e.message : 'Network connection unavailable.', sale: null);
     }
   }
 
