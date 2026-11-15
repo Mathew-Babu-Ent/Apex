@@ -31,11 +31,23 @@ class _ExpensesScreenState extends State<ExpensesScreen> with SingleTickerProvid
   String _selectedSource = 'All';
   int _currentPage = 1;
   int _pageSize = 15;
+  bool _isLoading = false;
 
   @override
   void initState() {
     super.initState();
     _tabController = TabController(length: 2, vsync: this);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _refreshData());
+  }
+
+  Future<void> _refreshData() async {
+    if (!mounted) return;
+    setState(() => _isLoading = true);
+    try {
+      await ApexScope.of(context).apexStore.loadExpenses();
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
   }
 
   @override
@@ -330,10 +342,23 @@ class _ExpensesScreenState extends State<ExpensesScreen> with SingleTickerProvid
                   Text('Log operating expenses, allocate between cash & bank ledgers, and manage recurring schedules.', style: AppTypography.bodySecondary),
                 ],
               ),
-              ElevatedButton.icon(
-                onPressed: _openRecordExpenseDialog,
-                icon: const Icon(Icons.add, size: 18),
-                label: const Text('Record Direct Expense'),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    onPressed: _isLoading ? null : _refreshData,
+                    icon: _isLoading
+                        ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.refresh, size: 20),
+                    tooltip: 'Refresh Expenses',
+                  ),
+                  const SizedBox(width: 8),
+                  ElevatedButton.icon(
+                    onPressed: _openRecordExpenseDialog,
+                    icon: const Icon(Icons.add, size: 18),
+                    label: const Text('Record Direct Expense'),
+                  ),
+                ],
               ),
             ],
           ),
@@ -479,11 +504,38 @@ class _ExpensesScreenState extends State<ExpensesScreen> with SingleTickerProvid
                     Expanded(
                       child: AppCard(
                         padding: EdgeInsets.zero,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Expanded(
-                              child: LayoutBuilder(
+                        child: filteredExpenses.isEmpty
+                            ? Center(
+                                child: Padding(
+                                  padding: const EdgeInsets.all(40),
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(Icons.payments_outlined, size: 48, color: AppColors.mutedText.withValues(alpha: 0.5)),
+                                      const SizedBox(height: 12),
+                                      Text(
+                                        _searchQuery.isNotEmpty || _selectedCategory != 'All' || _selectedSource != 'All'
+                                            ? 'No expenses match your search or filter criteria'
+                                            : 'No direct expenses recorded yet',
+                                        style: AppTypography.cardHeading,
+                                      ),
+                                      const SizedBox(height: 8),
+                                      Text(
+                                        _searchQuery.isNotEmpty || _selectedCategory != 'All' || _selectedSource != 'All'
+                                            ? 'Try clearing the search query or changing filters above.'
+                                            : 'Click "Record Direct Expense" above to log your first business expenditure.',
+                                        style: AppTypography.bodySecondary,
+                                        textAlign: TextAlign.center,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              )
+                            : Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  Expanded(
+                                    child: LayoutBuilder(
                                 builder: (context, constraints) {
                                   return SingleChildScrollView(
                                     scrollDirection: Axis.horizontal,
@@ -643,7 +695,27 @@ class _ExpensesScreenState extends State<ExpensesScreen> with SingleTickerProvid
                     Expanded(
                       child: AppCard(
                         padding: EdgeInsets.zero,
-                        child: LayoutBuilder(
+                        child: store.recurringExpenses.isEmpty
+                            ? Center(
+                                child: Padding(
+                                  padding: const EdgeInsets.all(40),
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(Icons.repeat, size: 48, color: AppColors.mutedText.withValues(alpha: 0.5)),
+                                      const SizedBox(height: 12),
+                                      Text('No recurring expenses scheduled yet', style: AppTypography.cardHeading),
+                                      const SizedBox(height: 8),
+                                      Text(
+                                        'Click "Add Recurring Expense" above to schedule automated periodic outlays.',
+                                        style: AppTypography.bodySecondary,
+                                        textAlign: TextAlign.center,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              )
+                            : LayoutBuilder(
                           builder: (context, constraints) => SingleChildScrollView(
                             scrollDirection: Axis.horizontal,
                             child: ConstrainedBox(

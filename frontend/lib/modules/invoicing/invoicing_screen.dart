@@ -28,6 +28,23 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
   String _searchQuery = '';
   int _currentPage = 1;
   int _pageSize = 15;
+  bool _isLoading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _refreshData());
+  }
+
+  Future<void> _refreshData() async {
+    if (!mounted) return;
+    setState(() => _isLoading = true);
+    try {
+      await ApexScope.of(context).apexStore.loadInvoicingAndCustomers();
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
 
   void _openCreateInvoiceDialog() {
     final store = ApexScope.of(context).apexStore;
@@ -774,6 +791,14 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
                 ),
               ),
               const SizedBox(width: 16),
+              IconButton(
+                onPressed: _isLoading ? null : _refreshData,
+                icon: _isLoading
+                    ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.refresh, size: 20),
+                tooltip: 'Refresh Invoices',
+              ),
+              const SizedBox(width: 8),
               ElevatedButton.icon(
                 onPressed: _openCreateInvoiceDialog,
                 icon: const Icon(Icons.add, size: 18),
@@ -861,7 +886,34 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Table(
+                if (filteredInvoices.isEmpty)
+                  Container(
+                    padding: const EdgeInsets.symmetric(vertical: 48, horizontal: 24),
+                    alignment: Alignment.center,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.receipt_long_outlined, size: 48, color: AppColors.mutedText.withValues(alpha: 0.5)),
+                        const SizedBox(height: 12),
+                        Text(
+                          _searchQuery.isNotEmpty || _selectedTypeFilter != 'ALL'
+                              ? 'No invoices match your search or filter.'
+                              : 'No invoices found.',
+                          style: AppTypography.cardHeading,
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          _searchQuery.isNotEmpty || _selectedTypeFilter != 'ALL'
+                              ? 'Try clearing the search query or changing the filter above.'
+                              : 'Create a new Tax Invoice or record sales in POS to see invoices here.',
+                          style: AppTypography.bodySecondary,
+                          textAlign: TextAlign.center,
+                        ),
+                      ],
+                    ),
+                  )
+                else ...[
+                  Table(
                   columnWidths: const {
                     0: FlexColumnWidth(1.6),
                     1: FlexColumnWidth(1.9),
@@ -990,17 +1042,18 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
                     }),
                   ],
                 ),
-                if (totalRecords > 0)
-                  AppTablePagination(
-                    currentPage: validPage,
-                    totalRecords: totalRecords,
-                    pageSize: _pageSize,
-                    onPageChanged: (p) => setState(() => _currentPage = p),
-                    onPageSizeChanged: (s) => setState(() {
-                      _pageSize = s;
-                      _currentPage = 1;
-                    }),
-                  ),
+                  if (totalRecords > 0)
+                    AppTablePagination(
+                      currentPage: validPage,
+                      totalRecords: totalRecords,
+                      pageSize: _pageSize,
+                      onPageChanged: (p) => setState(() => _currentPage = p),
+                      onPageSizeChanged: (s) => setState(() {
+                        _pageSize = s;
+                        _currentPage = 1;
+                      }),
+                    ),
+                ],
               ],
             ),
           ),

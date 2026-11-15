@@ -27,6 +27,23 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
   String _selectedPaymentSource = 'All';
   int _currentPage = 1;
   int _pageSize = 15;
+  bool _isLoading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _refreshData());
+  }
+
+  Future<void> _refreshData() async {
+    if (!mounted) return;
+    setState(() => _isLoading = true);
+    try {
+      await ApexScope.of(context).apexStore.loadPurchases();
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
 
   void _openCreateBillDialog() {
     final store = ApexScope.of(context).apexStore;
@@ -460,10 +477,23 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
                   Text('Incoming supplier bills and trade disbursements linked directly into the expense ledger.', style: AppTypography.bodySecondary),
                 ],
               ),
-              ElevatedButton.icon(
-                onPressed: _openCreateBillDialog,
-                icon: const Icon(Icons.add, size: 18),
-                label: const Text('Record Purchase Bill'),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    onPressed: _isLoading ? null : _refreshData,
+                    icon: _isLoading
+                        ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.refresh, size: 20),
+                    tooltip: 'Refresh Purchases',
+                  ),
+                  const SizedBox(width: 8),
+                  ElevatedButton.icon(
+                    onPressed: _openCreateBillDialog,
+                    icon: const Icon(Icons.add, size: 18),
+                    label: const Text('Record Purchase Bill'),
+                  ),
+                ],
               ),
             ],
           ),
