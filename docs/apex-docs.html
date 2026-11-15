@@ -1667,8 +1667,8 @@ void _openUnifiedStockLogModal({ProductModel? preselectedProduct}) {
               </tr>
               <tr>
                 <td data-label="Module"><strong>Members</strong><br/><code>/api/v1/members</code></td>
-                <td data-label="Endpoints"><code>POST /invite</code>, <code>POST /accept-invite</code>, <code>GET /</code>, <code>PATCH /:id/roles</code>, <code>DELETE /:id</code></td>
-                <td data-label="Guards">Rate-limited <code>/accept-invite</code> + existing user password check; <code>company.members</code> + tenant role ID validation on <code>PATCH /:id/roles</code>.</td>
+                <td data-label="Endpoints"><code>POST /invite</code>, <code>POST /accept-invite</code>, <code>GET /</code>, <code>PATCH /:id/roles</code>, <code>DELETE /:id</code>, <code>POST /transfer-ownership</code></td>
+                <td data-label="Guards">Rate-limited <code>/accept-invite</code> + existing user password check; <code>company.members</code> + tenant role ID validation on <code>PATCH /:id/roles</code>; <code>company.settings</code> ownership verification + safe atomic transfer on <code>POST /transfer-ownership</code>.</td>
               </tr>
               <tr>
                 <td data-label="Module"><strong>Accounting</strong><br/><code>/api/v1/accounting</code></td>
@@ -1683,7 +1683,7 @@ void _openUnifiedStockLogModal({ProductModel? preselectedProduct}) {
               <tr>
                 <td data-label="Module"><strong>Inventory &amp; Suppliers</strong><br/><code>/api/v1</code></td>
                 <td data-label="Endpoints"><code>GET /products</code>, <code>GET /products/barcode/:code</code>, <code>POST /products</code>, <code>PATCH /products/:id</code>, <code>POST /inventory/purchase-receipt</code>, <code>POST /inventory/adjust</code>, <code>GET /inventory/low-stock</code>, <code>GET /inventory/movements</code>, <code>GET|POST /inventory/categories</code>, <code>GET /suppliers</code>, <code>GET /suppliers/:id</code>, <code>POST /suppliers</code>, <code>PATCH /suppliers/:id</code></td>
-                <td data-label="Guards"><code>inventory.*</code> RBAC permissions + AVCO cost recalculation on purchase receipt.</td>
+                <td data-label="Guards"><code>inventory.*</code> RBAC permissions + AVCO moving average recalculation with supplier discount deduction on intake and stock movements.</td>
               </tr>
               <tr>
                 <td data-label="Module"><strong>Point of Sale</strong><br/><code>/api/v1/pos</code></td>
@@ -1711,6 +1711,7 @@ void _openUnifiedStockLogModal({ProductModel? preselectedProduct}) {
         <div class="callout info" style="margin-top:16px;">
           <strong>New V1 Governance &amp; Security Endpoints Added:</strong>
           <ul>
+            <li><strong>v1.0.4 Hardening:</strong> <code>POST /api/v1/members/transfer-ownership</code> allows primary owners to safely transfer ownership; <code>SPLIT</code> tender (Cash + Bank wire) supported on invoice and purchase payments; supplier discounts (<code>discountAmount</code>) automatically recalculate net inventory asset value and effective moving average (AVCO) unit cost; and dashboard product sales aggregate across both POS checkout lines and commercial tax invoices.</li>
             <li><code>GET /api/v1/releases/latest?platform=windows&amp;currentVersion=1.0.0</code> — Returns signed Ed25519 release manifest, <code>serverTimeUtc</code>, and <code>mustUpdateNow</code> flag.</li>
             <li><code>POST /api/v1/admin/auth/login</code>, <code>GET /api/v1/admin/auth/me</code>, <code>POST /api/v1/admin/auth/mfa/setup</code>, <code>POST /api/v1/admin/auth/mfa/verify</code> — Dedicated Super-Admin TOTP authentication issuing 8h <code>ADMIN_JWT_SECRET</code> tokens (isolated from tenant <code>JWT_SECRET</code>).</li>
             <li><code>GET/POST /api/v1/admin/releases</code> &amp; <code>PATCH /api/v1/admin/releases/:id/status</code> — Publish or toggle desktop updates with configurable grace hours.</li>

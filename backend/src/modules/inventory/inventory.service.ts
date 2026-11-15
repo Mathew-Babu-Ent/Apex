@@ -519,7 +519,10 @@ export class InventoryService {
     const cost = BHDDecimal.roundBHD(input.purchaseCost);
     const price = BHDDecimal.roundBHD(input.sellingPrice);
     const initialQty = new Decimal(input.initialStock);
-    const totalCost = BHDDecimal.roundBHD(initialQty.mul(cost));
+    const discount = BHDDecimal.roundBHD(input.discountAmount ?? 0);
+    const grossCost = BHDDecimal.roundBHD(initialQty.mul(cost));
+    const totalCost = Decimal.max(0, grossCost.sub(discount));
+    const effectiveCost = initialQty.gt(0) && totalCost.gt(0) ? totalCost.div(initialQty) : cost;
     const paymentMethod: PaymentMethod = input.paymentMethod ?? 'CASH';
     const breakdown = this.resolvePaymentBreakdown(
       totalCost,
@@ -536,7 +539,7 @@ export class InventoryService {
         barcode: input.barcode || undefined,
         categoryId: resolvedCategoryId ?? undefined,
         unit: input.unit,
-        purchaseCost: cost.toNumber(),
+        purchaseCost: BHDDecimal.roundBHD(effectiveCost).toNumber(),
         sellingPrice: price.toNumber(),
         stockQuantity: initialQty.toNumber(),
         reorderThreshold: input.reorderThreshold,
@@ -704,10 +707,13 @@ export class InventoryService {
     const currentCost = new Decimal(product.purchaseCost.toString());
     const receivedQty = new Decimal(input.quantityReceived);
     const purchaseCost = BHDDecimal.roundBHD(input.unitCost);
+    const discount = BHDDecimal.roundBHD(input.discountAmount ?? 0);
+    const grossCost = BHDDecimal.roundBHD(receivedQty.mul(purchaseCost));
+    const movementTotalCost = Decimal.max(0, grossCost.sub(discount));
+    const effectivePurchaseCost = receivedQty.gt(0) && movementTotalCost.gt(0) ? movementTotalCost.div(receivedQty) : purchaseCost;
 
-    const newAVCO = BHDDecimal.calculateNewAVCO(currentQty, currentCost, receivedQty, purchaseCost);
+    const newAVCO = BHDDecimal.calculateNewAVCO(currentQty, currentCost, receivedQty, effectivePurchaseCost);
     const newTotalQty = currentQty.add(receivedQty);
-    const movementTotalCost = BHDDecimal.roundBHD(receivedQty.mul(purchaseCost));
     const paymentMethod: PaymentMethod = input.paymentMethod ?? 'CASH';
     const breakdown = this.resolvePaymentBreakdown(
       movementTotalCost,
@@ -915,6 +921,7 @@ export class InventoryService {
           inlineSupplier: input.inlineSupplier,
           referenceId: input.referenceId,
           paymentMethod: input.paymentMethod,
+          discountAmount: input.discountAmount,
           cashAmount: input.cashAmount,
           bankAmount: input.bankAmount,
           remindAt: input.remindAt,

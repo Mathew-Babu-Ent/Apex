@@ -388,6 +388,7 @@ describe.sequential('Phase 8: End-to-End MVP System Verification Workflow', () =
     expect(dash.liquidity.accountsReceivable).toBe(55.0); // From unpaid invoice
     expect(dash.salesMetrics.salesCount).toBe(1);
     expect(dash.topSellingProducts.length).toBeGreaterThanOrEqual(1);
-    expect(dash.topSellingProducts[0].quantitySold).toBe(4);
+    // 4 units sold via POS in Step 5 + 10 units sold via Commercial Invoice in Step 6 = 14 total units
+    expect(dash.topSellingProducts[0].quantitySold).toBe(14);
   });
 });

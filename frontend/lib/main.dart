@@ -8,6 +8,7 @@ import 'core/services/token_store.dart';
 import 'core/services/update_service.dart';
 import 'core/shell/app_shell.dart';
 import 'core/theme/app_theme.dart';
+import 'core/widgets/apex_splash_screen.dart';
 import 'core/widgets/update_lock_overlay.dart';
 import 'modules/auth/auth_screen.dart';
 
@@ -101,18 +102,7 @@ class _ApexAppState extends State<ApexApp> {
           listenable: Listenable.merge([_authService, _updateService, _apexStore]),
           builder: (context, _) {
             if (!_authService.isInitialized) {
-              return const Scaffold(
-                body: Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      CircularProgressIndicator(),
-                      SizedBox(height: 16),
-                      Text('Initializing Apex Workspace...'),
-                    ],
-                  ),
-                ),
-              );
+              return const ApexSplashScreen();
             }
 
             if (_updateService.isLockedAtBoundary) {

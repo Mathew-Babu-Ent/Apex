@@ -1,7 +1,8 @@
 import 'dart:convert';
-import 'dart:typed_data';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../../core/config/platform_helper.dart';
 import '../../core/models/apex_models.dart';
 import '../../core/services/apex_scope.dart';
@@ -9,6 +10,7 @@ import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_typography.dart';
 import '../../core/utils/currency_formatter.dart';
 import '../../core/widgets/app_card.dart';
+import '../../core/widgets/app_table_pagination.dart';
 import '../../core/widgets/stat_card.dart';
 import '../../core/widgets/status_badge.dart';
 
@@ -27,6 +29,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> with SingleTickerProvid
   String _searchQuery = '';
   String _selectedCategory = 'All';
   String _selectedSource = 'All';
+  int _currentPage = 1;
+  int _pageSize = 15;
 
   @override
   void initState() {
@@ -80,7 +84,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> with SingleTickerProvid
             'amount': amount,
             'taxAmount': 0.0,
             'paymentMethod': method,
-            'expenseDate': DateTime.now().toIso8601String(),
+            'expenseDate': DateTime.now().toUtc().toIso8601String(),
             if (pickedFile != null) ...{
               'receiptFileName': pickedFile.fileName,
               'receiptFileData': pickedFile.dataUri,
@@ -249,19 +253,6 @@ class _ExpensesScreenState extends State<ExpensesScreen> with SingleTickerProvid
     }
   }
 
-  Future<void> _triggerProcessRecurring() async {
-    final store = ApexScope.of(context).apexStore;
-    final res = await store.processDueRecurringExpenses();
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(res.message),
-        backgroundColor: res.success ? AppColors.success : AppColors.danger,
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
-  }
-
   void _openAddRecurringDialog() {
     final store = ApexScope.of(context).apexStore;
     showDialog(
@@ -281,7 +272,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> with SingleTickerProvid
             'taxRate': 0.0,
             'paymentSource': newRec.paymentSource.toUpperCase() == 'CASH' ? 'CASH' : 'BANK',
             'frequency': newRec.frequency.toUpperCase(),
-            'nextExpenseDate': newRec.nextExpenseDate.toIso8601String(),
+            'nextExpenseDate': newRec.nextExpenseDate.toUtc().toIso8601String(),
           });
           if (!mounted) return;
           ScaffoldMessenger.of(context).showSnackBar(
@@ -313,6 +304,12 @@ class _ExpensesScreenState extends State<ExpensesScreen> with SingleTickerProvid
       return matchesSearch && matchesCategory && matchesSource;
     }).toList();
 
+    final totalRecords = filteredExpenses.length;
+    final totalPages = (totalRecords / _pageSize).ceil().clamp(1, 9999);
+    final validPage = _currentPage.clamp(1, totalPages);
+    final startIndex = (validPage - 1) * _pageSize;
+    final pagedExpenses = filteredExpenses.skip(startIndex).take(_pageSize).toList();
+
     return SingleChildScrollView(
       padding: const EdgeInsets.all(28),
       child: Column(
@@ -333,21 +330,10 @@ class _ExpensesScreenState extends State<ExpensesScreen> with SingleTickerProvid
                   Text('Log operating expenses, allocate between cash & bank ledgers, and manage recurring schedules.', style: AppTypography.bodySecondary),
                 ],
               ),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  OutlinedButton.icon(
-                    onPressed: _triggerProcessRecurring,
-                    icon: const Icon(Icons.autorenew, size: 18),
-                    label: const Text('Process Due Expenses'),
-                  ),
-                  const SizedBox(width: 12),
-                  ElevatedButton.icon(
-                    onPressed: _openRecordExpenseDialog,
-                    icon: const Icon(Icons.add, size: 18),
-                    label: const Text('Record Direct Expense'),
-                  ),
-                ],
+              ElevatedButton.icon(
+                onPressed: _openRecordExpenseDialog,
+                icon: const Icon(Icons.add, size: 18),
+                label: const Text('Record Direct Expense'),
               ),
             ],
           ),
@@ -493,123 +479,145 @@ class _ExpensesScreenState extends State<ExpensesScreen> with SingleTickerProvid
                     Expanded(
                       child: AppCard(
                         padding: EdgeInsets.zero,
-                        child: SingleChildScrollView(
-                          scrollDirection: Axis.horizontal,
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(minWidth: 920),
-                            child: Table(
-                              columnWidths: const {
-                                0: FlexColumnWidth(1.6),
-                                1: FlexColumnWidth(1.3),
-                                2: FlexColumnWidth(2.6),
-                                3: FlexColumnWidth(3.0),
-                                4: FlexColumnWidth(1.4),
-                                5: FlexColumnWidth(1.6),
-                                6: FlexColumnWidth(1.6),
-                                7: FlexColumnWidth(1.0),
-                                8: FlexColumnWidth(1.4),
-                              },
-                              children: [
-                                TableRow(
-                                  decoration: const BoxDecoration(
-                                    color: AppColors.tableHeaderBackground,
-                                    border: Border(bottom: BorderSide(color: AppColors.border)),
-                                  ),
-                                  children: [
-                                    Padding(padding: const EdgeInsets.all(12), child: Text('EXPENSE CODE', style: AppTypography.tableHeader)),
-                                    Padding(padding: const EdgeInsets.all(12), child: Text('DATE', style: AppTypography.tableHeader)),
-                                    Padding(padding: const EdgeInsets.all(12), child: Text('CATEGORY', style: AppTypography.tableHeader)),
-                                    Padding(padding: const EdgeInsets.all(12), child: Text('DESCRIPTION', style: AppTypography.tableHeader)),
-                                    Padding(padding: const EdgeInsets.all(12), child: Text('SOURCE', style: AppTypography.tableHeader)),
-                                    Padding(padding: const EdgeInsets.all(12), child: Text('AMOUNT (BHD)', textAlign: TextAlign.right, style: AppTypography.tableHeader)),
-                                    Padding(padding: const EdgeInsets.all(12), child: Text('LOGGED BY', style: AppTypography.tableHeader)),
-                                    Padding(padding: const EdgeInsets.all(12), child: Text('RECEIPT', textAlign: TextAlign.center, style: AppTypography.tableHeader)),
-                                    Padding(padding: const EdgeInsets.all(12), child: Text('ACTIONS', textAlign: TextAlign.center, style: AppTypography.tableHeader)),
-                                  ],
-                                ),
-                                ...filteredExpenses.map((exp) {
-                                  return TableRow(
-                                    decoration: const BoxDecoration(
-                                      border: Border(bottom: BorderSide(color: AppColors.borderSubtle)),
-                                    ),
-                                    children: [
-                                      Padding(
-                                        padding: const EdgeInsets.all(12),
-                                        child: Text(exp.expenseCode, style: AppTypography.bodyMedium.copyWith(fontWeight: FontWeight.w600, color: AppColors.primaryAccent)),
-                                      ),
-                                      Padding(
-                                        padding: const EdgeInsets.all(12),
-                                        child: Text('${exp.date.year}-${exp.date.month.toString().padLeft(2, '0')}-${exp.date.day.toString().padLeft(2, '0')}', style: AppTypography.metadata),
-                                      ),
-                                      Padding(
-                                        padding: const EdgeInsets.all(12),
-                                        child: Text(exp.category, style: AppTypography.bodyMedium.copyWith(fontSize: 12.5)),
-                                      ),
-                                      Padding(
-                                        padding: const EdgeInsets.all(12),
-                                        child: Text(exp.description, style: AppTypography.body),
-                                      ),
-                                      Padding(
-                                        padding: const EdgeInsets.all(12),
-                                        child: Container(
-                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                          decoration: BoxDecoration(
-                                            color: exp.paymentSource.toLowerCase() == 'cash' ? Colors.amber.withValues(alpha: 0.12) : AppColors.primaryAccentLight,
-                                            borderRadius: BorderRadius.circular(4),
-                                          ),
-                                          child: Text(
-                                            exp.paymentSource,
-                                            style: AppTypography.metadata.copyWith(
-                                              color: exp.paymentSource.toLowerCase() == 'cash' ? Colors.amber.shade900 : AppColors.primaryAccent,
-                                              fontWeight: FontWeight.w600,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Expanded(
+                              child: LayoutBuilder(
+                                builder: (context, constraints) {
+                                  return SingleChildScrollView(
+                                    scrollDirection: Axis.horizontal,
+                                    child: ConstrainedBox(
+                                      constraints: BoxConstraints(minWidth: math.max(920.0, constraints.maxWidth)),
+                                      child: Table(
+                                        columnWidths: const {
+                                          0: FlexColumnWidth(1.6),
+                                          1: FlexColumnWidth(1.3),
+                                          2: FlexColumnWidth(2.6),
+                                          3: FlexColumnWidth(3.0),
+                                          4: FlexColumnWidth(1.4),
+                                          5: FlexColumnWidth(1.6),
+                                          6: FlexColumnWidth(1.6),
+                                          7: FlexColumnWidth(1.0),
+                                          8: FlexColumnWidth(1.4),
+                                        },
+                                        children: [
+                                          TableRow(
+                                            decoration: const BoxDecoration(
+                                              color: AppColors.tableHeaderBackground,
+                                              border: Border(bottom: BorderSide(color: AppColors.border)),
                                             ),
+                                            children: [
+                                              Padding(padding: const EdgeInsets.all(12), child: Text('EXPENSE CODE', style: AppTypography.tableHeader)),
+                                              Padding(padding: const EdgeInsets.all(12), child: Text('DATE', style: AppTypography.tableHeader)),
+                                              Padding(padding: const EdgeInsets.all(12), child: Text('CATEGORY', style: AppTypography.tableHeader)),
+                                              Padding(padding: const EdgeInsets.all(12), child: Text('DESCRIPTION', style: AppTypography.tableHeader)),
+                                              Padding(padding: const EdgeInsets.all(12), child: Text('SOURCE', style: AppTypography.tableHeader)),
+                                              Padding(padding: const EdgeInsets.all(12), child: Text('AMOUNT (BHD)', textAlign: TextAlign.right, style: AppTypography.tableHeader)),
+                                              Padding(padding: const EdgeInsets.all(12), child: Text('LOGGED BY', style: AppTypography.tableHeader)),
+                                              Padding(padding: const EdgeInsets.all(12), child: Text('RECEIPT', textAlign: TextAlign.center, style: AppTypography.tableHeader)),
+                                              Padding(padding: const EdgeInsets.all(12), child: Text('ACTIONS', textAlign: TextAlign.center, style: AppTypography.tableHeader)),
+                                            ],
                                           ),
-                                        ),
-                                      ),
-                                      Padding(
-                                        padding: const EdgeInsets.all(12),
-                                        child: Text(CurrencyFormatter.formatBHD(exp.amount), textAlign: TextAlign.right, style: AppTypography.financialTableAmount),
-                                      ),
-                                      Padding(
-                                        padding: const EdgeInsets.all(12),
-                                        child: Text(exp.loggedBy, style: AppTypography.metadata),
-                                      ),
-                                      Padding(
-                                        padding: const EdgeInsets.all(6),
-                                        child: exp.hasReceipt || exp.receiptRef != null
-                                            ? Center(
-                                                child: IconButton(
-                                                  tooltip: exp.receiptRef ?? 'View Receipt Attachment',
-                                                  onPressed: () => _openExpenseReceiptPreview(exp),
-                                                  icon: const Icon(Icons.receipt_long_outlined, size: 18, color: AppColors.primaryAccent),
+                                          ...pagedExpenses.map((exp) {
+                                            return TableRow(
+                                              decoration: const BoxDecoration(
+                                                border: Border(bottom: BorderSide(color: AppColors.borderSubtle)),
+                                              ),
+                                              children: [
+                                                Padding(
+                                                  padding: const EdgeInsets.all(12),
+                                                  child: Text(exp.expenseCode, style: AppTypography.bodyMedium.copyWith(fontWeight: FontWeight.w600, color: AppColors.primaryAccent)),
                                                 ),
-                                              )
-                                            : Center(child: Text('—', style: AppTypography.metadata.copyWith(color: AppColors.mutedText))),
+                                                Padding(
+                                                  padding: const EdgeInsets.all(12),
+                                                  child: Text('${exp.date.year}-${exp.date.month.toString().padLeft(2, '0')}-${exp.date.day.toString().padLeft(2, '0')}', style: AppTypography.metadata),
+                                                ),
+                                                Padding(
+                                                  padding: const EdgeInsets.all(12),
+                                                  child: Text(exp.category, style: AppTypography.bodyMedium.copyWith(fontSize: 12.5)),
+                                                ),
+                                                Padding(
+                                                  padding: const EdgeInsets.all(12),
+                                                  child: Text(exp.description, style: AppTypography.body),
+                                                ),
+                                                Padding(
+                                                  padding: const EdgeInsets.all(12),
+                                                  child: Container(
+                                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                                    decoration: BoxDecoration(
+                                                      color: exp.paymentSource.toLowerCase() == 'cash' ? Colors.amber.withValues(alpha: 0.12) : AppColors.primaryAccentLight,
+                                                      borderRadius: BorderRadius.circular(4),
+                                                    ),
+                                                    child: Text(
+                                                      exp.paymentSource,
+                                                      style: AppTypography.metadata.copyWith(
+                                                        color: exp.paymentSource.toLowerCase() == 'cash' ? Colors.amber.shade900 : AppColors.primaryAccent,
+                                                        fontWeight: FontWeight.w600,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
+                                                Padding(
+                                                  padding: const EdgeInsets.all(12),
+                                                  child: Text(CurrencyFormatter.formatBHD(exp.amount), textAlign: TextAlign.right, style: AppTypography.financialTableAmount),
+                                                ),
+                                                Padding(
+                                                  padding: const EdgeInsets.all(12),
+                                                  child: Text(exp.loggedBy, style: AppTypography.metadata),
+                                                ),
+                                                Padding(
+                                                  padding: const EdgeInsets.all(6),
+                                                  child: exp.hasReceipt || exp.receiptRef != null
+                                                      ? Center(
+                                                          child: IconButton(
+                                                            tooltip: exp.receiptRef ?? 'View Receipt Attachment',
+                                                            onPressed: () => _openExpenseReceiptPreview(exp),
+                                                            icon: const Icon(Icons.receipt_long_outlined, size: 18, color: AppColors.primaryAccent),
+                                                          ),
+                                                        )
+                                                      : Center(child: Text('—', style: AppTypography.metadata.copyWith(color: AppColors.mutedText))),
+                                                ),
+                                                Padding(
+                                                  padding: const EdgeInsets.all(6),
+                                                  child: Row(
+                                                    mainAxisAlignment: MainAxisAlignment.center,
+                                                    children: [
+                                                      IconButton(
+                                                        icon: const Icon(Icons.edit_outlined, size: 16, color: AppColors.secondaryText),
+                                                        tooltip: 'Edit Expense',
+                                                        onPressed: () => _openEditExpenseDialog(exp),
+                                                      ),
+                                                      IconButton(
+                                                        icon: const Icon(Icons.delete_outline, size: 16, color: AppColors.danger),
+                                                        tooltip: 'Delete Expense',
+                                                        onPressed: () => _confirmDeleteExpense(exp),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                ),
+                                              ],
+                                            );
+                                          }),
+                                        ],
                                       ),
-                                      Padding(
-                                        padding: const EdgeInsets.all(6),
-                                        child: Row(
-                                          mainAxisAlignment: MainAxisAlignment.center,
-                                          children: [
-                                            IconButton(
-                                              icon: const Icon(Icons.edit_outlined, size: 16, color: AppColors.secondaryText),
-                                              tooltip: 'Edit Expense',
-                                              onPressed: () => _openEditExpenseDialog(exp),
-                                            ),
-                                            IconButton(
-                                              icon: const Icon(Icons.delete_outline, size: 16, color: AppColors.danger),
-                                              tooltip: 'Delete Expense',
-                                              onPressed: () => _confirmDeleteExpense(exp),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ],
+                                    ),
                                   );
-                                }),
-                              ],
+                                },
+                              ),
                             ),
-                          ),
+                            if (totalRecords > 0)
+                              AppTablePagination(
+                                currentPage: validPage,
+                                totalRecords: totalRecords,
+                                pageSize: _pageSize,
+                                onPageChanged: (p) => setState(() => _currentPage = p),
+                                onPageSizeChanged: (s) => setState(() {
+                                  _pageSize = s;
+                                  _currentPage = 1;
+                                }),
+                              ),
+                          ],
                         ),
                       ),
                     ),
@@ -635,11 +643,12 @@ class _ExpensesScreenState extends State<ExpensesScreen> with SingleTickerProvid
                     Expanded(
                       child: AppCard(
                         padding: EdgeInsets.zero,
-                        child: SingleChildScrollView(
-                          scrollDirection: Axis.horizontal,
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(minWidth: 880),
-                            child: Table(
+                        child: LayoutBuilder(
+                          builder: (context, constraints) => SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: ConstrainedBox(
+                              constraints: BoxConstraints(minWidth: math.max(880.0, constraints.maxWidth)),
+                              child: Table(
                               columnWidths: const {
                                 0: FlexColumnWidth(2.5),
                                 1: FlexColumnWidth(2.5),
@@ -734,6 +743,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> with SingleTickerProvid
                         ),
                       ),
                     ),
+                    ),
                   ],
                 ),
               ],
@@ -820,7 +830,7 @@ class _RecordExpenseModalState extends State<_RecordExpenseModal> {
               value: _selectedCategoryId ?? _category,
               decoration: const InputDecoration(
                 labelText: 'Expense Category *',
-                helperText: 'Posts directly to linked GL Expense Account (e.g. 6090 Other Expenses).',
+                helperText: 'Posts directly to linked Operating Expense Account.',
               ),
               items: widget.categories.isNotEmpty
                   ? widget.categories
@@ -864,6 +874,7 @@ class _RecordExpenseModalState extends State<_RecordExpenseModal> {
             TextField(
               controller: _amountCtrl,
               keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d{0,3}'))],
               decoration: const InputDecoration(
                 labelText: 'Amount (BHD) *',
                 hintText: '0.000',
@@ -885,7 +896,7 @@ class _RecordExpenseModalState extends State<_RecordExpenseModal> {
                       side: BorderSide(color: _paymentSource == 'Bank' ? AppColors.primaryAccent : AppColors.border),
                     ),
                     icon: Icon(Icons.account_balance, size: 16, color: _paymentSource == 'Bank' ? AppColors.primaryAccent : AppColors.secondaryText),
-                    label: Text('Bank (1020)', style: TextStyle(color: _paymentSource == 'Bank' ? AppColors.primaryAccent : AppColors.primaryText)),
+                    label: Text('Bank Transfer / BenefitPay', style: TextStyle(color: _paymentSource == 'Bank' ? AppColors.primaryAccent : AppColors.primaryText)),
                   ),
                 ),
                 const SizedBox(width: 10),
@@ -897,7 +908,7 @@ class _RecordExpenseModalState extends State<_RecordExpenseModal> {
                       side: BorderSide(color: _paymentSource == 'Cash' ? Colors.amber.shade800 : AppColors.border),
                     ),
                     icon: Icon(Icons.payments, size: 16, color: _paymentSource == 'Cash' ? Colors.amber.shade800 : AppColors.secondaryText),
-                    label: Text('Cash (1010)', style: TextStyle(color: _paymentSource == 'Cash' ? Colors.amber.shade900 : AppColors.primaryText)),
+                    label: Text('Cash Drawer', style: TextStyle(color: _paymentSource == 'Cash' ? Colors.amber.shade900 : AppColors.primaryText)),
                   ),
                 ),
               ],
@@ -968,7 +979,18 @@ class _RecordExpenseModalState extends State<_RecordExpenseModal> {
                       : () async {
                           final amt = double.tryParse(_amountCtrl.text) ?? 0.0;
                           final desc = _descCtrl.text.trim();
-                          if (amt <= 0 || desc.isEmpty) return;
+                          if (amt <= 0) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(content: Text('Please enter a valid expense amount greater than 0.000 BHD.'), backgroundColor: AppColors.danger),
+                            );
+                            return;
+                          }
+                          if (desc.isEmpty) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(content: Text('Please enter an expense description.'), backgroundColor: AppColors.danger),
+                            );
+                            return;
+                          }
 
                           setState(() => _isSubmitting = true);
                           await widget.onExpenseRecorded(
@@ -981,7 +1003,7 @@ class _RecordExpenseModalState extends State<_RecordExpenseModal> {
                           );
                           if (context.mounted) Navigator.pop(context);
                         },
-                  child: Text(_isSubmitting ? 'Posting...' : 'Post to Expense & GL'),
+                  child: Text(_isSubmitting ? 'Posting...' : 'Post Operating Expense'),
                 ),
               ],
             ),
@@ -1072,6 +1094,7 @@ class _EditExpenseModalState extends State<_EditExpenseModal> {
             TextField(
               controller: _amountCtrl,
               keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d{0,3}'))],
               decoration: const InputDecoration(labelText: 'Amount (BHD) *', suffixText: 'BHD'),
             ),
             const SizedBox(height: 12),
@@ -1079,8 +1102,8 @@ class _EditExpenseModalState extends State<_EditExpenseModal> {
               value: _paymentSource,
               decoration: const InputDecoration(labelText: 'Source'),
               items: const [
-                DropdownMenuItem(value: 'Bank', child: Text('Bank (1020)')),
-                DropdownMenuItem(value: 'Cash', child: Text('Cash (1010)')),
+                DropdownMenuItem(value: 'Bank', child: Text('Bank Transfer / BenefitPay')),
+                DropdownMenuItem(value: 'Cash', child: Text('Cash Drawer')),
               ],
               onChanged: (val) => setState(() => _paymentSource = val ?? _paymentSource),
             ),
@@ -1180,7 +1203,8 @@ class _CreateRecurringModalState extends State<_CreateRecurringModal> {
             const SizedBox(height: 10),
             TextField(
               controller: _amtCtrl,
-              keyboardType: TextInputType.number,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d{0,3}'))],
               decoration: const InputDecoration(labelText: 'Amount (BHD) *', suffixText: 'BHD'),
             ),
             const SizedBox(height: 10),

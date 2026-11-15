@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../../../core/models/apex_models.dart';
 import '../../../core/services/apex_scope.dart';
 import '../../../core/theme/app_colors.dart';
@@ -78,27 +79,179 @@ class _MembersScreenState extends State<MembersScreen> {
               if (emailCtrl.text.trim().isEmpty) return;
               Navigator.pop(ctx);
               final days = int.tryParse(daysCtrl.text.trim());
+              final email = emailCtrl.text.trim();
               final res = await store.inviteMember(
-                email: emailCtrl.text.trim(),
+                email: email,
                 roleId: selectedRole,
                 validDays: days,
               );
               if (!mounted) return;
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text(
-                    res.success && res.inviteToken != null
-                        ? '${res.message} Invite Token: ${res.inviteToken}'
-                        : res.message,
+              if (res.success && res.inviteToken != null) {
+                _showInviteLinkDialog(email, res.inviteToken!);
+              } else {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(res.message),
+                    backgroundColor: res.success ? AppColors.success : AppColors.danger,
+                    duration: const Duration(seconds: 4),
                   ),
-                  backgroundColor: res.success ? AppColors.success : AppColors.danger,
-                  duration: const Duration(seconds: 6),
-                ),
-              );
+                );
+              }
             },
             child: const Text('Send Invitation'),
           ),
         ],
+      ),
+    );
+  }
+
+  void _showInviteLinkDialog(String email, String token) {
+    final inviteLink = 'https://apex.bh/invite?token=$token';
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Row(
+          children: [
+            Icon(Icons.link, color: AppColors.primaryAccent),
+            SizedBox(width: 8),
+            Text('Invitation Link Created'),
+          ],
+        ),
+        content: SizedBox(
+          width: 440,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'An invitation was created for $email. Share the link below to allow them to set up their account and join.',
+                style: AppTypography.bodySecondary,
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                controller: TextEditingController(text: inviteLink),
+                readOnly: true,
+                decoration: const InputDecoration(
+                  labelText: 'Invitation Link',
+                  suffixIcon: Icon(Icons.copy, size: 18),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          OutlinedButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Close'),
+          ),
+          ElevatedButton.icon(
+            icon: const Icon(Icons.copy, size: 16),
+            label: const Text('Copy Invitation Link'),
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: inviteLink));
+              if (!ctx.mounted) return;
+              Navigator.pop(ctx);
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('Invitation link copied to clipboard!'),
+                  backgroundColor: AppColors.success,
+                  behavior: SnackBarBehavior.floating,
+                ),
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _openTransferOwnershipDialog() {
+    final store = ApexScope.of(context).apexStore;
+    final otherMembers = store.members
+        .where((m) =>
+            m.status.toUpperCase() == 'ACTIVE' &&
+            m.userId.isNotEmpty)
+        .toList();
+
+    if (otherMembers.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('No active members available to transfer ownership to. Please invite and activate a member first.'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+
+    String selectedMemberUserId = otherMembers.first.userId;
+    bool isTransferring = false;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setModalState) => AlertDialog(
+          title: const Row(
+            children: [
+              Icon(Icons.swap_horiz, color: AppColors.warning),
+              SizedBox(width: 8),
+              Text('Transfer Company Ownership'),
+            ],
+          ),
+          content: SizedBox(
+            width: 440,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Transferring ownership grants complete administrative authority to the selected member. You will remain an active member under your remaining roles.',
+                  style: AppTypography.bodySecondary,
+                ),
+                const SizedBox(height: 16),
+                DropdownButtonFormField<String>(
+                  value: selectedMemberUserId,
+                  decoration: const InputDecoration(labelText: 'Select New Company Owner *'),
+                  items: otherMembers.map((m) {
+                    return DropdownMenuItem<String>(
+                      value: m.userId,
+                      child: Text('${m.name} (${m.email})'),
+                    );
+                  }).toList(),
+                  onChanged: (val) {
+                    if (val != null) {
+                      setModalState(() => selectedMemberUserId = val);
+                    }
+                  },
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            OutlinedButton(
+              onPressed: isTransferring ? null : () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: AppColors.danger),
+              onPressed: isTransferring
+                  ? null
+                  : () async {
+                      setModalState(() => isTransferring = true);
+                      final res = await store.transferOwnership(selectedMemberUserId);
+                      if (!ctx.mounted) return;
+                      Navigator.pop(ctx);
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(res.message),
+                          backgroundColor: res.success ? AppColors.success : AppColors.danger,
+                          behavior: SnackBarBehavior.floating,
+                        ),
+                      );
+                    },
+              child: Text(isTransferring ? 'Transferring...' : 'Confirm Transfer'),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -225,10 +378,20 @@ class _MembersScreenState extends State<MembersScreen> {
                   Text("Manage your company's employees, access, and roles.", style: AppTypography.bodySecondary),
                 ],
               ),
-              ElevatedButton.icon(
-                onPressed: _openInviteDialog,
-                icon: const Icon(Icons.person_add_outlined, size: 18),
-                label: const Text('Invite Member'),
+              Row(
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: _openTransferOwnershipDialog,
+                    icon: const Icon(Icons.swap_horiz, size: 18),
+                    label: const Text('Transfer Ownership'),
+                  ),
+                  const SizedBox(width: 10),
+                  ElevatedButton.icon(
+                    onPressed: _openInviteDialog,
+                    icon: const Icon(Icons.person_add_outlined, size: 18),
+                    label: const Text('Invite Member'),
+                  ),
+                ],
               ),
             ],
           ),

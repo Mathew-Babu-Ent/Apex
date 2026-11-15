@@ -25,7 +25,7 @@ export const createInvoiceSchema = z.object({
   customerId: z.string().uuid().optional().nullable(),
   inlineCustomer: inlineCustomerSchema.optional(),
   saleId: z.string().uuid().optional(),
-  dueDate: z.string().datetime().or(z.string().regex(/^\d{4}-\d{2}-\d{2}$/)),
+  dueDate: z.string().refine((v) => !isNaN(Date.parse(v)), 'Invalid date or datetime format'),
   lines: z.array(invoiceLineSchema).min(1, 'Invoice must have at least one line item'),
   notes: z.string().optional(),
 });
@@ -35,7 +35,9 @@ export type CreateInvoiceInput = z.infer<typeof createInvoiceSchema>;
 export const updateInvoiceStatusSchema = z.object({
   status: z.nativeEnum(InvoiceStatus),
   amountPaid: z.number().min(0).optional(),
-  paymentMethod: z.enum(['CASH', 'BANK']).default('BANK'),
+  paymentMethod: z.enum(['CASH', 'BANK', 'SPLIT']).default('BANK'),
+  cashAmount: z.number().min(0).optional(),
+  bankAmount: z.number().min(0).optional(),
 });
 
 export type UpdateInvoiceStatusInput = z.infer<typeof updateInvoiceStatusSchema>;

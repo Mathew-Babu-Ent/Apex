@@ -141,43 +141,75 @@ export class AnalyticsService {
       ? BHDDecimal.roundBHD(totalSalesGross.div(salesCount)).toNumber()
       : 0;
 
-    // 4. Top Selling Products
-    const topLines = await rawPrisma.saleLine.groupBy({
-      by: ['productId'],
-      where: {
-        sale: {
-          companyId,
-          status: 'COMPLETED',
-          createdAt: { gte: start, lte: end },
+    // 4. Top Selling Products (combining POS Sales + B2B Invoices)
+    const [topSaleLines, topInvoiceLines] = await Promise.all([
+      rawPrisma.saleLine.groupBy({
+        by: ['productId'],
+        where: {
+          sale: {
+            companyId,
+            status: 'COMPLETED',
+            createdAt: { gte: start, lte: end },
+          },
         },
-      },
-      _sum: {
-        quantity: true,
-        lineTotal: true,
-      },
-      orderBy: {
         _sum: {
-          lineTotal: 'desc',
+          quantity: true,
+          lineTotal: true,
         },
-      },
-      take: 5,
-    });
+      }),
+      rawPrisma.invoiceLine.groupBy({
+        by: ['productId'],
+        where: {
+          productId: { not: null },
+          invoice: {
+            companyId,
+            saleId: null,
+            status: { in: ['ISSUED', 'PAID'] },
+            createdAt: { gte: start, lte: end },
+          },
+        },
+        _sum: {
+          quantity: true,
+          lineTotal: true,
+        },
+      }),
+    ]);
 
-    const productIds = topLines.map((l) => l.productId);
+    const productStats = new Map<string, { qty: number; rev: number }>();
+    for (const line of topSaleLines) {
+      if (!line.productId) continue;
+      const cur = productStats.get(line.productId) || { qty: 0, rev: 0 };
+      cur.qty += Number(line._sum.quantity || 0);
+      cur.rev += Number(line._sum.lineTotal || 0);
+      productStats.set(line.productId, cur);
+    }
+    for (const line of topInvoiceLines) {
+      if (!line.productId) continue;
+      const cur = productStats.get(line.productId) || { qty: 0, rev: 0 };
+      cur.qty += Number(line._sum.quantity || 0);
+      cur.rev += Number(line._sum.lineTotal || 0);
+      productStats.set(line.productId, cur);
+    }
+
+    const sortedProductEntries = Array.from(productStats.entries())
+      .sort((a, b) => b[1].rev - a[1].rev)
+      .slice(0, 5);
+
+    const productIds = sortedProductEntries.map(([pid]) => pid);
     const productInfo = await rawPrisma.product.findMany({
       where: { id: { in: productIds }, companyId },
       select: { id: true, name: true, sku: true },
     });
     const productMap = new Map(productInfo.map((p) => [p.id, p]));
 
-    const topSellingProducts = topLines.map((l) => {
-      const prod = productMap.get(l.productId);
+    const topSellingProducts = sortedProductEntries.map(([pid, stats]) => {
+      const prod = productMap.get(pid);
       return {
-        productId: l.productId,
+        productId: pid,
         name: prod?.name || 'Unknown Item',
         sku: prod?.sku || 'N/A',
-        quantitySold: Number(l._sum.quantity || 0),
-        totalRevenue: Number(l._sum.lineTotal || 0),
+        quantitySold: stats.qty,
+        totalRevenue: stats.rev,
       };
     });
 

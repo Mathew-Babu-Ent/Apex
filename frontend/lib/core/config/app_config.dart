@@ -13,8 +13,10 @@ class AppConfig {
 
   static const String defaultAppVersion = String.fromEnvironment(
     'APEX_APP_VERSION',
-    defaultValue: '1.0.3',
+    defaultValue: '1.0.4',
   );
+
+  static String get appVersion => defaultAppVersion;
 
   /// Raw 32-byte Ed25519 public key encoded as Base64 for release manifest verification.
   static const String releasePublicKeyBase64 = String.fromEnvironment(

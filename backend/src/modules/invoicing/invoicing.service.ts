@@ -286,8 +286,35 @@ export class InvoicingService {
       const deltaPaid = BHDDecimal.roundBHD(amountPaid.sub(prevPaid));
       let paymentJournalNumber: string | null = null;
       if (deltaPaid.gt(0) && input.status !== 'CANCELLED') {
-        const cashOrBankCode = input.paymentMethod === 'CASH' ? '1010' : '1020';
         const customerName = invoice.customer?.name || 'Customer';
+        const lines: any[] = [];
+        if (input.paymentMethod === 'SPLIT') {
+          const cashShare = input.cashAmount !== undefined
+            ? BHDDecimal.roundBHD(input.cashAmount)
+            : BHDDecimal.roundBHD(deltaPaid.div(2));
+          const bankShare = input.bankAmount !== undefined
+            ? BHDDecimal.roundBHD(input.bankAmount)
+            : BHDDecimal.roundBHD(deltaPaid.sub(cashShare));
+          lines.push(
+            { accountCode: '1010', debit: cashShare, credit: new Decimal(0), description: `Cash share for ${invoice.invoiceNumber}` },
+            { accountCode: '1020', debit: bankShare, credit: new Decimal(0), description: `Bank share for ${invoice.invoiceNumber}` },
+          );
+        } else {
+          const cashOrBankCode = input.paymentMethod === 'CASH' ? '1010' : '1020';
+          lines.push({
+            accountCode: cashOrBankCode,
+            debit: deltaPaid,
+            credit: new Decimal(0),
+            description: `Payment received via ${input.paymentMethod ?? 'BANK'} for ${invoice.invoiceNumber}`,
+          });
+        }
+        lines.push({
+          accountCode: '1200',
+          debit: new Decimal(0),
+          credit: deltaPaid,
+          description: `AR settlement for ${invoice.invoiceNumber}`,
+        });
+
         const je = await JournalService.postEntry(
           {
             companyId,
@@ -295,20 +322,7 @@ export class InvoicingService {
             description: `Invoice payment collected (${invoice.invoiceNumber}) from ${customerName}`,
             referenceType: 'INVOICE_PAYMENT',
             referenceId: invoice.id,
-            lines: [
-              {
-                accountCode: cashOrBankCode,
-                debit: deltaPaid,
-                credit: new Decimal(0),
-                description: `Payment received via ${input.paymentMethod ?? 'BANK'} for ${invoice.invoiceNumber}`,
-              },
-              {
-                accountCode: '1200',
-                debit: new Decimal(0),
-                credit: deltaPaid,
-                description: `AR settlement for ${invoice.invoiceNumber}`,
-              },
-            ],
+            lines,
           },
           tx
         );

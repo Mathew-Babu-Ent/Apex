@@ -23,6 +23,16 @@ class _DashboardScreenState extends State<DashboardScreen> {
   String _selectedDateRange = 'This Month';
   String _selectedChart = 'Financial Summary';
 
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        ApexScope.of(context).apexStore.loadDashboard(timeframe: _mapTimeframe(_selectedDateRange));
+      }
+    });
+  }
+
   String _mapTimeframe(String label) {
     switch (label) {
       case 'Today':
@@ -44,7 +54,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final summary = store.dashboardSummary;
     final totalExpensesAndCogs = summary.costOfGoodsSold + summary.operatingExpenses;
     final lowStockProducts = store.products.where((p) => p.isLowStock).toList();
-    final recentLogs = store.activityLogs.take(6).toList();
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(28),
@@ -143,7 +152,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     const SizedBox(width: 16),
                     Expanded(
                       child: StatCard(
-                        title: 'Receivables (1200)',
+                        title: 'Receivables',
                         amount: summary.accountsReceivable,
                         comparisonPeriod: 'unpaid B2B invoices',
                         icon: Icons.hourglass_top,
@@ -152,7 +161,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     const SizedBox(width: 16),
                     Expanded(
                       child: StatCard(
-                        title: 'Payables (2010)',
+                        title: 'Payables',
                         amount: summary.accountsPayable,
                         comparisonPeriod: 'due to vendors',
                         icon: Icons.assignment_outlined,
@@ -189,7 +198,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       child: StatCard(
                         title: 'Cash & Bank Liquidity',
                         amount: summary.totalCashLiquidity,
-                        comparisonPeriod: '1010 + 1020 + 1030',
+                        comparisonPeriod: 'Cash & Bank deposits',
                         icon: Icons.account_balance_wallet_outlined,
                       ),
                     ),
@@ -309,14 +318,22 @@ class _DashboardScreenState extends State<DashboardScreen> {
             children: [
               // Top-Selling Products Table
               Expanded(
-                flex: 3,
                 child: AppCard(
                   title: 'Top-Selling Products',
-                  subtitle: 'Ranked by revenue generation in current fiscal cycle',
-                  child: summary.topSellingProducts.isEmpty && store.products.isEmpty
+                  subtitle: 'Ranked by revenue generation in current fiscal cycle across POS & Invoices',
+                  child: summary.topSellingProducts.isEmpty
                       ? Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 16),
-                          child: Text('No product sales recorded yet.', style: AppTypography.bodySecondary),
+                          padding: const EdgeInsets.symmetric(vertical: 32),
+                          child: Center(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.inventory_2_outlined, size: 36, color: AppColors.secondaryText),
+                                const SizedBox(height: 8),
+                                Text('No product sales recorded in this timeframe.', style: AppTypography.bodySecondary),
+                              ],
+                            ),
+                          ),
                         )
                       : Table(
                           columnWidths: const {
@@ -337,15 +354,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                 Padding(padding: const EdgeInsets.only(bottom: 10), child: Text('% Share', style: AppTypography.tableHeader)),
                               ],
                             ),
-                            ...((summary.topSellingProducts.isNotEmpty
-                                    ? summary.topSellingProducts
-                                    : store.products.take(4).map((p) => {
-                                          'name': p.name,
-                                          'sku': p.sku,
-                                          'quantitySold': 0,
-                                          'totalRevenue': 0.0,
-                                        }).toList())
-                                .map((row) {
+                            ...summary.topSellingProducts.map((row) {
                               final rev = (row['totalRevenue'] as num?)?.toDouble() ?? 0.0;
                               final qty = (row['quantitySold'] as num?)?.toInt() ?? 0;
                               final share = summary.grossSales > 0 ? (rev / summary.grossSales) * 100 : 0.0;
@@ -378,77 +387,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                   ),
                                 ],
                               );
-                            })),
+                            }),
                           ],
-                        ),
-                ),
-              ),
-
-              const SizedBox(width: 20),
-
-              // Recent Business Activity
-              Expanded(
-                flex: 2,
-                child: AppCard(
-                  title: 'Recent Activity',
-                  subtitle: 'Audit-logged business transactions',
-                  action: TextButton(
-                    onPressed: () => widget.onNavigate?.call('logs'),
-                    child: Text('All Logs', style: AppTypography.buttonText.copyWith(color: AppColors.primaryAccent)),
-                  ),
-                  child: recentLogs.isEmpty
-                      ? Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 16),
-                          child: Text('No audit events recorded yet.', style: AppTypography.bodySecondary),
-                        )
-                      : Column(
-                          children: recentLogs.map((log) {
-                            return Padding(
-                              padding: const EdgeInsets.only(bottom: 14),
-                              child: Row(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Container(
-                                    width: 32,
-                                    height: 32,
-                                    decoration: BoxDecoration(
-                                      color: AppColors.surfaceSubtle,
-                                      borderRadius: BorderRadius.circular(6),
-                                      border: Border.all(color: AppColors.border),
-                                    ),
-                                    child: const Icon(Icons.bolt_outlined, size: 16, color: AppColors.primaryAccent),
-                                  ),
-                                  const SizedBox(width: 12),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Row(
-                                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                          children: [
-                                            Expanded(
-                                              child: Text(log.action, style: AppTypography.bodyMedium, overflow: TextOverflow.ellipsis),
-                                            ),
-                                            const SizedBox(width: 8),
-                                            Text(
-                                              '${log.timestamp.hour.toString().padLeft(2, '0')}:${log.timestamp.minute.toString().padLeft(2, '0')}',
-                                              style: AppTypography.metadata,
-                                            ),
-                                          ],
-                                        ),
-                                        const SizedBox(height: 2),
-                                        Text(
-                                          '${log.memberName} • ${log.relatedRecord}',
-                                          style: AppTypography.metadata,
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            );
-                          }).toList(),
                         ),
                 ),
               ),

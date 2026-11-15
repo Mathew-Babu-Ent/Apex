@@ -177,6 +177,83 @@ export class MembersService {
   }
 
   /**
+   * Transfer company ownership to another active member.
+   */
+  static async transferOwnership(companyId: string, currentOwnerUserId: string, newOwnerUserId: string) {
+    if (currentOwnerUserId === newOwnerUserId) {
+      throw new BadRequestError('Cannot transfer ownership to yourself.');
+    }
+
+    return rawPrisma.$transaction(async (tx) => {
+      const targetMembership = await tx.companyMembership.findFirst({
+        where: {
+          companyId,
+          OR: [
+            { userId: newOwnerUserId },
+            { id: newOwnerUserId },
+          ],
+        },
+        include: { user: true },
+      });
+
+      if (!targetMembership || targetMembership.status !== 'ACTIVE') {
+        throw new NotFoundError('Target active member not found in company');
+      }
+
+      const ownerRole = await tx.role.findFirst({
+        where: { companyId, name: 'Owner', isSystem: true },
+      });
+      if (!ownerRole) {
+        throw new NotFoundError('System Owner role not found');
+      }
+
+      const currentMembership = await tx.companyMembership.findUnique({
+        where: { companyId_userId: { companyId, userId: currentOwnerUserId } },
+      });
+      if (!currentMembership) {
+        throw new NotFoundError('Current owner membership not found');
+      }
+
+      await tx.membershipRole.deleteMany({
+        where: { membershipId: currentMembership.id, roleId: ownerRole.id },
+      });
+
+      const managerRole = await tx.role.findFirst({
+        where: { companyId, name: { in: ['Manager', 'Accountant'] } },
+      });
+      if (managerRole) {
+        await tx.membershipRole.create({
+          data: { membershipId: currentMembership.id, roleId: managerRole.id },
+        });
+      }
+
+      await tx.membershipRole.create({
+        data: { membershipId: targetMembership.id, roleId: ownerRole.id },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          companyId,
+          userId: currentOwnerUserId,
+          action: 'COMPANY_OWNERSHIP_TRANSFERRED',
+          entityType: 'Company',
+          entityId: companyId,
+          newState: {
+            previousOwnerId: currentOwnerUserId,
+            newOwnerId: newOwnerUserId,
+            newOwnerEmail: targetMembership.user.email,
+          },
+        },
+      });
+
+      return {
+        success: true,
+        message: `Ownership successfully transferred to ${targetMembership.user.fullName} (${targetMembership.user.email}).`,
+      };
+    });
+  }
+
+  /**
    * List all members of a company with roles and JIT expiry dates.
    */
   static async listMembers(companyId: string) {

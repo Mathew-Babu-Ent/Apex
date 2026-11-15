@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../../core/config/platform_helper.dart';
 import '../../core/models/apex_models.dart';
 import '../../core/services/apex_scope.dart';
@@ -61,8 +62,23 @@ class _PosScreenState extends State<PosScreen> {
   double get totalAmount => subtotal + vatAmount;
 
   void _addToCart(ProductModel product) {
+    final available = product.stockQuantity;
+    final index = _cart.indexWhere((item) => item.product.id == product.id);
+    final currentQty = index >= 0 ? _cart[index].quantity : 0;
+
+    if (available > 0 && currentQty >= available) {
+      SystemSound.play(SystemSoundType.alert);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Cannot add more. Only $available pcs available in stock for ${product.name}.'),
+          backgroundColor: AppColors.warning,
+          duration: const Duration(seconds: 2),
+        ),
+      );
+      return;
+    }
+
     setState(() {
-      final index = _cart.indexWhere((item) => item.product.id == product.id);
       if (index >= 0) {
         _cart[index].quantity += 1;
       } else {
@@ -72,6 +88,19 @@ class _PosScreenState extends State<PosScreen> {
   }
 
   void _updateQuantity(int index, int delta) {
+    final item = _cart[index];
+    final available = item.product.stockQuantity;
+    if (delta > 0 && available > 0 && item.quantity >= available) {
+      SystemSound.play(SystemSoundType.alert);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Stock limit reached. Only $available pcs available.'),
+          backgroundColor: AppColors.warning,
+          duration: const Duration(seconds: 2),
+        ),
+      );
+      return;
+    }
     setState(() {
       _cart[index].quantity += delta;
       if (_cart[index].quantity <= 0) {
@@ -205,18 +234,21 @@ class _PosScreenState extends State<PosScreen> {
             ),
           );
 
-          _showInvoiceReceiptModal(
-            saleRef: saleRef,
-            paymentMethod: paymentSummary,
-            lines: completedLines,
-            subtotal: finalSubtotal,
-            vat: finalVat,
-            total: finalTotal,
-            defaultSaveFolder: saveFolder,
-            pdfBytes: pdfBytes,
-            savedFilePath: savedPath,
-            partyLabel: tabCustomer != null ? '${tabCustomer.name} (Tab)' : 'Walk-in Customer',
-          );
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            _showInvoiceReceiptModal(
+              saleRef: saleRef,
+              paymentMethod: paymentSummary,
+              lines: completedLines,
+              subtotal: finalSubtotal,
+              vat: finalVat,
+              total: finalTotal,
+              defaultSaveFolder: saveFolder,
+              pdfBytes: pdfBytes,
+              savedFilePath: savedPath,
+              partyLabel: tabCustomer != null ? '${tabCustomer.name} (Tab)' : 'Walk-in Customer',
+            );
+          });
           return true;
         },
       ),
@@ -258,10 +290,15 @@ class _PosScreenState extends State<PosScreen> {
     if (confirmed != true || !mounted) return;
     final res = await store.openPosShift(double.tryParse(floatCtrl.text) ?? 0.0);
     if (!mounted) return;
+    setState(() {});
+    if (res.success) {
+      SystemSound.play(SystemSoundType.click);
+    }
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(res.message),
         backgroundColor: res.success ? AppColors.success : AppColors.danger,
+        behavior: SnackBarBehavior.floating,
       ),
     );
   }
@@ -287,10 +324,15 @@ class _PosScreenState extends State<PosScreen> {
     if (confirmed != true || !mounted) return;
     final res = await store.closePosShift(double.tryParse(cashCtrl.text) ?? 0.0);
     if (!mounted) return;
+    setState(() {});
+    if (res.success) {
+      SystemSound.play(SystemSoundType.click);
+    }
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(res.message),
         backgroundColor: res.success ? AppColors.success : AppColors.danger,
+        behavior: SnackBarBehavior.floating,
       ),
     );
   }
@@ -546,21 +588,25 @@ class _PosScreenState extends State<PosScreen> {
   Widget build(BuildContext context) {
     final scope = ApexScope.of(context);
     final store = scope.apexStore;
-    final dynamicCats = store.products.map((p) => p.category).where((c) => c.isNotEmpty).toSet().toList()..sort();
-    final categories = ['All', ...dynamicCats];
-    if (!categories.contains(_selectedCategory)) {
-      _selectedCategory = 'All';
-    }
 
-    final filteredProducts = store.products.where((p) {
-      final matchesCategory = _selectedCategory == 'All' || p.category == _selectedCategory;
-      final matchesSearch = p.name.toLowerCase().contains(_searchQuery.toLowerCase()) ||
-          p.sku.toLowerCase().contains(_searchQuery.toLowerCase()) ||
-          p.barcode.contains(_searchQuery);
-      return matchesCategory && matchesSearch;
-    }).toList();
+    return ListenableBuilder(
+      listenable: store,
+      builder: (context, _) {
+        final dynamicCats = store.products.map((p) => p.category).where((c) => c.isNotEmpty).toSet().toList()..sort();
+        final categories = ['All', ...dynamicCats];
+        if (!categories.contains(_selectedCategory)) {
+          _selectedCategory = 'All';
+        }
 
-    return LayoutBuilder(
+        final filteredProducts = store.products.where((p) {
+          final matchesCategory = _selectedCategory == 'All' || p.category == _selectedCategory;
+          final matchesSearch = p.name.toLowerCase().contains(_searchQuery.toLowerCase()) ||
+              p.sku.toLowerCase().contains(_searchQuery.toLowerCase()) ||
+              p.barcode.contains(_searchQuery);
+          return matchesCategory && matchesSearch;
+        }).toList();
+
+        return LayoutBuilder(
       builder: (context, constraints) {
         // Enforce that product catalog takes its comfortable space (more than half the screen, >= 55%)
         // User cannot resize the cart to squeeze product catalog smaller than its comfortable space
@@ -847,7 +893,9 @@ class _PosScreenState extends State<PosScreen> {
                                           Text('${item.quantity}', style: AppTypography.bodyMedium.copyWith(fontSize: 12.5)),
                                           IconButton(
                                             icon: const Icon(Icons.add, size: 13),
-                                            onPressed: () => _updateQuantity(idx, 1),
+                                            onPressed: (item.product.stockQuantity > 0 && item.quantity >= item.product.stockQuantity)
+                                                ? null
+                                                : () => _updateQuantity(idx, 1),
                                             constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
                                             padding: EdgeInsets.zero,
                                           ),
@@ -946,6 +994,8 @@ class _PosScreenState extends State<PosScreen> {
             ),
           ],
         );
+      },
+    );
       },
     );
   }
@@ -1394,12 +1444,12 @@ class _CheckoutModalState extends State<_CheckoutModal> {
                     Expanded(
                       child: Text(
                         _paymentMethod == 'Cash'
-                            ? 'Ledger: Cash (1010) increases & Sales Invoice added automatically.'
+                            ? 'Ledger: Cash increases & Sales Invoice added automatically.'
                             : _paymentMethod == 'Bank / QR Code'
-                                ? 'Ledger: Bank (1020) increases & Sales Invoice added automatically.'
+                                ? 'Ledger: Bank increases & Sales Invoice added automatically.'
                                 : _paymentMethod == 'Split'
-                                    ? 'Ledger: Cash (1010) + Bank (1020) split & Sales Invoice created.'
-                                    : 'Ledger: Customer Receivable / Tab (1200) increases & unpaid Sales Invoice added.',
+                                    ? 'Ledger: Cash + Bank split & Sales Invoice created.'
+                                    : 'Ledger: Customer Receivable / Tab increases & unpaid Sales Invoice added.',
                         style: AppTypography.metadata.copyWith(
                           fontSize: 11.5,
                           fontWeight: FontWeight.w600,
@@ -1657,6 +1707,7 @@ class _CheckoutModalState extends State<_CheckoutModal> {
                               );
                               if (!context.mounted) return;
                               if (ok) {
+                                SystemSound.play(SystemSoundType.click);
                                 Navigator.pop(context);
                               } else {
                                 setState(() => _isSubmitting = false);

@@ -5,7 +5,9 @@ import '../../../core/services/apex_scope.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/utils/currency_formatter.dart';
+import 'dart:math' as math;
 import '../../../core/widgets/app_card.dart';
+import '../../../core/widgets/app_table_pagination.dart';
 import '../../../core/widgets/status_badge.dart';
 
 /// Customer Directory, Categories (Customers / Corporates / Tabs), & Credit Tab Ledger:
@@ -25,6 +27,10 @@ class _CustomersScreenState extends State<CustomersScreen> with SingleTickerProv
   late TabController _tabController;
   String _searchQuery = '';
   String _selectedCategoryFilter = 'ALL'; // ALL | CUSTOMER | CORPORATE | TAB
+  int _dirPage = 1;
+  int _dirPageSize = 15;
+  int _tabsPage = 1;
+  int _tabsPageSize = 15;
 
   @override
   void initState() {
@@ -76,7 +82,6 @@ class _CustomersScreenState extends State<CustomersScreen> with SingleTickerProv
     final addressCtrl = TextEditingController();
     final notesCtrl = TextEditingController();
     String selectedCategory = defaultCategory;
-    bool isSaving = false;
 
     showDialog(
       context: context,
@@ -165,38 +170,34 @@ class _CustomersScreenState extends State<CustomersScreen> with SingleTickerProv
           ),
           actions: [
             OutlinedButton(
-              onPressed: isSaving ? null : () => Navigator.pop(ctx),
+              onPressed: () => Navigator.pop(ctx),
               child: const Text('Cancel'),
             ),
             ElevatedButton(
-              onPressed: isSaving
-                  ? null
-                  : () async {
-                      if (nameCtrl.text.trim().length < 2) {
-                        _showFeedback(false, 'Customer name must be at least 2 characters.');
-                        return;
-                      }
-                      setModalState(() => isSaving = true);
-                      final res = await store.createCustomer({
-                        'name': nameCtrl.text.trim(),
-                        'category': selectedCategory,
-                        if (emailCtrl.text.trim().isNotEmpty) 'email': emailCtrl.text.trim(),
-                        if (phoneCtrl.text.trim().isNotEmpty) 'phone': phoneCtrl.text.trim(),
-                        if (crCtrl.text.trim().isNotEmpty) 'crNumber': crCtrl.text.trim(),
-                        if (vatCtrl.text.trim().isNotEmpty) 'vatNumber': vatCtrl.text.trim(),
-                        if (addressCtrl.text.trim().isNotEmpty) 'address': addressCtrl.text.trim(),
-                        if (notesCtrl.text.trim().isNotEmpty) 'notes': notesCtrl.text.trim(),
-                      });
-                      if (!ctx.mounted) return;
-                      if (res.success) {
-                        Navigator.pop(ctx);
-                        _showFeedback(true, res.message);
-                      } else {
-                        setModalState(() => isSaving = false);
-                        _showFeedback(false, res.message);
-                      }
-                    },
-              child: Text(isSaving ? 'Saving...' : 'Save Customer'),
+              onPressed: () {
+                final trimmed = nameCtrl.text.trim();
+                if (trimmed.length < 2) {
+                  _showFeedback(false, 'Customer name must be at least 2 characters.');
+                  return;
+                }
+                Navigator.pop(ctx);
+                _showFeedback(true, 'Customer "$trimmed" created.');
+                store.createCustomer({
+                  'name': trimmed,
+                  'category': selectedCategory,
+                  if (emailCtrl.text.trim().isNotEmpty) 'email': emailCtrl.text.trim(),
+                  if (phoneCtrl.text.trim().isNotEmpty) 'phone': phoneCtrl.text.trim(),
+                  if (crCtrl.text.trim().isNotEmpty) 'crNumber': crCtrl.text.trim(),
+                  if (vatCtrl.text.trim().isNotEmpty) 'vatNumber': vatCtrl.text.trim(),
+                  if (addressCtrl.text.trim().isNotEmpty) 'address': addressCtrl.text.trim(),
+                  if (notesCtrl.text.trim().isNotEmpty) 'notes': notesCtrl.text.trim(),
+                }).then((res) {
+                  if (!res.success) {
+                    _showFeedback(false, res.message);
+                  }
+                });
+              },
+              child: const Text('Save Customer'),
             ),
           ],
         ),
@@ -269,7 +270,7 @@ class _CustomersScreenState extends State<CustomersScreen> with SingleTickerProv
           ),
           actions: [
             OutlinedButton(
-              onPressed: isSaving ? null : () => Navigator.pop(ctx),
+              onPressed: () => Navigator.pop(ctx),
               child: const Text('Cancel'),
             ),
             ElevatedButton(
@@ -731,6 +732,22 @@ class _CustomersScreenState extends State<CustomersScreen> with SingleTickerProv
     final double totalReceivables = store.customers.fold(0.0, (sum, c) => sum + c.receivablesBalance);
     final double totalPayables = store.customers.fold(0.0, (sum, c) => sum + c.payablesBalance);
 
+    final totalDir = filteredCustomers.length;
+    final maxDirPage = math.max(1, (totalDir / _dirPageSize).ceil());
+    final effectiveDirPage = _dirPage.clamp(1, maxDirPage);
+    final dirStart = (effectiveDirPage - 1) * _dirPageSize;
+    final pagedDirCustomers = totalDir == 0
+        ? <CustomerModel>[]
+        : filteredCustomers.skip(dirStart).take(_dirPageSize).toList();
+
+    final totalTabs = tabCustomers.length;
+    final maxTabsPage = math.max(1, (totalTabs / _tabsPageSize).ceil());
+    final effectiveTabsPage = _tabsPage.clamp(1, maxTabsPage);
+    final tabsStart = (effectiveTabsPage - 1) * _tabsPageSize;
+    final pagedTabCustomers = totalTabs == 0
+        ? <CustomerModel>[]
+        : tabCustomers.skip(tabsStart).take(_tabsPageSize).toList();
+
     return Padding(
       padding: const EdgeInsets.all(24),
       child: Column(
@@ -839,16 +856,24 @@ class _CustomersScreenState extends State<CustomersScreen> with SingleTickerProv
                               ('TAB', 'Tabs'),
                             ])
                               ChoiceChip(
-                                label: Text(cat.$2),
+                                label: Text(
+                                  cat.$2,
+                                  style: TextStyle(
+                                    color: _selectedCategoryFilter == cat.$1 ? Colors.white : AppColors.primaryText,
+                                    fontWeight: _selectedCategoryFilter == cat.$1 ? FontWeight.w600 : FontWeight.normal,
+                                  ),
+                                ),
                                 selected: _selectedCategoryFilter == cat.$1,
-                                onSelected: (_) => setState(() => _selectedCategoryFilter = cat.$1),
+                                selectedColor: AppColors.primaryAccent,
+                                backgroundColor: AppColors.surface,
+                                onSelected: (_) => setState(() { _selectedCategoryFilter = cat.$1; _dirPage = 1; }),
                               ),
                           ],
                         ),
                         SizedBox(
                           width: 300,
                           child: TextField(
-                            onChanged: (val) => setState(() => _searchQuery = val),
+                            onChanged: (val) => setState(() { _searchQuery = val; _dirPage = 1; _tabsPage = 1; }),
                             decoration: const InputDecoration(
                               hintText: 'Search name, CR, VAT, or phone...',
                               prefixIcon: Icon(Icons.search, size: 18, color: AppColors.secondaryText),
@@ -862,8 +887,15 @@ class _CustomersScreenState extends State<CustomersScreen> with SingleTickerProv
                     Expanded(
                       child: AppCard(
                         padding: EdgeInsets.zero,
-                        child: SingleChildScrollView(
-                          child: Table(
+                        child: LayoutBuilder(
+                          builder: (context, constraints) => SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: ConstrainedBox(
+                              constraints: BoxConstraints(
+                                minWidth: math.max(920.0, constraints.maxWidth),
+                              ),
+                              child: SingleChildScrollView(
+                                child: Table(
                             columnWidths: const {
                               0: FlexColumnWidth(2.6),
                               1: FlexColumnWidth(1.9),
@@ -889,7 +921,7 @@ class _CustomersScreenState extends State<CustomersScreen> with SingleTickerProv
                                   Padding(padding: const EdgeInsets.all(12), child: Text('Actions', textAlign: TextAlign.center, style: AppTypography.tableHeader)),
                                 ],
                               ),
-                              ...filteredCustomers.map((c) {
+                              ...pagedDirCustomers.map((c) {
                                 return TableRow(
                                   decoration: const BoxDecoration(
                                     border: Border(bottom: BorderSide(color: AppColors.borderSubtle, width: 1)),
@@ -1000,8 +1032,21 @@ class _CustomersScreenState extends State<CustomersScreen> with SingleTickerProv
                         ),
                       ),
                     ),
-                  ],
+                  ),
                 ),
+              ),
+                AppTablePagination(
+                  currentPage: effectiveDirPage,
+                  totalRecords: totalDir,
+                  pageSize: _dirPageSize,
+                  onPageChanged: (p) => setState(() => _dirPage = p),
+                  onPageSizeChanged: (s) => setState(() {
+                    _dirPageSize = s;
+                    _dirPage = 1;
+                  }),
+                ),
+              ],
+            ),
 
                 // SUB-TAB 2: CUSTOMER TABS
                 AppCard(
@@ -1028,8 +1073,15 @@ class _CustomersScreenState extends State<CustomersScreen> with SingleTickerProv
                       ),
                       const Divider(height: 1, color: AppColors.borderSubtle),
                       Expanded(
-                        child: SingleChildScrollView(
-                          child: Table(
+                        child: LayoutBuilder(
+                          builder: (context, constraints) => SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: ConstrainedBox(
+                              constraints: BoxConstraints(
+                                minWidth: math.max(920.0, constraints.maxWidth),
+                              ),
+                              child: SingleChildScrollView(
+                                child: Table(
                             columnWidths: const {
                               0: FlexColumnWidth(2.4),
                               1: FlexColumnWidth(1.5),
@@ -1048,7 +1100,7 @@ class _CustomersScreenState extends State<CustomersScreen> with SingleTickerProv
                                   Padding(padding: const EdgeInsets.all(12), child: Text('Tab Actions', textAlign: TextAlign.center, style: AppTypography.tableHeader)),
                                 ],
                               ),
-                              ...tabCustomers.map((c) => TableRow(
+                              ...pagedTabCustomers.map((c) => TableRow(
                                     decoration: const BoxDecoration(
                                       border: Border(bottom: BorderSide(color: AppColors.borderSubtle)),
                                     ),
@@ -1126,15 +1178,28 @@ class _CustomersScreenState extends State<CustomersScreen> with SingleTickerProv
                           ),
                         ),
                       ),
-                    ],
+                    ),
                   ),
+                ),
+                AppTablePagination(
+                  currentPage: effectiveTabsPage,
+                  totalRecords: totalTabs,
+                  pageSize: _tabsPageSize,
+                  onPageChanged: (p) => setState(() => _tabsPage = p),
+                  onPageSizeChanged: (s) => setState(() {
+                    _tabsPageSize = s;
+                    _tabsPage = 1;
+                  }),
                 ),
               ],
             ),
           ),
         ],
       ),
-    );
+    ),
+  ],
+),
+);
   }
 
   Widget _buildSummaryCard(String title, String value, IconData icon, {Color? color}) {

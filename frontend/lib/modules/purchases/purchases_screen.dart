@@ -1,10 +1,13 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../../core/models/apex_models.dart';
 import '../../core/services/apex_scope.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_typography.dart';
 import '../../core/utils/currency_formatter.dart';
 import '../../core/widgets/app_card.dart';
+import '../../core/widgets/app_table_pagination.dart';
 import '../../core/widgets/stat_card.dart';
 import '../../core/widgets/status_badge.dart';
 
@@ -22,6 +25,8 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
   String _searchQuery = '';
   String _selectedStatus = 'All';
   String _selectedPaymentSource = 'All';
+  int _currentPage = 1;
+  int _pageSize = 15;
 
   void _openCreateBillDialog() {
     final store = ApexScope.of(context).apexStore;
@@ -62,8 +67,8 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
 
           final res = await store.createPurchaseBill({
             'supplierId': supplierId,
-            'billDate': newBill.billDate.toIso8601String(),
-            'dueDate': newBill.dueDate.toIso8601String(),
+            'billDate': newBill.billDate.toUtc().toIso8601String(),
+            'dueDate': newBill.dueDate.toUtc().toIso8601String(),
             'paymentSource': source,
             if (newBill.notes.isNotEmpty) 'notes': newBill.notes,
             'items': newBill.items
@@ -76,6 +81,9 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
                 .toList(),
           });
           if (!mounted) return;
+          if (res.success) {
+            SystemSound.play(SystemSoundType.click);
+          }
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(res.success ? 'Purchase Bill recorded to PostgreSQL ledger.' : res.message),
@@ -98,44 +106,98 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
     }
 
     final amtCtrl = TextEditingController(text: bill.balanceDue.toStringAsFixed(3));
+    final cashSplitCtrl = TextEditingController(text: (bill.balanceDue / 2).toStringAsFixed(3));
+    final bankSplitCtrl = TextEditingController(text: (bill.balanceDue - (bill.balanceDue / 2)).toStringAsFixed(3));
     String source = 'BANK';
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Pay Supplier Bill ${bill.billNumber}'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: amtCtrl,
-              keyboardType: TextInputType.number,
-              decoration: const InputDecoration(labelText: 'Payment Amount (BHD)'),
-            ),
-            const SizedBox(height: 12),
-            DropdownButtonFormField<String>(
-              initialValue: source,
-              decoration: const InputDecoration(labelText: 'Payment Source'),
-              items: const [
-                DropdownMenuItem(value: 'BANK', child: Text('Bank Transfer (1020)')),
-                DropdownMenuItem(value: 'CASH', child: Text('Cash Drawer (1010)')),
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setModalState) => AlertDialog(
+          title: Text('Pay Supplier Bill ${bill.billNumber}'),
+          content: SizedBox(
+            width: 420,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: amtCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(labelText: 'Payment Amount (BHD)'),
+                  onChanged: (val) {
+                    final tot = double.tryParse(val) ?? 0.0;
+                    if (source == 'SPLIT') {
+                      setModalState(() {
+                        cashSplitCtrl.text = (tot / 2).toStringAsFixed(3);
+                        bankSplitCtrl.text = (tot - (tot / 2)).toStringAsFixed(3);
+                      });
+                    }
+                  },
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  initialValue: source,
+                  decoration: const InputDecoration(labelText: 'Payment Source'),
+                  items: const [
+                    DropdownMenuItem(value: 'BANK', child: Text('Bank Transfer / BenefitPay')),
+                    DropdownMenuItem(value: 'CASH', child: Text('Cash Drawer')),
+                    DropdownMenuItem(value: 'SPLIT', child: Text('Split Payment (Cash + Bank)')),
+                  ],
+                  onChanged: (v) {
+                    setModalState(() {
+                      source = v ?? 'BANK';
+                      final tot = double.tryParse(amtCtrl.text) ?? bill.balanceDue;
+                      cashSplitCtrl.text = (tot / 2).toStringAsFixed(3);
+                      bankSplitCtrl.text = (tot - (tot / 2)).toStringAsFixed(3);
+                    });
+                  },
+                ),
+                if (source == 'SPLIT') ...[
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: cashSplitCtrl,
+                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                          decoration: const InputDecoration(labelText: 'Cash Paid (BHD)'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: TextField(
+                          controller: bankSplitCtrl,
+                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                          decoration: const InputDecoration(labelText: 'Bank Paid (BHD)'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
               ],
-              onChanged: (v) => source = v ?? 'BANK',
             ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Record Payment')),
           ],
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Record Payment')),
-        ],
       ),
     );
     if (confirmed != true || !mounted) return;
 
+    final cashAmt = source == 'SPLIT' ? double.tryParse(cashSplitCtrl.text) : null;
+    final bankAmt = source == 'SPLIT' ? double.tryParse(bankSplitCtrl.text) : null;
+
     final res = await store.payPurchaseBill(bill.id, {
       'amount': double.tryParse(amtCtrl.text) ?? bill.balanceDue,
       'paymentSource': source,
+      if (cashAmt != null) 'cashAmount': cashAmt,
+      if (bankAmt != null) 'bankAmount': bankAmt,
     });
     if (!mounted) return;
+    if (res.success) {
+      SystemSound.play(SystemSoundType.click);
+    }
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(res.message),
@@ -375,6 +437,12 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
       return matchesSearch && matchesStatus && matchesSource;
     }).toList();
 
+    final totalRecords = filteredBills.length;
+    final totalPages = (totalRecords / _pageSize).ceil().clamp(1, 9999);
+    final validPage = _currentPage.clamp(1, totalPages);
+    final startIndex = (validPage - 1) * _pageSize;
+    final pagedBills = filteredBills.skip(startIndex).take(_pageSize).toList();
+
     return SingleChildScrollView(
       padding: const EdgeInsets.all(28),
       child: Column(
@@ -510,126 +578,146 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
                       ),
                     ),
                   )
-                : SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(minWidth: 960),
-                      child: Table(
-                        columnWidths: const {
-                          0: FlexColumnWidth(1.8),
-                          1: FlexColumnWidth(3),
-                          2: FlexColumnWidth(1.4),
-                          3: FlexColumnWidth(1.4),
-                          4: FlexColumnWidth(1.8),
-                          5: FlexColumnWidth(1.4),
-                          6: FlexColumnWidth(1.8),
-                          7: FlexColumnWidth(1.2),
-                          8: FlexColumnWidth(1.6),
-                        },
-                        children: [
-                          TableRow(
-                            decoration: const BoxDecoration(
-                              color: AppColors.tableHeaderBackground,
-                              border: Border(bottom: BorderSide(color: AppColors.border)),
-                            ),
-                            children: [
-                              Padding(padding: const EdgeInsets.all(12), child: Text('BILL #', style: AppTypography.tableHeader)),
-                              Padding(padding: const EdgeInsets.all(12), child: Text('SUPPLIER / VENDOR', style: AppTypography.tableHeader)),
-                              Padding(padding: const EdgeInsets.all(12), child: Text('BILL DATE', style: AppTypography.tableHeader)),
-                              Padding(padding: const EdgeInsets.all(12), child: Text('DUE DATE', style: AppTypography.tableHeader)),
-                              Padding(padding: const EdgeInsets.all(12), child: Text('TOTAL (BHD)', textAlign: TextAlign.right, style: AppTypography.tableHeader)),
-                              Padding(padding: const EdgeInsets.all(12), child: Text('SOURCE', style: AppTypography.tableHeader)),
-                              Padding(padding: const EdgeInsets.all(12), child: Text('CATEGORY', style: AppTypography.tableHeader)),
-                              Padding(padding: const EdgeInsets.all(12), child: Text('STATUS', textAlign: TextAlign.center, style: AppTypography.tableHeader)),
-                              Padding(padding: const EdgeInsets.all(12), child: Text('ACTIONS', textAlign: TextAlign.center, style: AppTypography.tableHeader)),
-                            ],
-                          ),
-                          ...filteredBills.map((bill) {
-                            return TableRow(
-                              decoration: const BoxDecoration(
-                                border: Border(bottom: BorderSide(color: AppColors.borderSubtle)),
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      LayoutBuilder(
+                        builder: (context, constraints) {
+                          return SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: ConstrainedBox(
+                              constraints: BoxConstraints(minWidth: math.max(960.0, constraints.maxWidth)),
+                              child: Table(
+                                columnWidths: const {
+                                  0: FlexColumnWidth(1.8),
+                                  1: FlexColumnWidth(3),
+                                  2: FlexColumnWidth(1.4),
+                                  3: FlexColumnWidth(1.4),
+                                  4: FlexColumnWidth(1.8),
+                                  5: FlexColumnWidth(1.4),
+                                  6: FlexColumnWidth(1.8),
+                                  7: FlexColumnWidth(1.2),
+                                  8: FlexColumnWidth(1.6),
+                                },
+                                children: [
+                                  TableRow(
+                                    decoration: const BoxDecoration(
+                                      color: AppColors.tableHeaderBackground,
+                                      border: Border(bottom: BorderSide(color: AppColors.border)),
+                                    ),
+                                    children: [
+                                      Padding(padding: const EdgeInsets.all(12), child: Text('BILL #', style: AppTypography.tableHeader)),
+                                      Padding(padding: const EdgeInsets.all(12), child: Text('SUPPLIER / VENDOR', style: AppTypography.tableHeader)),
+                                      Padding(padding: const EdgeInsets.all(12), child: Text('BILL DATE', style: AppTypography.tableHeader)),
+                                      Padding(padding: const EdgeInsets.all(12), child: Text('DUE DATE', style: AppTypography.tableHeader)),
+                                      Padding(padding: const EdgeInsets.all(12), child: Text('TOTAL (BHD)', textAlign: TextAlign.right, style: AppTypography.tableHeader)),
+                                      Padding(padding: const EdgeInsets.all(12), child: Text('SOURCE', style: AppTypography.tableHeader)),
+                                      Padding(padding: const EdgeInsets.all(12), child: Text('CATEGORY', style: AppTypography.tableHeader)),
+                                      Padding(padding: const EdgeInsets.all(12), child: Text('STATUS', textAlign: TextAlign.center, style: AppTypography.tableHeader)),
+                                      Padding(padding: const EdgeInsets.all(12), child: Text('ACTIONS', textAlign: TextAlign.center, style: AppTypography.tableHeader)),
+                                    ],
+                                  ),
+                                  ...pagedBills.map((bill) {
+                                    return TableRow(
+                                      decoration: const BoxDecoration(
+                                        border: Border(bottom: BorderSide(color: AppColors.borderSubtle)),
+                                      ),
+                                      children: [
+                                        Padding(
+                                          padding: const EdgeInsets.all(12),
+                                          child: Text(bill.billNumber, style: AppTypography.bodyMedium.copyWith(fontWeight: FontWeight.w600, color: AppColors.primaryAccent)),
+                                        ),
+                                        Padding(
+                                          padding: const EdgeInsets.all(12),
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Text(bill.vendorCompany, style: AppTypography.bodyMedium.copyWith(fontWeight: FontWeight.w600)),
+                                              Text('${bill.vendorName} • ${bill.vendorPhone}', style: AppTypography.metadata),
+                                            ],
+                                          ),
+                                        ),
+                                        Padding(
+                                          padding: const EdgeInsets.all(12),
+                                          child: Text('${bill.billDate.year}-${bill.billDate.month.toString().padLeft(2, '0')}-${bill.billDate.day.toString().padLeft(2, '0')}', style: AppTypography.metadata),
+                                        ),
+                                        Padding(
+                                          padding: const EdgeInsets.all(12),
+                                          child: Text('${bill.dueDate.year}-${bill.dueDate.month.toString().padLeft(2, '0')}-${bill.dueDate.day.toString().padLeft(2, '0')}', style: AppTypography.metadata),
+                                        ),
+                                        Padding(
+                                          padding: const EdgeInsets.all(12),
+                                          child: Text(CurrencyFormatter.formatBHD(bill.totalAmount), textAlign: TextAlign.right, style: AppTypography.financialTableAmount),
+                                        ),
+                                        Padding(
+                                          padding: const EdgeInsets.all(12),
+                                          child: Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                            decoration: BoxDecoration(
+                                              color: bill.paymentSource == 'Cash' ? Colors.amber.withValues(alpha: 0.12) : AppColors.primaryAccentLight,
+                                              borderRadius: BorderRadius.circular(4),
+                                            ),
+                                            child: Text(
+                                              bill.paymentSource,
+                                              style: AppTypography.metadata.copyWith(
+                                                color: bill.paymentSource == 'Cash' ? Colors.amber.shade900 : AppColors.primaryAccent,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                        Padding(
+                                          padding: const EdgeInsets.all(12),
+                                          child: Text(bill.category, style: AppTypography.metadata, overflow: TextOverflow.ellipsis),
+                                        ),
+                                        Padding(
+                                          padding: const EdgeInsets.all(12),
+                                          child: Center(child: StatusBadge.fromStatus(bill.status)),
+                                        ),
+                                        Padding(
+                                          padding: const EdgeInsets.all(6),
+                                          child: Row(
+                                            mainAxisAlignment: MainAxisAlignment.center,
+                                            children: [
+                                              IconButton(
+                                                icon: const Icon(Icons.remove_red_eye_outlined, size: 16, color: AppColors.secondaryText),
+                                                tooltip: 'View Bill Details',
+                                                onPressed: () => _openBillPreview(bill),
+                                              ),
+                                              IconButton(
+                                                icon: const Icon(Icons.edit_outlined, size: 16, color: AppColors.secondaryText),
+                                                tooltip: 'Edit Purchase Bill',
+                                                onPressed: () => _openEditBillDialog(bill),
+                                              ),
+                                              IconButton(
+                                                icon: const Icon(Icons.delete_outline, size: 16, color: AppColors.danger),
+                                                tooltip: 'Delete Bill',
+                                                onPressed: () => _confirmDeleteBill(bill),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ],
+                                    );
+                                  }),
+                                ],
                               ),
-                              children: [
-                                Padding(
-                                  padding: const EdgeInsets.all(12),
-                                  child: Text(bill.billNumber, style: AppTypography.bodyMedium.copyWith(fontWeight: FontWeight.w600, color: AppColors.primaryAccent)),
-                                ),
-                                Padding(
-                                  padding: const EdgeInsets.all(12),
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Text(bill.vendorCompany, style: AppTypography.bodyMedium.copyWith(fontWeight: FontWeight.w600)),
-                                      Text('${bill.vendorName} • ${bill.vendorPhone}', style: AppTypography.metadata),
-                                    ],
-                                  ),
-                                ),
-                                Padding(
-                                  padding: const EdgeInsets.all(12),
-                                  child: Text('${bill.billDate.year}-${bill.billDate.month.toString().padLeft(2, '0')}-${bill.billDate.day.toString().padLeft(2, '0')}', style: AppTypography.metadata),
-                                ),
-                                Padding(
-                                  padding: const EdgeInsets.all(12),
-                                  child: Text('${bill.dueDate.year}-${bill.dueDate.month.toString().padLeft(2, '0')}-${bill.dueDate.day.toString().padLeft(2, '0')}', style: AppTypography.metadata),
-                                ),
-                                Padding(
-                                  padding: const EdgeInsets.all(12),
-                                  child: Text(CurrencyFormatter.formatBHD(bill.totalAmount), textAlign: TextAlign.right, style: AppTypography.financialTableAmount),
-                                ),
-                                Padding(
-                                  padding: const EdgeInsets.all(12),
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                    decoration: BoxDecoration(
-                                      color: bill.paymentSource == 'Cash' ? Colors.amber.withValues(alpha: 0.12) : AppColors.primaryAccentLight,
-                                      borderRadius: BorderRadius.circular(4),
-                                    ),
-                                    child: Text(
-                                      bill.paymentSource,
-                                      style: AppTypography.metadata.copyWith(
-                                        color: bill.paymentSource == 'Cash' ? Colors.amber.shade900 : AppColors.primaryAccent,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                Padding(
-                                  padding: const EdgeInsets.all(12),
-                                  child: Text(bill.category, style: AppTypography.metadata, overflow: TextOverflow.ellipsis),
-                                ),
-                                Padding(
-                                  padding: const EdgeInsets.all(12),
-                                  child: Center(child: StatusBadge.fromStatus(bill.status)),
-                                ),
-                                Padding(
-                                  padding: const EdgeInsets.all(6),
-                                  child: Row(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      IconButton(
-                                        icon: const Icon(Icons.remove_red_eye_outlined, size: 16, color: AppColors.secondaryText),
-                                        tooltip: 'View Bill Details',
-                                        onPressed: () => _openBillPreview(bill),
-                                      ),
-                                      IconButton(
-                                        icon: const Icon(Icons.edit_outlined, size: 16, color: AppColors.secondaryText),
-                                        tooltip: 'Edit Purchase Bill',
-                                        onPressed: () => _openEditBillDialog(bill),
-                                      ),
-                                      IconButton(
-                                        icon: const Icon(Icons.delete_outline, size: 16, color: AppColors.danger),
-                                        tooltip: 'Delete Bill',
-                                        onPressed: () => _confirmDeleteBill(bill),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                            );
-                          }),
-                        ],
+                            ),
+                          );
+                        },
                       ),
-                    ),
+                      if (totalRecords > 0)
+                        AppTablePagination(
+                          currentPage: validPage,
+                          totalRecords: totalRecords,
+                          pageSize: _pageSize,
+                          onPageChanged: (p) => setState(() => _currentPage = p),
+                          onPageSizeChanged: (s) => setState(() {
+                            _pageSize = s;
+                            _currentPage = 1;
+                          }),
+                        ),
+                    ],
                   ),
           ),
         ],
@@ -648,23 +736,22 @@ class _CreatePurchaseBillModal extends StatefulWidget {
 }
 
 class _CreatePurchaseBillModalState extends State<_CreatePurchaseBillModal> {
-  final _vendorCompanyCtrl = TextEditingController(text: 'Premier Roasting Essentials W.L.L.');
-  final _vendorNameCtrl = TextEditingController(text: 'Mustafa Jalal');
-  final _vendorPhoneCtrl = TextEditingController(text: '+971 4 224 4330');
-  final _vendorEmailCtrl = TextEditingController(text: 'sales@roastingessentials.com');
+  final _vendorCompanyCtrl = TextEditingController();
+  final _vendorNameCtrl = TextEditingController();
+  final _vendorPhoneCtrl = TextEditingController();
+  final _vendorEmailCtrl = TextEditingController();
   final _notesCtrl = TextEditingController();
 
   String _paymentSource = 'Bank';
   String _category = 'Inventory Restock';
   String _status = 'Paid';
+  String _vatTreatment = 'standard';
 
-  final List<PurchaseBillItemModel> _items = [
-    PurchaseBillItemModel(description: 'Specialty Colombian Green Beans (50kg)', quantity: 2, unitCost: 110.000),
-  ];
+  final List<PurchaseBillItemModel> _items = [];
 
   final _itemDescCtrl = TextEditingController();
-  final _itemQtyCtrl = TextEditingController(text: '1');
-  final _itemCostCtrl = TextEditingController(text: '10.000');
+  final _itemQtyCtrl = TextEditingController();
+  final _itemCostCtrl = TextEditingController();
 
   double get subtotal => _items.fold(0.0, (sum, it) => sum + it.netAmount);
   double get vatAmount => _items.fold(0.0, (sum, it) => sum + it.taxAmount);
@@ -676,11 +763,12 @@ class _CreatePurchaseBillModalState extends State<_CreatePurchaseBillModal> {
     final cost = double.tryParse(_itemCostCtrl.text) ?? 0.0;
     if (desc.isEmpty || cost <= 0) return;
 
+    final taxRate = _vatTreatment == 'standard' ? 0.10 : 0.0;
     setState(() {
-      _items.add(PurchaseBillItemModel(description: desc, quantity: qty, unitCost: cost));
+      _items.add(PurchaseBillItemModel(description: desc, quantity: qty, unitCost: cost, taxRate: taxRate));
       _itemDescCtrl.clear();
-      _itemQtyCtrl.text = '1';
-      _itemCostCtrl.text = '10.000';
+      _itemQtyCtrl.clear();
+      _itemCostCtrl.clear();
     });
   }
 
@@ -814,7 +902,7 @@ class _CreatePurchaseBillModalState extends State<_CreatePurchaseBillModal> {
                     child: TextField(
                       controller: _itemQtyCtrl,
                       keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(hintText: 'Qty', isDense: true),
+                      decoration: const InputDecoration(hintText: 'Qty (1)', isDense: true),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -822,8 +910,27 @@ class _CreatePurchaseBillModalState extends State<_CreatePurchaseBillModal> {
                     flex: 2,
                     child: TextField(
                       controller: _itemCostCtrl,
-                      keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(hintText: 'Unit Cost', isDense: true),
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      decoration: const InputDecoration(hintText: 'Cost BHD (0.000)', isDense: true),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  SizedBox(
+                    width: 130,
+                    child: DropdownButtonFormField<String>(
+                      value: _vatTreatment,
+                      decoration: const InputDecoration(
+                        isDense: true,
+                        contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                      ),
+                      items: const [
+                        DropdownMenuItem(value: 'standard', child: Text('10% VAT')),
+                        DropdownMenuItem(value: 'zero', child: Text('0% Zero')),
+                        DropdownMenuItem(value: 'exempt', child: Text('0% Exempt')),
+                      ],
+                      onChanged: (val) {
+                        if (val != null) setState(() => _vatTreatment = val);
+                      },
                     ),
                   ),
                   const SizedBox(width: 8),

@@ -24,7 +24,9 @@ export type CreatePurchaseBillInput = z.infer<typeof createPurchaseBillSchema>;
 
 export const recordBillPaymentSchema = z.object({
   amount: z.number().positive('Payment amount must be greater than zero'),
-  paymentSource: z.enum(['CASH', 'BANK']),
+  paymentSource: z.enum(['CASH', 'BANK', 'SPLIT']),
+  cashAmount: z.number().min(0).optional(),
+  bankAmount: z.number().min(0).optional(),
   paymentDate: z.string().optional(),
   notes: z.string().optional(),
 });

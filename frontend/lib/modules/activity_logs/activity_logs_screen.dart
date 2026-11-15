@@ -1,5 +1,11 @@
+import 'dart:convert';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+import '../../core/config/platform_helper.dart';
+import '../../core/models/apex_models.dart';
 import '../../core/services/apex_scope.dart';
+import '../../core/widgets/app_table_pagination.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_typography.dart';
 import '../../core/widgets/app_card.dart';
@@ -22,8 +28,80 @@ class _ActivityLogsScreenState extends State<ActivityLogsScreen> {
   String _selectedCategory = 'All';
   String _selectedResult = 'All Results';
   String _searchQuery = '';
+  int _logPage = 1;
+  int _logPageSize = 20;
 
   final List<String> _timeframes = ['All Time', 'Today', 'Yesterday', 'Last 7 Days', 'Last 30 Days'];
+
+  String _formatActionName(String rawAction) {
+    final upper = rawAction.toUpperCase();
+    if (upper.contains('TRANSACTION_ENGINE_SALES_CASH') || upper == 'SALE_CASH') return 'POS Cash Sale';
+    if (upper.contains('TRANSACTION_ENGINE_SALES_BENEFIT') || upper == 'SALE_CARD') return 'POS BenefitPay Sale';
+    if (upper.contains('TRANSACTION_ENGINE_SALES_SPLIT') || upper == 'SALE_SPLIT') return 'POS Split Sale';
+    if (upper.contains('INVOICE_CREATE')) return 'Tax Invoice Created';
+    if (upper.contains('INVOICE_PAYMENT') || upper.contains('INVOICE_STATUS')) return 'Invoice Payment Collected';
+    if (upper.contains('BILL_CREATE') || upper.contains('PURCHASE_CREATE')) return 'Purchase Bill Recorded';
+    if (upper.contains('BILL_PAYMENT')) return 'Purchase Bill Paid';
+    if (upper.contains('STOCK_INTAKE') || upper.contains('PURCHASE_RECEIPT')) return 'Stock Intake Recorded';
+    if (upper.contains('STOCK_ADJUSTMENT')) return 'Stock Adjustment Logged';
+    if (upper.contains('STOCK_DAMAGE')) return 'Damage / Waste Logged';
+    if (upper.contains('EXPENSE_CREATE')) return 'Operating Expense Recorded';
+    if (upper.contains('AUTH_LOGIN') || upper == 'LOGIN') return 'User Signed In';
+    if (upper.contains('AUTH_LOGOUT') || upper == 'LOGOUT') return 'User Signed Out';
+    if (upper.contains('MEMBER_INVITE')) return 'Member Invited';
+    if (upper.contains('OWNERSHIP_TRANSFER')) return 'Ownership Transferred';
+    if (upper.contains('ROLE_CREATE')) return 'Custom Role Created';
+    if (upper.contains('ROLE_UPDATE')) return 'Role Permissions Updated';
+    if (upper.contains('CUSTOMER_CREATE')) return 'Customer Account Registered';
+    if (upper.contains('SUPPLIER_CREATE')) return 'Supplier Registered';
+    if (upper.contains('JOURNAL_MANUAL')) return 'Manual Journal Posted';
+
+    return rawAction
+        .replaceAll('_', ' ')
+        .split(' ')
+        .map((w) => w.isEmpty ? '' : '${w[0].toUpperCase()}${w.substring(1).toLowerCase()}')
+        .join(' ');
+  }
+
+  Future<void> _exportAuditTrailCsv(List<ActivityLogModel> logs) async {
+    try {
+      final buffer = StringBuffer();
+      buffer.write('\uFEFF');
+      buffer.writeln('Timestamp,Member,Action Performed,Category,Related Record,Result');
+      for (final log in logs) {
+        final time = DateFormat('yyyy-MM-dd HH:mm:ss').format(log.timestamp);
+        final member = '"${log.memberName.replaceAll('"', '""')}"';
+        final action = '"${_formatActionName(log.action).replaceAll('"', '""')}"';
+        final cat = '"${log.category.replaceAll('"', '""')}"';
+        final rec = '"${log.relatedRecord.replaceAll('"', '""')}"';
+        final res = '"${log.result.replaceAll('"', '""')}"';
+        buffer.writeln('$time,$member,$action,$cat,$rec,$res');
+      }
+
+      final defaultDir = await PlatformHelper.getDefaultReceiptsFolder();
+      final filename = 'Apex_Audit_Trail_${DateFormat('yyyyMMdd_HHmmss').format(DateTime.now())}.csv';
+      final bytes = utf8.encode(buffer.toString());
+      final savedPath = await PlatformHelper.saveFileToDirectory(defaultDir, filename, bytes);
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Audit trail exported successfully to $savedPath'),
+          backgroundColor: AppColors.success,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Failed to export audit trail: $e'),
+          backgroundColor: AppColors.danger,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
   final List<String> _categories = ['All', 'Sales', 'Accounting', 'Inventory', 'Administration'];
   final List<String> _results = ['All Results', 'Success', 'Failed'];
 
@@ -35,6 +113,7 @@ class _ActivityLogsScreenState extends State<ActivityLogsScreen> {
       _selectedCategory = 'All';
       _selectedResult = 'All Results';
       _searchQuery = '';
+      _logPage = 1;
     });
   }
 
@@ -91,6 +170,14 @@ class _ActivityLogsScreenState extends State<ActivityLogsScreen> {
       return true;
     }).toList();
 
+    final totalLogs = filteredLogs.length;
+    final maxLogPage = math.max(1, (totalLogs / _logPageSize).ceil());
+    final effectiveLogPage = _logPage.clamp(1, maxLogPage);
+    final logStart = (effectiveLogPage - 1) * _logPageSize;
+    final pagedLogs = totalLogs == 0
+        ? <ActivityLogModel>[]
+        : filteredLogs.skip(logStart).take(_logPageSize).toList();
+
     final isFiltered = _selectedTimeframe != 'All Time' ||
         _selectedMember != 'All Members' ||
         _selectedAction != 'All Actions' ||
@@ -121,14 +208,7 @@ class _ActivityLogsScreenState extends State<ActivityLogsScreen> {
               ),
               const SizedBox(width: 16),
               OutlinedButton.icon(
-                onPressed: () {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Exporting audit trail to CSV/JSON...'),
-                      backgroundColor: AppColors.success,
-                    ),
-                  );
-                },
+                onPressed: () => _exportAuditTrailCsv(filteredLogs),
                 icon: const Icon(Icons.download, size: 16),
                 label: const Text('Export Audit Trail'),
               ),
@@ -183,7 +263,7 @@ class _ActivityLogsScreenState extends State<ActivityLogsScreen> {
                             ),
                             items: _timeframes.map((t) => DropdownMenuItem(value: t, child: Text(t, style: AppTypography.body))).toList(),
                             onChanged: (val) {
-                              if (val != null) setState(() => _selectedTimeframe = val);
+                              if (val != null) setState(() { _selectedTimeframe = val; _logPage = 1; });
                             },
                           ),
                         ),
@@ -200,7 +280,7 @@ class _ActivityLogsScreenState extends State<ActivityLogsScreen> {
                             ),
                             items: memberSet.map((m) => DropdownMenuItem(value: m, child: Text(m, style: AppTypography.body, overflow: TextOverflow.ellipsis))).toList(),
                             onChanged: (val) {
-                              if (val != null) setState(() => _selectedMember = val);
+                              if (val != null) setState(() { _selectedMember = val; _logPage = 1; });
                             },
                           ),
                         ),
@@ -217,7 +297,7 @@ class _ActivityLogsScreenState extends State<ActivityLogsScreen> {
                             ),
                             items: actionSet.map((a) => DropdownMenuItem(value: a, child: Text(a, style: AppTypography.body, overflow: TextOverflow.ellipsis))).toList(),
                             onChanged: (val) {
-                              if (val != null) setState(() => _selectedAction = val);
+                              if (val != null) setState(() { _selectedAction = val; _logPage = 1; });
                             },
                           ),
                         ),
@@ -234,7 +314,7 @@ class _ActivityLogsScreenState extends State<ActivityLogsScreen> {
                             ),
                             items: _results.map((r) => DropdownMenuItem(value: r, child: Text(r, style: AppTypography.body))).toList(),
                             onChanged: (val) {
-                              if (val != null) setState(() => _selectedResult = val);
+                              if (val != null) setState(() { _selectedResult = val; _logPage = 1; });
                             },
                           ),
                         ),
@@ -243,7 +323,7 @@ class _ActivityLogsScreenState extends State<ActivityLogsScreen> {
                         SizedBox(
                           width: 200,
                           child: TextField(
-                            onChanged: (val) => setState(() => _searchQuery = val),
+                            onChanged: (val) => setState(() { _searchQuery = val; _logPage = 1; }),
                             decoration: const InputDecoration(
                               labelText: 'Search details...',
                               prefixIcon: Icon(Icons.search, size: 16),
@@ -355,7 +435,7 @@ class _ActivityLogsScreenState extends State<ActivityLogsScreen> {
                     ],
                   )
                 else
-                  ...filteredLogs.map((log) {
+                  ...pagedLogs.map((log) {
                     final formattedTime =
                         '${log.timestamp.month.toString().padLeft(2, '0')}/${log.timestamp.day.toString().padLeft(2, '0')} ${log.timestamp.hour.toString().padLeft(2, '0')}:${log.timestamp.minute.toString().padLeft(2, '0')}';
                     return TableRow(
@@ -369,7 +449,7 @@ class _ActivityLogsScreenState extends State<ActivityLogsScreen> {
                         Padding(padding: const EdgeInsets.all(12), child: Text(log.memberName, style: AppTypography.bodyMedium)),
                         Padding(
                             padding: const EdgeInsets.all(12),
-                            child: Text(log.action, style: AppTypography.bodyMedium.copyWith(fontWeight: FontWeight.w500))),
+                            child: Text(_formatActionName(log.action), style: AppTypography.bodyMedium.copyWith(fontWeight: FontWeight.w500))),
                         Padding(padding: const EdgeInsets.all(12), child: Text(log.category, style: AppTypography.bodySecondary)),
                         Padding(
                             padding: const EdgeInsets.all(12),
@@ -380,6 +460,16 @@ class _ActivityLogsScreenState extends State<ActivityLogsScreen> {
                   }),
               ],
             ),
+          ),
+          AppTablePagination(
+            currentPage: effectiveLogPage,
+            totalRecords: totalLogs,
+            pageSize: _logPageSize,
+            onPageChanged: (p) => setState(() => _logPage = p),
+            onPageSizeChanged: (s) => setState(() {
+              _logPageSize = s;
+              _logPage = 1;
+            }),
           ),
         ],
       ),

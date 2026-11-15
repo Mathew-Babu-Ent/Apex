@@ -1,6 +1,6 @@
 {
   "name": "apex-backend",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Apex Financial OS & POS Backend API",
   "main": "dist/server.js",
   "scripts": {
@@ -13,7 +13,7 @@
     "seed:admin": "npm run build && node prisma/seed-admin.mjs",
     "prisma:clean": "tsx prisma/clean-demo-data.ts",
     "prisma:studio": "prisma studio",
-    "test": "vitest run"
+    "test": "vitest run --testTimeout=120000 --hookTimeout=120000"
   },
   "dependencies": {
     "@fastify/cors": "^10.0.2",

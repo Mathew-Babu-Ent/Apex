@@ -150,4 +150,31 @@ export const membersRoutes: FastifyPluginAsync = async (app: FastifyInstance) =>
       return reply.send(result);
     }
   );
+
+  // Transfer company ownership
+  app.post(
+    '/transfer-ownership',
+    {
+      preHandler: [authenticate, requirePermissions('company.settings')],
+      schema: {
+        description: 'Transfer company ownership to another active member',
+        tags: ['Employee Management'],
+        security: [{ bearerAuth: [] }],
+        body: {
+          type: 'object',
+          required: ['newOwnerUserId'],
+          properties: {
+            newOwnerUserId: { type: 'string', format: 'uuid' },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const companyId = request.tenantContext!.companyId;
+      const currentUserId = request.tenantContext!.userId;
+      const { newOwnerUserId } = request.body as { newOwnerUserId: string };
+      const result = await MembersService.transferOwnership(companyId, currentUserId, newOwnerUserId);
+      return reply.send(result);
+    }
+  );
 };

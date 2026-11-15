@@ -503,7 +503,7 @@ export const accountingRoutes: FastifyPluginAsync = async (app: FastifyInstance)
           required: ['lines', 'reasonNote'],
           properties: {
             description: { type: 'string', example: 'Corrected utility bill allocation' },
-            transactionDate: { type: 'string', format: 'date-time' },
+            transactionDate: { type: 'string' },
             reasonNote: { type: 'string', example: 'Rectifying electricity allocation between branches' },
             lines: {
               type: 'array',

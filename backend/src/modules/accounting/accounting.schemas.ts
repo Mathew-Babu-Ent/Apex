@@ -30,7 +30,7 @@ export const postManualJournalLineSchema = z.object({
 
 export const postManualJournalEntrySchema = z.object({
   description: z.string().min(3, 'Description must be at least 3 characters'),
-  transactionDate: z.string().datetime().optional(),
+  transactionDate: z.string().refine((v) => !isNaN(Date.parse(v)), 'Invalid date or datetime format').optional(),
   lines: z.array(postManualJournalLineSchema).min(2, 'At least 2 lines required for double-entry'),
 });
 
@@ -44,7 +44,7 @@ export type ReverseJournalEntryInput = z.infer<typeof reverseJournalEntrySchema>
 
 export const editJournalEntrySchema = z.object({
   description: z.string().min(3).optional(),
-  transactionDate: z.string().datetime().optional(),
+  transactionDate: z.string().refine((v) => !isNaN(Date.parse(v)), 'Invalid date or datetime format').optional(),
   lines: z.array(postManualJournalLineSchema).min(2, 'At least 2 lines required for double-entry'),
   reasonNote: z.string().min(3, 'A reason note is required for editing a posted journal entry'),
 });

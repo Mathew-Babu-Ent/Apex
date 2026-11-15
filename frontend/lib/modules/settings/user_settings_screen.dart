@@ -1,5 +1,7 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../../core/config/app_config.dart';
 import '../../core/config/platform_helper.dart';
 import '../../core/services/apex_scope.dart';
 import '../../core/theme/app_colors.dart';
@@ -8,7 +10,7 @@ import '../../core/widgets/app_card.dart';
 import '../../core/widgets/status_badge.dart';
 
 /// User Settings Screen organized into dedicated subpages/tabs:
-/// 1. User Profile: Edit name, profile photo/initials, contact details.
+/// 1. User Profile: Edit name, profile photo upload / initials, contact details.
 /// 2. Company Settings: Visible strictly to Owner to configure legal details.
 /// 3. Invoice Settings: 5 invoice templates, custom text, company logo file upload with bold name fallback, and save folder location.
 /// 4. Software Operating Manual: Step-by-step guides with instant search and permission-filtered procedures.
@@ -36,6 +38,10 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
   final _phoneCtrl = TextEditingController();
   final _jobTitleCtrl = TextEditingController(text: 'Team Member');
   Color _avatarColor = AppColors.primaryAccent;
+
+  // Profile Photo Upload State
+  Uint8List? _avatarBytes;
+  String? _avatarFileName;
 
   // TOTP MFA State
   String? _pendingMfaSecret;
@@ -103,6 +109,64 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
     super.dispose();
   }
 
+  Future<void> _pickAvatarPhoto() async {
+    try {
+      final picked = await PlatformHelper.pickAttachmentFile();
+      if (picked == null || !mounted) return;
+      final lowerName = picked.fileName.toLowerCase();
+      if (!lowerName.endsWith('.png') &&
+          !lowerName.endsWith('.jpg') &&
+          !lowerName.endsWith('.jpeg') &&
+          !lowerName.endsWith('.webp')) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Please select an image file (PNG, JPG, or WebP).'),
+            backgroundColor: AppColors.warning,
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+        return;
+      }
+      final rawBase64 = picked.dataUri.contains(',')
+          ? picked.dataUri.split(',').last
+          : picked.dataUri;
+      final bytes = base64Decode(rawBase64);
+      setState(() {
+        _avatarBytes = bytes;
+        _avatarFileName = picked.fileName;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Profile photo "${picked.fileName}" uploaded!'),
+          backgroundColor: AppColors.success,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Could not load profile photo: $e'),
+          backgroundColor: AppColors.danger,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
+  void _removeAvatarPhoto() {
+    setState(() {
+      _avatarBytes = null;
+      _avatarFileName = null;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Profile photo removed. Initial avatar active.'),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
   Future<void> _pickLogoFile() async {
     try {
       final picked = await PlatformHelper.pickAttachmentFile();
@@ -163,23 +227,50 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
                   Text('Manage your personal profile, company details, MFA security, backups, and operating manual.', style: AppTypography.bodySecondary),
                 ],
               ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                decoration: BoxDecoration(
-                  color: AppColors.surface,
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: AppColors.border),
-                ),
-                child: Row(
-                  children: [
-                    const Icon(Icons.verified_user_outlined, size: 16, color: AppColors.primaryAccent),
-                    const SizedBox(width: 8),
-                    Text(
-                      'Roles: ${auth.roles.isEmpty ? 'Member' : auth.roles.join(', ')}',
-                      style: AppTypography.bodyMedium,
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: AppColors.primaryAccent.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: AppColors.primaryAccent.withValues(alpha: 0.3)),
                     ),
-                  ],
-                ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.verified, size: 14, color: AppColors.primaryAccent),
+                        const SizedBox(width: 6),
+                        Text(
+                          'v${AppConfig.appVersion} • Bahrain Enterprise Edition',
+                          style: AppTypography.metadata.copyWith(
+                            color: AppColors.primaryAccent,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: AppColors.surface,
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: AppColors.border),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.verified_user_outlined, size: 16, color: AppColors.primaryAccent),
+                        const SizedBox(width: 8),
+                        Text(
+                          'Roles: ${auth.roles.isEmpty ? 'Member' : auth.roles.join(', ')}',
+                          style: AppTypography.bodyMedium,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
@@ -214,7 +305,7 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
 
           const SizedBox(height: 20),
 
-          // Subpages Viewport (naturally expands without clipping at 760px)
+          // Subpages Viewport
           if (_activeTabIndex == 0)
             _buildUserProfilePage()
           else if (_activeTabIndex == 1)
@@ -223,6 +314,15 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
             _buildInvoiceSettingsPage()
           else
             _buildSoftwareManualPage(),
+
+          const SizedBox(height: 32),
+          Center(
+            child: Text(
+              'Apex Financial OS & POS • Version ${AppConfig.appVersion} • Bahrain Enterprise Edition • Lakebase Ledger Engine',
+              style: AppTypography.metadata.copyWith(color: AppColors.mutedText),
+            ),
+          ),
+          const SizedBox(height: 16),
         ],
       ),
     );
@@ -244,63 +344,98 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
                     Stack(
                       children: [
                         CircleAvatar(
-                          radius: 36,
+                          radius: 38,
                           backgroundColor: _avatarColor,
-                          child: Text(
-                            _nameCtrl.text.trim().isNotEmpty
-                                ? _nameCtrl.text.trim().split(' ').map((n) => n[0]).take(2).join()
-                                : 'AD',
-                            style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.bold),
-                          ),
+                          backgroundImage: _avatarBytes != null ? MemoryImage(_avatarBytes!) : null,
+                          child: _avatarBytes == null
+                              ? Text(
+                                  _nameCtrl.text.trim().isNotEmpty
+                                      ? _nameCtrl.text.trim().split(' ').map((n) => n[0]).take(2).join()
+                                      : 'AD',
+                                  style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.bold),
+                                )
+                              : null,
                         ),
-                        Positioned(
-                          bottom: 0,
-                          right: 0,
-                          child: InkWell(
-                            onTap: () {
-                              setState(() {
-                                _avatarColor = _avatarColor == AppColors.primaryAccent
-                                    ? Colors.teal
-                                    : (_avatarColor == Colors.teal ? Colors.deepPurple : AppColors.primaryAccent);
-                              });
-                            },
-                            child: CircleAvatar(
-                              radius: 12,
-                              backgroundColor: AppColors.surface,
-                              child: const Icon(Icons.palette, size: 14, color: AppColors.primaryAccent),
+                        if (_avatarBytes == null)
+                          Positioned(
+                            bottom: 0,
+                            right: 0,
+                            child: InkWell(
+                              onTap: () {
+                                setState(() {
+                                  _avatarColor = _avatarColor == AppColors.primaryAccent
+                                      ? Colors.teal
+                                      : (_avatarColor == Colors.teal ? Colors.deepPurple : AppColors.primaryAccent);
+                                });
+                              },
+                              child: CircleAvatar(
+                                radius: 12,
+                                backgroundColor: AppColors.surface,
+                                child: const Icon(Icons.palette, size: 14, color: AppColors.primaryAccent),
+                              ),
                             ),
                           ),
-                        ),
                       ],
                     ),
                     const SizedBox(width: 20),
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(_nameCtrl.text, style: AppTypography.sectionHeading.copyWith(fontSize: 18)),
-                        const SizedBox(height: 2),
-                        Text(_jobTitleCtrl.text, style: AppTypography.bodySecondary),
-                        const SizedBox(height: 6),
-                        Row(
-                          children: [
-                            StatusBadge(
-                              label: ApexScope.of(context).authService.roles.isNotEmpty
-                                  ? ApexScope.of(context).authService.roles.first
-                                  : 'Member',
-                              variant: BadgeVariant.information,
-                            ),
-                            const SizedBox(width: 8),
-                            StatusBadge(
-                              label: ApexScope.of(context).authService.currentUser?.isMfaEnabled == true
-                                  ? '2FA Enabled'
-                                  : '2FA Optional',
-                              variant: ApexScope.of(context).authService.currentUser?.isMfaEnabled == true
-                                  ? BadgeVariant.success
-                                  : BadgeVariant.warning,
-                            ),
-                          ],
-                        ),
-                      ],
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Text(_nameCtrl.text.isEmpty ? 'Apex User' : _nameCtrl.text, style: AppTypography.sectionHeading.copyWith(fontSize: 18)),
+                              const SizedBox(width: 10),
+                              StatusBadge(
+                                label: ApexScope.of(context).authService.roles.isNotEmpty
+                                    ? ApexScope.of(context).authService.roles.first
+                                    : 'Member',
+                                variant: BadgeVariant.information,
+                              ),
+                              const SizedBox(width: 8),
+                              StatusBadge(
+                                label: ApexScope.of(context).authService.currentUser?.isMfaEnabled == true
+                                    ? '2FA Enabled'
+                                    : '2FA Optional',
+                                variant: ApexScope.of(context).authService.currentUser?.isMfaEnabled == true
+                                    ? BadgeVariant.success
+                                    : BadgeVariant.warning,
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(_jobTitleCtrl.text, style: AppTypography.bodySecondary),
+                          const SizedBox(height: 10),
+                          Wrap(
+                            spacing: 10,
+                            runSpacing: 8,
+                            children: [
+                              ElevatedButton.icon(
+                                onPressed: _pickAvatarPhoto,
+                                icon: const Icon(Icons.photo_camera_outlined, size: 15),
+                                label: Text(_avatarBytes != null ? 'Change Photo' : 'Upload Profile Photo'),
+                                style: ElevatedButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                ),
+                              ),
+                              if (_avatarBytes != null)
+                                OutlinedButton.icon(
+                                  onPressed: _removeAvatarPhoto,
+                                  icon: const Icon(Icons.delete_outline, size: 15, color: AppColors.danger),
+                                  label: const Text('Remove Photo', style: TextStyle(color: AppColors.danger)),
+                                  style: OutlinedButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                  ),
+                                ),
+                              if (_avatarBytes != null && _avatarFileName != null)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 6),
+                                  child: Text(_avatarFileName!, style: AppTypography.metadata),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
                     ),
                   ],
                 ),
@@ -567,14 +702,14 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
                     Expanded(
                       child: TextField(
                         controller: _compPhoneCtrl,
-                        decoration: const InputDecoration(labelText: 'Company Phone *', hintText: '+971 4 312 3456'),
+                        decoration: const InputDecoration(labelText: 'Company Phone *', hintText: '+973 17 000 000'),
                       ),
                     ),
                     const SizedBox(width: 14),
                     Expanded(
                       child: TextField(
                         controller: _compEmailCtrl,
-                        decoration: const InputDecoration(labelText: 'Company General Email *', hintText: 'contact@apextrading.com'),
+                        decoration: const InputDecoration(labelText: 'Company General Email *', hintText: 'contact@apexerp.bh'),
                       ),
                     ),
                   ],
@@ -822,7 +957,7 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
               Expanded(
                 flex: 2,
                 child: AppCard(
-                  title: 'Live Invoice Preview',
+                  title: 'Live Tax Invoice Preview (A4)',
                   subtitle: 'Template: $_selectedTemplate',
                   child: _buildTemplatePreview(),
                 ),
@@ -839,12 +974,27 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
     final isClassic = _selectedTemplate == 'Classic Professional';
     final isCompact = _selectedTemplate == 'Compact Thermal';
 
+    final compName = _compNameCtrl.text.trim().isNotEmpty ? _compNameCtrl.text.trim() : 'APEX COMMERCIAL ENTERPRISE W.L.L.';
+    final crNumber = _crCtrl.text.trim().isNotEmpty ? _crCtrl.text.trim() : '104820-1';
+    final trnNumber = _vatCtrl.text.trim().isNotEmpty ? _vatCtrl.text.trim() : '200019283700002';
+    final address = _addressCtrl.text.trim().isNotEmpty ? _addressCtrl.text.trim() : 'Building 142, Road 2408, Block 324, Manama, Bahrain';
+
     return Container(
-      padding: EdgeInsets.all(isCompact ? 12 : 18),
+      padding: EdgeInsets.all(isCompact ? 14 : 20),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: isClassic ? const Color(0xFF0F172A) : AppColors.border, width: isClassic ? 1.5 : 1.0),
+        border: Border.all(
+          color: isClassic ? const Color(0xFF0F172A) : const Color(0xFFCBD5E1),
+          width: isClassic ? 1.5 : 1.0,
+        ),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x0A000000),
+            blurRadius: 10,
+            offset: Offset(0, 4),
+          ),
+        ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -852,7 +1002,7 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
           // Banner / Header based on Template
           if (isDarkBanner) ...[
             Container(
-              padding: const EdgeInsets.all(12),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
               decoration: BoxDecoration(
                 color: const Color(0xFF0F172A),
                 borderRadius: BorderRadius.circular(6),
@@ -867,17 +1017,27 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
                       child: const Text('LOGO', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: Color(0xFF0F172A))),
                     )
                   else
-                    Text(
-                      _compNameCtrl.text.toUpperCase(),
-                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: 13, letterSpacing: 0.8),
+                    Expanded(
+                      child: Text(
+                        compName.toUpperCase(),
+                        style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: 12, letterSpacing: 0.6),
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
-                  const Text('TAX INVOICE', style: TextStyle(color: Colors.white70, fontWeight: FontWeight.bold, fontSize: 12)),
+                  const Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Text('TAX INVOICE', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12)),
+                      Text('فاتورة ضريبية', style: TextStyle(color: Colors.white70, fontSize: 9)),
+                    ],
+                  ),
                 ],
               ),
             ),
           ] else ...[
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 if (_hasLogo) ...[
                   Container(
@@ -892,82 +1052,257 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
                     ),
                   ),
                 ] else ...[
-                  // User requirement: If they don't give their logo, just add their company name in bold there itself!
-                  Text(
-                    _compNameCtrl.text.toUpperCase(),
-                    style: const TextStyle(
-                      color: Color(0xFF0F172A),
-                      fontWeight: FontWeight.w900,
-                      fontSize: 15,
-                      letterSpacing: 0.8,
+                  Expanded(
+                    child: Text(
+                      compName.toUpperCase(),
+                      style: const TextStyle(
+                        color: Color(0xFF0F172A),
+                        fontWeight: FontWeight.w900,
+                        fontSize: 13,
+                        letterSpacing: 0.6,
+                      ),
                     ),
                   ),
                 ],
-                Text(
-                  'TAX INVOICE',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.bold,
-                    color: isClassic ? const Color(0xFF0F172A) : AppColors.primaryAccent,
-                  ),
+                const SizedBox(width: 8),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text(
+                      'TAX INVOICE',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w900,
+                        color: isClassic ? const Color(0xFF0F172A) : AppColors.primaryAccent,
+                      ),
+                    ),
+                    const Text('فاتورة ضريبية', style: TextStyle(fontSize: 9, color: Color(0xFF64748B))),
+                  ],
                 ),
               ],
             ),
           ],
 
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
           const Divider(height: 1, color: Color(0xFFE2E8F0)),
           const SizedBox(height: 8),
 
-          Text('CR: ${_crCtrl.text} • TRN: ${_vatCtrl.text}', style: const TextStyle(fontSize: 10, color: Color(0xFF64748B))),
-          Text('Address: ${_addressCtrl.text}', style: const TextStyle(fontSize: 10, color: Color(0xFF64748B))),
+          // Company details & Invoice meta
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                flex: 3,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('CR No: $crNumber • VAT TRN: $trnNumber', style: const TextStyle(fontSize: 9, fontWeight: FontWeight.w600, color: Color(0xFF475569))),
+                    const SizedBox(height: 2),
+                    Text(address, style: const TextStyle(fontSize: 8.5, color: Color(0xFF64748B))),
+                    if (_compPhoneCtrl.text.isNotEmpty || _compEmailCtrl.text.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Text(
+                          'Tel: ${_compPhoneCtrl.text.isEmpty ? "+973 17 000 000" : _compPhoneCtrl.text} | ${_compEmailCtrl.text}',
+                          style: const TextStyle(fontSize: 8.5, color: Color(0xFF64748B)),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                flex: 2,
+                child: Container(
+                  padding: const EdgeInsets.all(6),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF8FAFC),
+                    borderRadius: BorderRadius.circular(4),
+                    border: Border.all(color: const Color(0xFFE2E8F0)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: const [
+                      Text('Invoice: INV-2026-0042', style: TextStyle(fontSize: 8.5, fontWeight: FontWeight.bold, color: Color(0xFF0F172A))),
+                      Text('Date: 15 Nov 2026', style: TextStyle(fontSize: 8, color: Color(0xFF64748B))),
+                      Text('Status: PAID (مسددة)', style: TextStyle(fontSize: 8, fontWeight: FontWeight.bold, color: Color(0xFF16A34A))),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
 
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
 
+          // Customer Box
           Container(
             padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(color: const Color(0xFFF8FAFC), borderRadius: BorderRadius.circular(4)),
-            child: Text(_invoiceHeaderNoteCtrl.text, style: const TextStyle(fontSize: 10, color: Color(0xFF334155))),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF1F5F9),
+              borderRadius: BorderRadius.circular(4),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: const [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('BILLED TO / فاتورة إلى:', style: TextStyle(fontSize: 8, fontWeight: FontWeight.bold, color: Color(0xFF475569))),
+                    SizedBox(height: 2),
+                    Text('Al-Manama Trading Co. W.L.L.', style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.bold, color: Color(0xFF0F172A))),
+                    Text('CR: 87421-2 • TRN: 200084729100002', style: TextStyle(fontSize: 8, color: Color(0xFF64748B))),
+                  ],
+                ),
+                Text('Standard 10% VAT', style: TextStyle(fontSize: 8, fontWeight: FontWeight.w600, color: Color(0xFF0284C7))),
+              ],
+            ),
           ),
 
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
 
-          // Sample line items
-          Table(
-            children: const [
-              TableRow(children: [
-                Text('Specialty Roasting Blend', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
-                Text('3 pcs', textAlign: TextAlign.right, style: TextStyle(fontSize: 11)),
-                Text('16.500 BHD', textAlign: TextAlign.right, style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
-              ]),
-            ],
+          // Itemized Table
+          Container(
+            decoration: BoxDecoration(
+              border: Border.all(color: const Color(0xFFE2E8F0)),
+              borderRadius: BorderRadius.circular(4),
+            ),
+            child: Column(
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                  color: const Color(0xFFF8FAFC),
+                  child: const Row(
+                    children: [
+                      Expanded(flex: 4, child: Text('Description / البيان', style: TextStyle(fontSize: 8, fontWeight: FontWeight.bold, color: Color(0xFF475569)))),
+                      Expanded(flex: 1, child: Text('Qty', textAlign: TextAlign.center, style: TextStyle(fontSize: 8, fontWeight: FontWeight.bold, color: Color(0xFF475569)))),
+                      Expanded(flex: 2, child: Text('Unit (BHD)', textAlign: TextAlign.right, style: TextStyle(fontSize: 8, fontWeight: FontWeight.bold, color: Color(0xFF475569)))),
+                      Expanded(flex: 1, child: Text('VAT', textAlign: TextAlign.right, style: TextStyle(fontSize: 8, fontWeight: FontWeight.bold, color: Color(0xFF475569)))),
+                      Expanded(flex: 2, child: Text('Total', textAlign: TextAlign.right, style: TextStyle(fontSize: 8, fontWeight: FontWeight.bold, color: Color(0xFF475569)))),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1, color: Color(0xFFE2E8F0)),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                  child: const Row(
+                    children: [
+                      Expanded(flex: 4, child: Text('Specialty Roasting Blend', style: TextStyle(fontSize: 8.5, fontWeight: FontWeight.w600, color: Color(0xFF1E293B)))),
+                      Expanded(flex: 1, child: Text('3 pcs', textAlign: TextAlign.center, style: TextStyle(fontSize: 8, color: Color(0xFF475569)))),
+                      Expanded(flex: 2, child: Text('5.000', textAlign: TextAlign.right, style: TextStyle(fontSize: 8, color: Color(0xFF475569)))),
+                      Expanded(flex: 1, child: Text('10%', textAlign: TextAlign.right, style: TextStyle(fontSize: 8, color: Color(0xFF0284C7)))),
+                      Expanded(flex: 2, child: Text('15.000', textAlign: TextAlign.right, style: TextStyle(fontSize: 8.5, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)))),
+                    ],
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                  child: const Row(
+                    children: [
+                      Expanded(flex: 4, child: Text('Single Origin Filter Pack (250g)', style: TextStyle(fontSize: 8.5, fontWeight: FontWeight.w600, color: Color(0xFF1E293B)))),
+                      Expanded(flex: 1, child: Text('2 pcs', textAlign: TextAlign.center, style: TextStyle(fontSize: 8, color: Color(0xFF475569)))),
+                      Expanded(flex: 2, child: Text('4.000', textAlign: TextAlign.right, style: TextStyle(fontSize: 8, color: Color(0xFF475569)))),
+                      Expanded(flex: 1, child: Text('10%', textAlign: TextAlign.right, style: TextStyle(fontSize: 8, color: Color(0xFF0284C7)))),
+                      Expanded(flex: 2, child: Text('8.000', textAlign: TextAlign.right, style: TextStyle(fontSize: 8.5, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)))),
+                    ],
+                  ),
+                ),
+              ],
+            ),
           ),
 
-          const SizedBox(height: 12),
-          const Divider(height: 1, color: Color(0xFFE2E8F0)),
-          const SizedBox(height: 8),
+          const SizedBox(height: 10),
 
+          // Financial Summary
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF8FAFC),
+              borderRadius: BorderRadius.circular(4),
+              border: Border.all(color: const Color(0xFFE2E8F0)),
+            ),
+            child: Column(
+              children: [
+                const Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text('Subtotal (Excl. VAT):', style: TextStyle(fontSize: 8.5, color: Color(0xFF64748B))),
+                    Text('23.000 BHD', style: TextStyle(fontSize: 8.5, fontWeight: FontWeight.w600, color: Color(0xFF1E293B))),
+                  ],
+                ),
+                const SizedBox(height: 3),
+                const Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text('Standard VAT (10% NBR):', style: TextStyle(fontSize: 8.5, color: Color(0xFF64748B))),
+                    Text('2.300 BHD', style: TextStyle(fontSize: 8.5, fontWeight: FontWeight.w600, color: Color(0xFF0284C7))),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                const Divider(height: 1, color: Color(0xFFCBD5E1)),
+                const SizedBox(height: 4),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: const [
+                    Text('Total Payable (شامل الضريبة):', style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.bold, color: Color(0xFF0F172A))),
+                    Text('25.300 BHD', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w900, color: AppColors.primaryAccent)),
+                  ],
+                ),
+                const SizedBox(height: 3),
+                const Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text('Payment Tender:', style: TextStyle(fontSize: 7.5, color: Color(0xFF64748B))),
+                    Text('Split Tender (Cash: 15.000 • Bank: 10.300 BHD)', style: TextStyle(fontSize: 7.5, fontWeight: FontWeight.w600, color: Color(0xFF16A34A))),
+                  ],
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 10),
+
+          // Compliance & QR Footer
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: const [
-              Text('Total Payable (10% VAT):', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
-              Text('18.150 BHD', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: AppColors.primaryAccent)),
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 48,
+                height: 48,
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(4),
+                  border: Border.all(color: const Color(0xFFCBD5E1)),
+                ),
+                child: const Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(Icons.qr_code_2, size: 28, color: Color(0xFF0F172A)),
+                    Text('NBR QR', style: TextStyle(fontSize: 6, fontWeight: FontWeight.bold, color: Color(0xFF64748B))),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Notes: ${_invoiceHeaderNoteCtrl.text}', style: const TextStyle(fontSize: 7.5, color: Color(0xFF64748B)), maxLines: 1, overflow: TextOverflow.ellipsis),
+                    const SizedBox(height: 2),
+                    Text('Terms: ${_invoiceTermsCtrl.text}', style: const TextStyle(fontSize: 7.5, color: Color(0xFF64748B)), maxLines: 1, overflow: TextOverflow.ellipsis),
+                    const SizedBox(height: 2),
+                    Builder(builder: (ctx) {
+                      final storeFolder = ApexScope.of(ctx).apexStore.posReceiptsFolder;
+                      final displayFolder = _useCustomFolder && _customFolderCtrl.text.trim().isNotEmpty
+                          ? _customFolderCtrl.text.trim()
+                          : (storeFolder.isNotEmpty ? storeFolder : 'Documents\\Apex\\Receipts\\');
+                      return Text('Archive: $displayFolder', style: const TextStyle(fontSize: 7, color: Color(0xFF94A3B8)), maxLines: 1, overflow: TextOverflow.ellipsis);
+                    }),
+                  ],
+                ),
+              ),
             ],
           ),
-
-          const SizedBox(height: 12),
-          Text('Terms: ${_invoiceTermsCtrl.text}', style: const TextStyle(fontSize: 9, color: Color(0xFF94A3B8))),
-          const SizedBox(height: 4),
-          Builder(builder: (ctx) {
-            final storeFolder = ApexScope.of(ctx).apexStore.posReceiptsFolder;
-            final displayFolder = _useCustomFolder && _customFolderCtrl.text.trim().isNotEmpty
-                ? _customFolderCtrl.text.trim()
-                : (storeFolder.isNotEmpty ? storeFolder : 'Documents\\Apex\\Receipts\\');
-            return Text(
-              'Saved To: $displayFolder',
-              style: const TextStyle(fontSize: 9, color: Color(0xFF94A3B8)),
-            );
-          }),
         ],
       ),
     );
@@ -981,66 +1316,96 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
       {
         'perm': 'pos.access',
         'chapterNum': '1',
-        'title': 'Point of Sale (POS) Operating Steps',
+        'title': 'Point of Sale (POS) & Real-Time Cash Register',
         'icon': Icons.point_of_sale_outlined,
         'steps': [
-          'Step 1. Search products by name or SKU using the top search bar.',
-          'Step 2. Toggle between the 3 view modes: Mode 0 (Grid Boxes), Mode 1 (Compact Lines), or Mode 2 (Adaptive 5x5 Grid).',
-          'Step 3. Smoothly navigate categories using the left (<) and right (>) chevron buttons on the category bar.',
-          'Step 4. Add items to the cart and adjust quantities directly using the +/- controls.',
-          'Step 5. Click "Checkout" and specify the payment method: Cash or Bank / Card.',
-          'Step 6. Confirm sale to generate compliant Tax Receipt and archive to your configured invoice folder.',
+          'Step 1. Open Shift before conducting transactions to initialize cash drawer tracking.',
+          'Step 2. Search products by name, barcode, or SKU using the instant search input.',
+          'Step 3. Switch between 3 responsive view modes: Grid Boxes (Mode 0), Compact Line Items (Mode 1), or 5x5 Adaptive Grid (Mode 2).',
+          'Step 4. Smoothly browse categories using the horizontal navigation bar and chevron buttons (< >).',
+          'Step 5. Click items to add to the cart. Quantities automatically clamp to available inventory with audio warning alerts.',
+          'Step 6. Select Checkout and choose payment method: Cash, Bank Card, or Split (partial cash and partial card).',
+          'Step 7. Confirm sale to instantly print/save the Bahrain-compliant tax receipt directly into your configured receipts folder.',
+          'Step 8. End of shift: Click Close Shift, count physical cash drawer, and reconcile overage/shortage variance.',
         ],
       },
       {
         'perm': 'inv.view',
         'chapterNum': '2',
-        'title': 'Inventory & Stock Movement Steps',
+        'title': 'Inventory, Catalog & Unified Stock Intake',
         'icon': Icons.inventory_2_outlined,
         'steps': [
-          'Step 1. Monitor live stock levels and reorder reminders on the Inventory Catalog tab.',
-          'Step 2. Open Stock Movement History to inspect incoming vendor receipts and adjustments.',
-          'Step 3. Search stock movements by vendor, reference, or item name using the search bar.',
-          'Step 4. Click any Supplier name row to view full Vendor Details (Contact Person, Company Name, Phone, and Email).',
-          'Step 5. Edit or delete products and stock movements within 3 days directly from the action icons.',
+          'Step 1. Monitor live catalog stock levels, low-stock threshold alerts, and reorder warnings.',
+          'Step 2. Create categories instantly with 0ms optimistic UI (no wait time or screen freezes).',
+          'Step 3. Use "Log Stock Movements" for unified inventory intake (purchase receipts, damage, or stock adjustments).',
+          'Step 4. Apply Supplier Discounts directly on intake: Apex automatically recalculates net inventory value and effective moving average (AVCO) unit cost.',
+          'Step 5. Select Accounting Payment Source from clean dropdown: Cash, Bank, Split, or Supplier Credit.',
+          'Step 6. Inspect full vendor details (Contact Person, Company Name, Phone, Email) and click "Edit Supplier Details" to update records at any time.',
         ],
       },
       {
         'perm': 'acc.view_coa',
         'chapterNum': '3',
-        'title': 'Purchases & Operating Expenses Workflow',
+        'title': 'B2B Tax Invoicing & Multi-Tender Settlements',
         'icon': Icons.receipt_long_outlined,
         'steps': [
-          'Step 1. Record incoming supplier bills on the Purchases page to automatically log inventory expenses.',
-          'Step 2. On the Expenses page, record direct operating expenses by specifying category, description, and payment source (Bank or Cash).',
-          'Step 3. Switch to the "Recurring Expenses" subpage to inspect scheduled monthly expenses (Rent, Utilities, Telecom, Payroll).',
-          'Step 4. Edit or delete purchase bills and operating expenses within 3 days with complete audit logging.',
-          'Step 5. Click "Process Due Expenses" to automatically post due recurring expenses directly into the General Ledger.',
+          'Step 1. Create commercial tax invoices with Bahrain 10% Standard VAT, Zero-Rated (0%), or Exempt classifications.',
+          'Step 2. Invoices generate gapless sequential numbers (INV-YYYY-XXXX) and require at least one valid line item.',
+          'Step 3. Instant Search: Type any customer name, invoice number, or memo to filter records in 0ms.',
+          'Step 4. Use Google-search style pagination at the bottom to navigate pages and adjust records per page.',
+          'Step 5. Settle invoices via "Record Payment / Update Status" with support for Cash, Bank wire, or Split payment tender.',
+          'Step 6. Charge invoices directly to an approved Customer Tab for corporate client deferred credit.',
+        ],
+      },
+      {
+        'perm': 'acc.view_coa',
+        'chapterNum': '4',
+        'title': 'Purchases, Operating Expenses & Recurring Commitments',
+        'icon': Icons.shopping_bag_outlined,
+        'steps': [
+          'Step 1. Record incoming supplier bills on Purchases with item-level VAT treatment (Standard 10%, Zero 0%, Exempt).',
+          'Step 2. Enter supplier discounts on purchase bills to maintain strict BHD 3-decimal double-entry balance.',
+          'Step 3. Record direct operating expenses by category (Rent, Utilities, Software, Logistics, Marketing, Payroll) without confusing ledger codes.',
+          'Step 4. Schedule recurring commitments (e.g. monthly rent, telecom) under Recurring Expenses for automated tracking.',
+          'Step 5. Edit or delete purchase bills and operating expenses within the 3-day governance window with full audit trails.',
+        ],
+      },
+      {
+        'perm': 'pos.access',
+        'chapterNum': '5',
+        'title': 'Customer Directory & Credit Tab Governance',
+        'icon': Icons.people_outline,
+        'steps': [
+          'Step 1. Maintain verified commercial client directory with CR numbers, VAT TRNs, and payment terms.',
+          'Step 2. Add new customers instantly with optimistic UI (modal closes immediately with background synchronization).',
+          'Step 3. Customer Tabs: Monitor outstanding credit balances, assigned credit limits, and aging receivables.',
+          'Step 4. Record customer tab payments using Cash or Bank wire with atomic double-entry balance updates.',
         ],
       },
       {
         'perm': 'acc.edit_journal',
-        'chapterNum': '4',
-        'title': 'Finance, Banking & Ledgers',
+        'chapterNum': '6',
+        'title': 'Finance, Banking & General Ledger Audit',
         'icon': Icons.account_balance_outlined,
         'steps': [
-          'Step 1. Review the 4 core executive metrics (Revenue, Operating Expenses, Net Profit, Business Assets) on Financial Overview.',
-          'Step 2. Open Banking & Liquid Funds to inspect real-time Bank balances, Cash drawers, and custom liquid funds.',
-          'Step 3. Inspect individual ledger T-accounts on Accounts & Ledgers (identified by ACC-xxxx code).',
-          'Step 4. Create new ledger accounts using "+ Create Ledger Account".',
-          'Step 5. Click any transaction in a ledger subpage to immediately open and edit that specific Journal Entry.',
+          'Step 1. Track core executive metrics: Total Revenue, Operating Expenses, Net Operating Profit, and Total Assets.',
+          'Step 2. Inspect real-time liquid fund balances for Cash drawers (1010) and Bank deposits (1020).',
+          'Step 3. Browse the official Chart of Accounts and open individual T-accounts to inspect debit/credit postings.',
+          'Step 4. Drill down into any ledger line to inspect and review the atomic balanced journal entry.',
+          'Step 5. Export comprehensive offline JSON ledger backups at any time from User Settings.',
         ],
       },
       {
         'perm': 'admin.roles',
-        'chapterNum': '5',
-        'title': 'Administration, Roles & Member Governance',
+        'chapterNum': '7',
+        'title': 'Administration, Roles & Security Governance',
         'icon': Icons.shield_outlined,
         'steps': [
-          'Step 1. Access Roles & Permissions to assign custom color tags and granular security privileges.',
-          'Step 2. All new members receive the "Default Member" role with zero permissions until configured by an Owner.',
-          'Step 3. Configure 3-day edit override permissions for sensitive operations.',
-          'Step 4. Audit all sensitive administrative operations in the real-time Activity Logs.',
+          'Step 1. Configure custom role colors with 24-bit safety bounds and granular permission toggles for Accountant and Cashier roles.',
+          'Step 2. Activate Two-Factor Authentication (TOTP MFA) to safeguard financial operations and account recovery.',
+          'Step 3. Invite team members with secure shareable invitation links featuring a one-click copy button.',
+          'Step 4. Transfer Company Ownership: Primary Owners can safely delegate company ownership to any active team member.',
+          'Step 5. Activity Logs: Inspect human-readable action records and export complete audit trails to UTF-8 BOM CSV files.',
         ],
       },
     ];
@@ -1069,7 +1434,7 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
                   Text('Step-by-Step Software Operating Manual', style: AppTypography.sectionHeading),
                   const SizedBox(width: 10),
                   StatusBadge(
-                    label: 'Tailored to ${ApexScope.of(context).authService.roles.firstOrNull ?? 'Member'}',
+                    label: 'Tailored to ${ApexScope.of(context).authService.roles.firstOrNull ?? "Member"}',
                     variant: BadgeVariant.information,
                   ),
                 ],
@@ -1083,7 +1448,7 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
           ),
           const SizedBox(height: 16),
 
-          // User Requirement: Search Option in Manual Page
+          // Search Option in Manual Page
           TextField(
             onChanged: (val) => setState(() => _manualSearchQuery = val),
             decoration: const InputDecoration(

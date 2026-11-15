@@ -553,20 +553,38 @@ class ApexStore extends ChangeNotifier {
     String name, {
     String? parentId,
   }) async {
+    final trimmed = name.trim();
+    final tempId = 'temp_cat_${DateTime.now().millisecondsSinceEpoch}';
+    final optimisticCategory = ProductCategoryModel(
+      id: tempId,
+      name: trimmed,
+      parentId: parentId,
+    );
+    productCategories.add(optimisticCategory);
+    productCategories.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    notifyListeners();
+
     try {
       final res = await apiClient.postJson('/api/v1/inventory/categories', {
-        'name': name.trim(),
+        'name': trimmed,
         if (parentId != null && parentId.isNotEmpty) 'parentId': parentId,
       });
       ProductCategoryModel? created;
       if (res['category'] is Map<String, dynamic>) {
         created = ProductCategoryModel.fromJson(res['category'] as Map<String, dynamic>);
-        productCategories.add(created);
+        final idx = productCategories.indexWhere((c) => c.id == tempId);
+        if (idx >= 0) {
+          productCategories[idx] = created;
+        } else {
+          productCategories.add(created);
+        }
         productCategories.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+        notifyListeners();
       }
-      notifyListeners();
-      return (success: true, message: 'Category "${name.trim()}" created.', category: created);
+      return (success: true, message: 'Category "$trimmed" created.', category: created ?? optimisticCategory);
     } on ApiException catch (e) {
+      productCategories.removeWhere((c) => c.id == tempId);
+      notifyListeners();
       return (success: false, message: e.message, category: null);
     }
   }
@@ -820,11 +838,32 @@ class ApexStore extends ChangeNotifier {
   }
 
   Future<({bool success, String message})> createCustomer(Map<String, dynamic> body) async {
+    final tempId = 'temp_cust_${DateTime.now().millisecondsSinceEpoch}';
+    final name = (body['name'] as String?)?.trim() ?? 'New Customer';
+    final category = (body['category'] as String?) ?? 'CUSTOMER';
+    final optimistic = CustomerModel(
+      id: tempId,
+      name: name,
+      category: category,
+      legalName: name,
+      email: (body['email'] as String?) ?? '',
+      phone: (body['phone'] as String?) ?? '',
+      crNumber: (body['crNumber'] as String?) ?? '',
+      vatNumber: (body['vatNumber'] as String?) ?? '',
+      address: (body['address'] as String?) ?? '',
+      notes: (body['notes'] as String?) ?? '',
+    );
+    customers.add(optimistic);
+    customers.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    notifyListeners();
+
     try {
       await apiClient.postJson('/api/v1/customers', body);
       await Future.wait([loadInvoicingAndCustomers(), loadAccounting(), loadDashboard()]);
       return (success: true, message: 'Customer created.');
     } on ApiException catch (e) {
+      customers.removeWhere((c) => c.id == tempId);
+      notifyListeners();
       return (success: false, message: e.message);
     }
   }
@@ -878,15 +917,29 @@ class ApexStore extends ChangeNotifier {
     required String status,
     double? amountPaid,
     String paymentMethod = 'BANK',
+    double? cashAmount,
+    double? bankAmount,
   }) async {
     try {
       await apiClient.patchJson('/api/v1/invoices/$invoiceId/status', {
         'status': status,
         'amountPaid': ?amountPaid,
         'paymentMethod': paymentMethod,
+        if (cashAmount != null) 'cashAmount': cashAmount,
+        if (bankAmount != null) 'bankAmount': bankAmount,
       });
       await Future.wait([loadInvoicingAndCustomers(), loadAccounting(), loadDashboard()]);
       return (success: true, message: 'Invoice status & ledger accounts updated.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> updateSupplier(String id, Map<String, dynamic> body) async {
+    try {
+      await apiClient.patchJson('/api/v1/suppliers/$id', body);
+      await loadProductsAndInventory();
+      return (success: true, message: 'Supplier details updated.');
     } on ApiException catch (e) {
       return (success: false, message: e.message);
     }
@@ -1068,6 +1121,21 @@ class ApexStore extends ChangeNotifier {
       await apiClient.patchJson('/api/v1/members/$memberId/roles', {'roleIds': roleIds});
       await loadTeamAndRbac();
       return (success: true, message: 'Member roles updated.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> transferOwnership(String newOwnerUserId) async {
+    try {
+      final res = await apiClient.postJson('/api/v1/members/transfer-ownership', {
+        'newOwnerUserId': newOwnerUserId,
+      });
+      await loadTeamAndRbac();
+      return (
+        success: true,
+        message: (res['message'] as String?) ?? 'Company ownership transferred successfully.',
+      );
     } on ApiException catch (e) {
       return (success: false, message: e.message);
     }

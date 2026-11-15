@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -11,6 +12,7 @@ import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_typography.dart';
 import '../../core/utils/currency_formatter.dart';
 import '../../core/widgets/app_card.dart';
+import '../../core/widgets/app_table_pagination.dart';
 
 /// Inventory, Supplier & Stock Valuation Control Screen:
 /// - Single unified "Log Stock Movement" modal (create product inline OR log existing product intake/adjustment).
@@ -30,6 +32,10 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
   String _searchQuery = '';
   String _selectedCategoryFilter = 'All';
   bool _lowStockOnly = false;
+  int _catalogPage = 1;
+  int _catalogPageSize = 15;
+  int _movementPage = 1;
+  int _movementPageSize = 15;
 
   @override
   void initState() {
@@ -61,65 +67,58 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
   void _openCreateCategoryDialog({void Function(ProductCategoryModel)? onCreated}) {
     final store = ApexScope.of(context).apexStore;
     final nameCtrl = TextEditingController();
-    bool isSaving = false;
 
     showDialog(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (context, setModalState) => AlertDialog(
-          title: const Text('Create Product Category'),
-          content: SizedBox(
-            width: 360,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Categories help organize your catalog and filter stock levels.',
-                  style: AppTypography.metadata,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Create Product Category'),
+        content: SizedBox(
+          width: 360,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Categories help organize your catalog and filter stock levels.',
+                style: AppTypography.metadata,
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: nameCtrl,
+                autofocus: true,
+                decoration: const InputDecoration(
+                  labelText: 'Category Name *',
+                  hintText: 'e.g. Electronics, Beverages, Packaging',
                 ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: nameCtrl,
-                  autofocus: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Category Name *',
-                    hintText: 'e.g. Electronics, Beverages, Packaging',
-                  ),
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
-          actions: [
-            OutlinedButton(
-              onPressed: isSaving ? null : () => Navigator.pop(ctx),
-              child: const Text('Cancel'),
-            ),
-            ElevatedButton(
-              onPressed: isSaving
-                  ? null
-                  : () async {
-                      final trimmed = nameCtrl.text.trim();
-                      if (trimmed.length < 2) {
-                        _showFeedback(false, 'Category name must be at least 2 characters.');
-                        return;
-                      }
-                      setModalState(() => isSaving = true);
-                      final res = await store.createCategory(trimmed);
-                      if (!ctx.mounted) return;
-                      if (res.success && res.category != null) {
-                        onCreated?.call(res.category!);
-                        Navigator.pop(ctx);
-                        _showFeedback(true, res.message);
-                      } else {
-                        setModalState(() => isSaving = false);
-                        _showFeedback(false, res.message);
-                      }
-                    },
-              child: Text(isSaving ? 'Saving...' : 'Create Category'),
-            ),
-          ],
         ),
+        actions: [
+          OutlinedButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              final trimmed = nameCtrl.text.trim();
+              if (trimmed.length < 2) {
+                _showFeedback(false, 'Category name must be at least 2 characters.');
+                return;
+              }
+              Navigator.pop(ctx);
+              _showFeedback(true, 'Category "$trimmed" created.');
+              store.createCategory(trimmed).then((res) {
+                if (res.success && res.category != null) {
+                  onCreated?.call(res.category!);
+                } else if (!res.success) {
+                  _showFeedback(false, res.message);
+                }
+              });
+            },
+            child: const Text('Create Category'),
+          ),
+        ],
       ),
     );
   }
@@ -236,20 +235,21 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
     String existingActionType = 'PURCHASE_RECEIPT'; // PURCHASE_RECEIPT | MANUAL_ADJUSTMENT | DAMAGE_LOSS
 
     // Shared controllers
-    final qtyCtrl = TextEditingController(text: '10');
+    final qtyCtrl = TextEditingController();
     final unitCostCtrl = TextEditingController(
-      text: selectedProduct != null ? selectedProduct.purchaseCost.toStringAsFixed(3) : '1.000',
+      text: selectedProduct != null ? selectedProduct.purchaseCost.toStringAsFixed(3) : '',
     );
-    final sellPriceCtrl = TextEditingController(text: '2.500');
+    final sellPriceCtrl = TextEditingController();
     final newCountCtrl = TextEditingController(
-      text: selectedProduct != null ? selectedProduct.stockQuantity.toString() : '0',
+      text: selectedProduct != null ? selectedProduct.stockQuantity.toString() : '',
     );
     final skuCtrl = TextEditingController(
       text: _suggestNextSku(store.products, company.skuPrefix),
     );
     final nameCtrl = TextEditingController();
     final unitCtrl = TextEditingController(text: 'pcs');
-    final thresholdCtrl = TextEditingController(text: '5');
+    final thresholdCtrl = TextEditingController();
+    final discountCtrl = TextEditingController();
     final referenceCtrl = TextEditingController();
     final noteCtrl = TextEditingController();
 
@@ -289,7 +289,9 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
         builder: (context, setModalState) {
           final qtyVal = double.tryParse(qtyCtrl.text.trim()) ?? 0;
           final costVal = double.tryParse(unitCostCtrl.text.trim()) ?? 0;
-          final totalCost = qtyVal * costVal;
+          final discountVal = double.tryParse(discountCtrl.text.trim()) ?? 0;
+          final grossCost = qtyVal * costVal;
+          final totalCost = (grossCost - discountVal).clamp(0.0, 9999999.0);
 
           // Live SKU Validation (0ms instant keystroke check)
           final normalizedSku = skuCtrl.text.trim().toUpperCase();
@@ -489,14 +491,15 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                                     keyboardType: TextInputType.number,
                                     onChanged: (_) {
                                       setModalState(() {
-                                        syncSplitDefaults(
-                                          (double.tryParse(qtyCtrl.text.trim()) ?? 0) *
-                                              (double.tryParse(unitCostCtrl.text.trim()) ?? 0),
-                                        );
+                                        final q = double.tryParse(qtyCtrl.text.trim()) ?? 0;
+                                        final c = double.tryParse(unitCostCtrl.text.trim()) ?? 0;
+                                        final d = double.tryParse(discountCtrl.text.trim()) ?? 0;
+                                        syncSplitDefaults((q * c - d).clamp(0.0, 9999999.0));
                                       });
                                     },
                                     decoration: const InputDecoration(
                                       labelText: 'Opening Stock Qty *',
+                                      hintText: 'e.g. 10',
                                     ),
                                   ),
                                 ),
@@ -508,14 +511,15 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                                         const TextInputType.numberWithOptions(decimal: true),
                                     onChanged: (_) {
                                       setModalState(() {
-                                        syncSplitDefaults(
-                                          (double.tryParse(qtyCtrl.text.trim()) ?? 0) *
-                                              (double.tryParse(unitCostCtrl.text.trim()) ?? 0),
-                                        );
+                                        final q = double.tryParse(qtyCtrl.text.trim()) ?? 0;
+                                        final c = double.tryParse(unitCostCtrl.text.trim()) ?? 0;
+                                        final d = double.tryParse(discountCtrl.text.trim()) ?? 0;
+                                        syncSplitDefaults((q * c - d).clamp(0.0, 9999999.0));
                                       });
                                     },
                                     decoration: const InputDecoration(
                                       labelText: 'Buy Cost / Unit (BHD) *',
+                                      hintText: '0.000',
                                     ),
                                   ),
                                 ),
@@ -527,16 +531,19 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                                         const TextInputType.numberWithOptions(decimal: true),
                                     decoration: const InputDecoration(
                                       labelText: 'Selling Price (BHD) *',
+                                      hintText: '0.000',
                                     ),
                                   ),
                                 ),
                                 const SizedBox(width: 10),
-                                SizedBox(
-                                  width: 96,
+                                Expanded(
                                   child: TextField(
                                     controller: thresholdCtrl,
                                     keyboardType: TextInputType.number,
-                                    decoration: const InputDecoration(labelText: 'Alert <= Qty'),
+                                    decoration: const InputDecoration(
+                                      labelText: 'Low Stock Alert Level',
+                                      hintText: 'e.g. 5',
+                                    ),
                                   ),
                                 ),
                               ],
@@ -557,9 +564,10 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                               Row(
                                 children: [
                                   Expanded(
-                                    flex: 2,
+                                    flex: 3,
                                     child: DropdownButtonFormField<ProductModel>(
                                       initialValue: selectedProduct,
+                                      isExpanded: true,
                                       decoration:
                                           const InputDecoration(labelText: 'Select Product *'),
                                       items: store.products
@@ -580,31 +588,32 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                                           unitCostCtrl.text = val.purchaseCost.toStringAsFixed(3);
                                           newCountCtrl.text = val.stockQuantity.toString();
                                           remindAtDate = val.remindAt;
-                                          syncSplitDefaults(
-                                            (double.tryParse(qtyCtrl.text.trim()) ?? 0) *
-                                                val.purchaseCost,
-                                          );
+                                          final q = double.tryParse(qtyCtrl.text.trim()) ?? 0;
+                                          final d = double.tryParse(discountCtrl.text.trim()) ?? 0;
+                                          syncSplitDefaults((q * val.purchaseCost - d).clamp(0.0, 9999999.0));
                                         });
                                       },
                                     ),
                                   ),
                                   const SizedBox(width: 12),
                                   Expanded(
+                                    flex: 2,
                                     child: DropdownButtonFormField<String>(
                                       initialValue: existingActionType,
+                                      isExpanded: true,
                                       decoration: const InputDecoration(labelText: 'Action *'),
                                       items: const [
                                         DropdownMenuItem(
                                           value: 'PURCHASE_RECEIPT',
-                                          child: Text('Purchase Stock In (+)'),
+                                          child: Text('Purchase In (+)'),
                                         ),
                                         DropdownMenuItem(
                                           value: 'MANUAL_ADJUSTMENT',
-                                          child: Text('Physical Count Adjustment'),
+                                          child: Text('Count Adjustment'),
                                         ),
                                         DropdownMenuItem(
                                           value: 'DAMAGE_LOSS',
-                                          child: Text('Damage / Waste Loss (-)'),
+                                          child: Text('Damage / Waste (-)'),
                                         ),
                                       ],
                                       onChanged: (val) {
@@ -624,13 +633,14 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                                         controller: qtyCtrl,
                                         keyboardType: TextInputType.number,
                                         onChanged: (_) => setModalState(() {
-                                          syncSplitDefaults(
-                                            (double.tryParse(qtyCtrl.text.trim()) ?? 0) *
-                                                (double.tryParse(unitCostCtrl.text.trim()) ?? 0),
-                                          );
+                                          final q = double.tryParse(qtyCtrl.text.trim()) ?? 0;
+                                          final c = double.tryParse(unitCostCtrl.text.trim()) ?? 0;
+                                          final d = double.tryParse(discountCtrl.text.trim()) ?? 0;
+                                          syncSplitDefaults((q * c - d).clamp(0.0, 9999999.0));
                                         }),
                                         decoration: const InputDecoration(
                                           labelText: 'Quantity Bought (+) *',
+                                          hintText: 'e.g. 10',
                                         ),
                                       ),
                                     ),
@@ -641,13 +651,14 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                                         keyboardType:
                                             const TextInputType.numberWithOptions(decimal: true),
                                         onChanged: (_) => setModalState(() {
-                                          syncSplitDefaults(
-                                            (double.tryParse(qtyCtrl.text.trim()) ?? 0) *
-                                                (double.tryParse(unitCostCtrl.text.trim()) ?? 0),
-                                          );
+                                          final q = double.tryParse(qtyCtrl.text.trim()) ?? 0;
+                                          final c = double.tryParse(unitCostCtrl.text.trim()) ?? 0;
+                                          final d = double.tryParse(discountCtrl.text.trim()) ?? 0;
+                                          syncSplitDefaults((q * c - d).clamp(0.0, 9999999.0));
                                         }),
                                         decoration: const InputDecoration(
                                           labelText: 'Buy Price / Unit (BHD) *',
+                                          hintText: '0.000',
                                           helperText: 'Recalculates Weighted Avg Cost (AVCO)',
                                         ),
                                       ),
@@ -761,26 +772,54 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                                     ],
                                   ),
                                   const SizedBox(height: 10),
-                                  Wrap(
-                                    spacing: 8,
-                                    runSpacing: 8,
+                                  Row(
                                     children: [
-                                      for (final opt in const [
-                                        ('CASH', 'Cash (1010)'),
-                                        ('BANK', 'Bank (1020)'),
-                                        ('SPLIT', 'Split (Cash + Bank)'),
-                                        ('CREDIT', 'Supplier Credit / AP (2010)'),
-                                      ])
-                                        ChoiceChip(
-                                          label: Text(opt.$2),
-                                          selected: paymentMethod == opt.$1,
-                                          onSelected: (_) {
-                                            setModalState(() {
-                                              paymentMethod = opt.$1;
-                                              syncSplitDefaults(totalCost);
-                                            });
+                                      Expanded(
+                                        flex: 3,
+                                        child: DropdownButtonFormField<String>(
+                                          value: paymentMethod,
+                                          isExpanded: true,
+                                          decoration: const InputDecoration(
+                                            labelText: 'Payment Source',
+                                            fillColor: Colors.white,
+                                            filled: true,
+                                          ),
+                                          items: const [
+                                            DropdownMenuItem(value: 'CASH', child: Text('Cash')),
+                                            DropdownMenuItem(value: 'BANK', child: Text('Bank')),
+                                            DropdownMenuItem(value: 'SPLIT', child: Text('Split (Cash & Bank)')),
+                                            DropdownMenuItem(value: 'CREDIT', child: Text('Supplier Credit')),
+                                          ],
+                                          onChanged: (val) {
+                                            if (val != null) {
+                                              setModalState(() {
+                                                paymentMethod = val;
+                                                syncSplitDefaults(totalCost);
+                                              });
+                                            }
                                           },
                                         ),
+                                      ),
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        flex: 2,
+                                        child: TextField(
+                                          controller: discountCtrl,
+                                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                          onChanged: (_) => setModalState(() {
+                                            final q = double.tryParse(qtyCtrl.text.trim()) ?? 0;
+                                            final c = double.tryParse(unitCostCtrl.text.trim()) ?? 0;
+                                            final d = double.tryParse(discountCtrl.text.trim()) ?? 0;
+                                            syncSplitDefaults((q * c - d).clamp(0.0, 9999999.0));
+                                          }),
+                                          decoration: const InputDecoration(
+                                            labelText: 'Supplier Discount (BHD)',
+                                            hintText: '0.000',
+                                            fillColor: Colors.white,
+                                            filled: true,
+                                          ),
+                                        ),
+                                      ),
                                     ],
                                   ),
                                   if (paymentMethod == 'SPLIT') ...[
@@ -795,7 +834,7 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                                             ),
                                             onChanged: (_) => setModalState(() {}),
                                             decoration: const InputDecoration(
-                                              labelText: 'Cash Paid (1010) BHD',
+                                              labelText: 'Cash Paid (BHD)',
                                               fillColor: Colors.white,
                                               filled: true,
                                             ),
@@ -810,7 +849,7 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                                             ),
                                             onChanged: (_) => setModalState(() {}),
                                             decoration: const InputDecoration(
-                                              labelText: 'Bank Paid (1020) BHD',
+                                              labelText: 'Bank Paid (BHD)',
                                               fillColor: Colors.white,
                                               filled: true,
                                             ),
@@ -831,7 +870,7 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                                   ],
                                   const SizedBox(height: 8),
                                   Text(
-                                    'Posts Journal Entry automatically: Debit Merchandise Inventory (1300) ${CurrencyFormatter.formatBHD(totalCost)}, Credit ${paymentMethod == 'CASH' ? 'Cash on Hand (1010)' : paymentMethod == 'BANK' ? 'Bank Account (1020)' : paymentMethod == 'CREDIT' ? 'Accounts Payable (2010)' : 'Cash (1010) + Bank (1020)'}.',
+                                    'Posts Journal Entry automatically: Debit Merchandise Inventory ${CurrencyFormatter.formatBHD(totalCost)}, Credit ${paymentMethod == 'CASH' ? 'Cash on Hand' : paymentMethod == 'BANK' ? 'Bank Account' : paymentMethod == 'CREDIT' ? 'Supplier Accounts Payable' : 'Cash and Bank'}.',
                                     style: AppTypography.metadata,
                                   ),
                                 ],
@@ -857,7 +896,7 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                                 ),
                                 const DropdownMenuItem(
                                   value: '__NEW__',
-                                  child: Text('+ Enter & Save New Supplier Details'),
+                                  child: Text('Enter & Save New Supplier Details'),
                                 ),
                                 ...store.suppliers.map(
                                   (s) => DropdownMenuItem(
@@ -1050,6 +1089,7 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                                           if (inlineSupplier != null)
                                             'inlineSupplier': inlineSupplier,
                                           'paymentMethod': paymentMethod,
+                                          if (discountVal > 0) 'discountAmount': discountVal,
                                           if (paymentMethod == 'SPLIT') ...{
                                             'cashAmount':
                                                 double.tryParse(cashSplitCtrl.text.trim()) ?? 0.0,
@@ -1073,6 +1113,7 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                                             'quantity': qtyVal,
                                             'unitCost': costVal,
                                             'paymentMethod': paymentMethod,
+                                            if (discountVal > 0) 'discountAmount': discountVal,
                                             if (paymentMethod == 'SPLIT') ...{
                                               'cashAmount':
                                                   double.tryParse(cashSplitCtrl.text.trim()) ?? 0.0,
@@ -1535,6 +1576,11 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
   }
 
   void _openVendorDetailsModal(StockMovementModel mov) {
+    final store = ApexScope.of(context).apexStore;
+    final supplier = store.suppliers
+        .where((s) => s.id == mov.supplierId || s.name == mov.supplierCompanyName)
+        .firstOrNull;
+
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -1566,8 +1612,105 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
           ),
         ),
         actions: [
+          if (supplier != null || mov.supplierId != null)
+            OutlinedButton.icon(
+              icon: const Icon(Icons.edit_outlined, size: 16),
+              label: const Text('Edit Supplier Details'),
+              onPressed: () {
+                Navigator.pop(ctx);
+                _openEditSupplierModal(mov, supplier);
+              },
+            ),
           ElevatedButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
         ],
+      ),
+    );
+  }
+
+  void _openEditSupplierModal(StockMovementModel mov, SupplierModel? supplier) {
+    final store = ApexScope.of(context).apexStore;
+    final supId = supplier?.id ?? mov.supplierId;
+    if (supId == null) return;
+
+    final nameCtrl = TextEditingController(text: supplier?.name ?? mov.supplierCompanyName);
+    final contactCtrl = TextEditingController(text: supplier?.contactPerson ?? mov.supplierContactPerson);
+    final phoneCtrl = TextEditingController(text: supplier?.phone ?? mov.supplierPhone);
+    final emailCtrl = TextEditingController(text: supplier?.email ?? mov.supplierEmail);
+    bool isSaving = false;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setModalState) => AlertDialog(
+          title: const Text('Edit Supplier Details'),
+          content: SizedBox(
+            width: 420,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: nameCtrl,
+                  decoration: const InputDecoration(labelText: 'Company Name *'),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: contactCtrl,
+                  decoration: const InputDecoration(labelText: 'Contact Person'),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: phoneCtrl,
+                  decoration: const InputDecoration(labelText: 'Phone Number'),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: emailCtrl,
+                  decoration: const InputDecoration(labelText: 'Email Address'),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            OutlinedButton(
+              onPressed: isSaving ? null : () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: isSaving
+                  ? null
+                  : () async {
+                      final name = nameCtrl.text.trim();
+                      if (name.length < 2) {
+                        _showFeedback(false, 'Supplier company name must be at least 2 characters.');
+                        return;
+                      }
+                      setModalState(() => isSaving = true);
+                      final res = await store.updateSupplier(supId, {
+                        'name': name,
+                        'contactPerson': contactCtrl.text.trim(),
+                        'phone': phoneCtrl.text.trim(),
+                        'email': emailCtrl.text.trim(),
+                      });
+                      if (!ctx.mounted) return;
+                      if (res.success) {
+                        setState(() {
+                          mov.supplierCompanyName = name;
+                          mov.supplierName = name;
+                          mov.supplierContactPerson = contactCtrl.text.trim();
+                          mov.supplierPhone = phoneCtrl.text.trim();
+                          mov.supplierEmail = emailCtrl.text.trim();
+                        });
+                        Navigator.pop(ctx);
+                        _showFeedback(true, res.message);
+                      } else {
+                        setModalState(() => isSaving = false);
+                        _showFeedback(false, res.message);
+                      }
+                    },
+              child: Text(isSaving ? 'Saving...' : 'Update Supplier'),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1743,6 +1886,22 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
     final totalStockValuation = store.products.fold(0.0, (sum, p) => sum + p.totalValuation);
     final movements = store.stockMovements;
 
+    final totalProducts = filteredProducts.length;
+    final maxCatalogPage = math.max(1, (totalProducts / _catalogPageSize).ceil());
+    final effectiveCatalogPage = _catalogPage.clamp(1, maxCatalogPage);
+    final catalogStart = (effectiveCatalogPage - 1) * _catalogPageSize;
+    final pagedProducts = totalProducts == 0
+        ? <ProductModel>[]
+        : filteredProducts.skip(catalogStart).take(_catalogPageSize).toList();
+
+    final totalMovements = movements.length;
+    final maxMovementPage = math.max(1, (totalMovements / _movementPageSize).ceil());
+    final effectiveMovementPage = _movementPage.clamp(1, maxMovementPage);
+    final movementStart = (effectiveMovementPage - 1) * _movementPageSize;
+    final pagedMovements = totalMovements == 0
+        ? <StockMovementModel>[]
+        : movements.skip(movementStart).take(_movementPageSize).toList();
+
     return Padding(
       padding: const EdgeInsets.all(24),
       child: Column(
@@ -1852,7 +2011,7 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                             Expanded(
                               flex: 2,
                               child: TextField(
-                                onChanged: (val) => setState(() => _searchQuery = val),
+                                onChanged: (val) => setState(() { _searchQuery = val; _catalogPage = 1; }),
                                 decoration: const InputDecoration(
                                   hintText: 'Search SKU, product name, or barcode...',
                                   prefixIcon: Icon(Icons.search, size: 18),
@@ -1873,7 +2032,7 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                                     .map((c) => DropdownMenuItem(value: c, child: Text(c)))
                                     .toList(),
                                 onChanged: (val) {
-                                  if (val != null) setState(() => _selectedCategoryFilter = val);
+                                  if (val != null) setState(() { _selectedCategoryFilter = val; _catalogPage = 1; });
                                 },
                               ),
                             ),
@@ -1881,7 +2040,7 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                             FilterChip(
                               label: Text('Low Stock ($lowStockCount)'),
                               selected: _lowStockOnly,
-                              onSelected: (val) => setState(() => _lowStockOnly = val),
+                              onSelected: (val) => setState(() { _lowStockOnly = val; _catalogPage = 1; }),
                               selectedColor: AppColors.warningLight,
                               checkmarkColor: AppColors.warning,
                             ),
@@ -1892,40 +2051,47 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
 
                       // Catalog Table
                       Expanded(
-                        child: SingleChildScrollView(
-                          child: Table(
-                            columnWidths: const {
-                              0: FlexColumnWidth(1.1), // SKU
-                              1: FlexColumnWidth(2.6), // Product Name
-                              2: FlexColumnWidth(2.1), // Category (wide enough for 'Uncategorized')
-                              3: FlexColumnWidth(1.0), // Stock
-                              4: FlexColumnWidth(1.0), // Unit
-                              5: FlexColumnWidth(1.3), // AVCO Cost
-                              6: FlexColumnWidth(1.3), // Selling Price
-                              7: FlexColumnWidth(1.4), // Total Value
-                              8: FlexColumnWidth(0.9), // Status Icon + Reminder
-                              9: FlexColumnWidth(1.3), // Actions
-                            },
-                            border: const TableBorder(
-                              horizontalInside: BorderSide(color: AppColors.borderSubtle, width: 1),
-                            ),
-                            children: [
-                              TableRow(
-                                decoration: const BoxDecoration(color: AppColors.tableHeaderBackground),
-                                children: [
-                                  _th('SKU'),
-                                  _th('Product Name'),
-                                  _th('Category'),
-                                  _th('Stock', alignRight: true),
-                                  _th('Unit'),
-                                  _th('AVCO Cost', alignRight: true),
-                                  _th('Retail Price', alignRight: true),
-                                  _th('Valuation', alignRight: true),
-                                  _th('Status', alignCenter: true),
-                                  _th('Actions', alignCenter: true),
-                                ],
+                        child: LayoutBuilder(
+                          builder: (context, constraints) => SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: ConstrainedBox(
+                              constraints: BoxConstraints(
+                                minWidth: math.max(920.0, constraints.maxWidth),
                               ),
-                              ...filteredProducts.map((p) {
+                              child: SingleChildScrollView(
+                                child: Table(
+                                  columnWidths: const {
+                                    0: FlexColumnWidth(1.1), // SKU
+                                    1: FlexColumnWidth(2.6), // Product Name
+                                    2: FlexColumnWidth(2.1), // Category (wide enough for 'Uncategorized')
+                                    3: FlexColumnWidth(1.0), // Stock
+                                    4: FlexColumnWidth(1.0), // Unit
+                                    5: FlexColumnWidth(1.3), // AVCO Cost
+                                    6: FlexColumnWidth(1.3), // Selling Price
+                                    7: FlexColumnWidth(1.4), // Total Value
+                                    8: FlexColumnWidth(0.9), // Status Icon + Reminder
+                                    9: FlexColumnWidth(1.3), // Actions
+                                  },
+                                  border: const TableBorder(
+                                    horizontalInside: BorderSide(color: AppColors.borderSubtle, width: 1),
+                                  ),
+                                  children: [
+                                    TableRow(
+                                      decoration: const BoxDecoration(color: AppColors.tableHeaderBackground),
+                                      children: [
+                                        _th('SKU'),
+                                        _th('Product Name'),
+                                        _th('Category'),
+                                        _th('Stock', alignRight: true),
+                                        _th('Unit'),
+                                        _th('AVCO Cost', alignRight: true),
+                                        _th('Retail Price', alignRight: true),
+                                        _th('Valuation', alignRight: true),
+                                        _th('Status', alignCenter: true),
+                                        _th('Actions', alignCenter: true),
+                                      ],
+                                    ),
+                                    ...pagedProducts.map((p) {
                                 final isLow = p.isLowStock;
                                 final remindLabel = p.remindAt != null
                                     ? DateFormat('dd MMM yyyy').format(p.remindAt!)
@@ -2081,9 +2247,22 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                           ),
                         ),
                       ),
-                    ],
+                    ),
                   ),
                 ),
+                AppTablePagination(
+                  currentPage: effectiveCatalogPage,
+                  totalRecords: totalProducts,
+                  pageSize: _catalogPageSize,
+                  onPageChanged: (p) => setState(() => _catalogPage = p),
+                  onPageSizeChanged: (s) => setState(() {
+                    _catalogPageSize = s;
+                    _catalogPage = 1;
+                  }),
+                ),
+              ],
+            ),
+          ),
 
                 // TAB 2: STOCK MOVEMENT HISTORY (No useless Type pill; shows Cost, Payment, Journal #, Ref, Supplier, Attachment, Edit/Delete)
                 AppCard(
@@ -2109,36 +2288,43 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                       ),
                       const Divider(height: 1, color: AppColors.borderSubtle),
                       Expanded(
-                        child: SingleChildScrollView(
-                          child: Table(
-                            columnWidths: const {
-                              0: FlexColumnWidth(1.3), // Date
-                              1: FlexColumnWidth(2.2), // Product & Action
-                              2: FlexColumnWidth(1.3), // Qty & Unit Cost
-                              3: FlexColumnWidth(1.7), // Total & Payment / JE
-                              4: FlexColumnWidth(1.3), // Reference
-                              5: FlexColumnWidth(1.5), // Supplier
-                              6: FlexColumnWidth(0.9), // Receipt
-                              7: FlexColumnWidth(1.1), // Edit / Delete
-                            },
-                            border: const TableBorder(
-                              horizontalInside: BorderSide(color: AppColors.borderSubtle, width: 1),
-                            ),
-                            children: [
-                              TableRow(
-                                decoration: const BoxDecoration(color: AppColors.tableHeaderBackground),
-                                children: [
-                                  _th('Date & Time'),
-                                  _th('Product & Action'),
-                                  _th('Qty @ Cost', alignRight: true),
-                                  _th('Total & Ledger'),
-                                  _th('Bill Ref #'),
-                                  _th('Supplier'),
-                                  _th('Bill File', alignCenter: true),
-                                  _th('Actions', alignCenter: true),
-                                ],
+                        child: LayoutBuilder(
+                          builder: (context, constraints) => SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: ConstrainedBox(
+                              constraints: BoxConstraints(
+                                minWidth: math.max(920.0, constraints.maxWidth),
                               ),
-                              ...movements.map((mov) {
+                              child: SingleChildScrollView(
+                                child: Table(
+                                  columnWidths: const {
+                                    0: FlexColumnWidth(1.3), // Date
+                                    1: FlexColumnWidth(2.2), // Product & Action
+                                    2: FlexColumnWidth(1.3), // Qty & Unit Cost
+                                    3: FlexColumnWidth(1.7), // Total & Payment / JE
+                                    4: FlexColumnWidth(1.3), // Reference
+                                    5: FlexColumnWidth(1.5), // Supplier
+                                    6: FlexColumnWidth(0.9), // Receipt
+                                    7: FlexColumnWidth(1.1), // Edit / Delete
+                                  },
+                                  border: const TableBorder(
+                                    horizontalInside: BorderSide(color: AppColors.borderSubtle, width: 1),
+                                  ),
+                                  children: [
+                                    TableRow(
+                                      decoration: const BoxDecoration(color: AppColors.tableHeaderBackground),
+                                      children: [
+                                        _th('Date & Time'),
+                                        _th('Product & Action'),
+                                        _th('Qty @ Cost', alignRight: true),
+                                        _th('Total & Ledger'),
+                                        _th('Bill Ref #'),
+                                        _th('Supplier'),
+                                        _th('Bill File', alignCenter: true),
+                                        _th('Actions', alignCenter: true),
+                                      ],
+                                    ),
+                                    ...pagedMovements.map((mov) {
                                 final isPos = mov.quantity > 0;
                                 final payLabel = mov.paymentMethod == 'SPLIT'
                                     ? 'Split (${mov.cashAmount.toStringAsFixed(3)} + ${mov.bankAmount.toStringAsFixed(3)})'
@@ -2318,9 +2504,22 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                           ),
                         ),
                       ),
-                    ],
+                    ),
                   ),
                 ),
+                AppTablePagination(
+                  currentPage: effectiveMovementPage,
+                  totalRecords: totalMovements,
+                  pageSize: _movementPageSize,
+                  onPageChanged: (p) => setState(() => _movementPage = p),
+                  onPageSizeChanged: (s) => setState(() {
+                    _movementPageSize = s;
+                    _movementPage = 1;
+                  }),
+                ),
+              ],
+            ),
+          ),
               ],
             ),
           ),

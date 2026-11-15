@@ -209,6 +209,7 @@ class PermissionCategory {
 
 class MemberModel {
   final String id;
+  final String userId;
   final String name;
   final String email;
   final String initials;
@@ -219,6 +220,7 @@ class MemberModel {
 
   MemberModel({
     required this.id,
+    this.userId = '',
     required this.name,
     required this.email,
     required this.initials,
@@ -254,6 +256,7 @@ class MemberModel {
 
     return MemberModel(
       id: json['id']?.toString() ?? '',
+      userId: (json['userId'] ?? user['id'] ?? json['id'] ?? '').toString(),
       name: fullName,
       email: (json['email'] ?? user['email'] ?? '').toString(),
       initials: initials,

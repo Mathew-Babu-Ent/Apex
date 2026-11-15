@@ -76,15 +76,15 @@ class _RolesPermissionsScreenState extends State<RolesPermissionsScreen> {
   }
 
   void _selectRoleColor(int hex) {
-    if (_selectedRole?.isSystem ?? true) return;
+    if (_selectedRole?.name == 'Owner') return;
     setState(() {
-      _pendingColorHex = hex;
+      _pendingColorHex = hex & 0x00FFFFFF;
       _hasUnsavedChanges = true;
     });
   }
 
   void _togglePermission(String key, bool enabled) {
-    if (_selectedRole?.isSystem ?? true) return;
+    if (_selectedRole?.name == 'Owner') return;
 
     setState(() {
       if (enabled) {
@@ -97,7 +97,7 @@ class _RolesPermissionsScreenState extends State<RolesPermissionsScreen> {
   }
 
   void _toggleCategoryAll(PermissionCategory cat, bool enableAll) {
-    if (_selectedRole?.isSystem ?? true) return;
+    if (_selectedRole?.name == 'Owner') return;
 
     setState(() {
       for (var item in cat.items) {
@@ -116,7 +116,7 @@ class _RolesPermissionsScreenState extends State<RolesPermissionsScreen> {
     if (role == null) return;
     final store = ApexScope.of(context).apexStore;
     final res = await store.updateRole(role.id, {
-      'colorHex': _pendingColorHex,
+      'colorHex': _pendingColorHex & 0x00FFFFFF,
       'permissionKeys': _pendingPermissions.toList(),
     });
     if (!mounted) return;
@@ -240,7 +240,7 @@ class _RolesPermissionsScreenState extends State<RolesPermissionsScreen> {
                     final res = await store.createRole({
                       'name': nameCtrl.text.trim(),
                       'description': descCtrl.text.trim(),
-                      'colorHex': chosenColor,
+                      'colorHex': chosenColor & 0x00FFFFFF,
                       'permissionKeys': ['sales.view', 'inventory.view'],
                     });
                     if (!mounted) return;
@@ -453,8 +453,8 @@ class _RolesPermissionsScreenState extends State<RolesPermissionsScreen> {
                                     const SizedBox(width: 10),
                                     Text(activeRole.name, style: AppTypography.sectionHeading),
                                     const SizedBox(width: 10),
-                                    if (activeRole.isSystem)
-                                      const StatusBadge(label: 'Protected System Role', variant: BadgeVariant.neutral),
+                                    if (activeRole.name == 'Owner')
+                                      const StatusBadge(label: 'Immutable Owner Role', variant: BadgeVariant.neutral),
                                   ],
                                 ),
                               ],
@@ -583,7 +583,7 @@ class _RolesPermissionsScreenState extends State<RolesPermissionsScreen> {
                                             ),
                                           ),
                                           const Spacer(),
-                                          if (!activeRole.isSystem)
+                                          if (activeRole.name != 'Owner')
                                             TextButton(
                                               onPressed: () => _toggleCategoryAll(cat, !isAllEnabled),
                                               child: Text(
@@ -622,7 +622,7 @@ class _RolesPermissionsScreenState extends State<RolesPermissionsScreen> {
                                             Switch.adaptive(
                                               value: isEnabled,
                                               activeTrackColor: AppColors.primaryAccent,
-                                              onChanged: activeRole.isSystem
+                                              onChanged: activeRole.name == 'Owner'
                                                   ? null
                                                   : (val) => _togglePermission(item.key, val),
                                             ),

@@ -92,8 +92,8 @@ export const purchasesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
           required: ['supplierId', 'items'],
           properties: {
             supplierId: { type: 'string', format: 'uuid' },
-            billDate: { type: 'string', format: 'date-time' },
-            dueDate: { type: 'string', format: 'date-time' },
+            billDate: { type: 'string' },
+            dueDate: { type: 'string' },
             paymentSource: { type: 'string', enum: ['CASH', 'BANK', 'CREDIT'], default: 'CREDIT' },
             expenseAccountId: { type: 'string', format: 'uuid' },
             notes: { type: 'string' },
@@ -147,7 +147,7 @@ export const purchasesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
           properties: {
             amount: { type: 'number', minimum: 0.001 },
             paymentSource: { type: 'string', enum: ['CASH', 'BANK'] },
-            paymentDate: { type: 'string', format: 'date-time' },
+            paymentDate: { type: 'string' },
             notes: { type: 'string' },
           },
         },

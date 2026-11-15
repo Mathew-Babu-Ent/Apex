@@ -307,7 +307,45 @@ export class PurchasesService {
       const isFullyPaid = newPaidDec.gte(totalAmountDec);
       const newStatus = isFullyPaid ? 'PAID' : 'PENDING';
 
-      const creditAccountCode = input.paymentSource === 'CASH' ? '1010' : '1020';
+      const paymentLines: any[] = [
+        {
+          accountCode: '2010', // Accounts Payable
+          debit: paymentDec,
+          credit: new Decimal(0),
+          description: `Payment for ${bill.billNumber}`,
+        },
+      ];
+
+      if (input.paymentSource === 'SPLIT') {
+        const cashShare = input.cashAmount !== undefined
+          ? BHDDecimal.roundBHD(input.cashAmount)
+          : BHDDecimal.roundBHD(paymentDec.div(2));
+        const bankShare = input.bankAmount !== undefined
+          ? BHDDecimal.roundBHD(input.bankAmount)
+          : BHDDecimal.roundBHD(paymentDec.sub(cashShare));
+        paymentLines.push(
+          {
+            accountCode: '1010',
+            debit: new Decimal(0),
+            credit: cashShare,
+            description: `Cash disbursement for ${bill.billNumber}`,
+          },
+          {
+            accountCode: '1020',
+            debit: new Decimal(0),
+            credit: bankShare,
+            description: `Bank disbursement for ${bill.billNumber}`,
+          }
+        );
+      } else {
+        const creditAccountCode = input.paymentSource === 'CASH' ? '1010' : '1020';
+        paymentLines.push({
+          accountCode: creditAccountCode,
+          debit: new Decimal(0),
+          credit: paymentDec,
+          description: `Disbursement from ${input.paymentSource}`,
+        });
+      }
 
       // Double-entry payment posting:
       // Debit: Accounts Payable (2010) - decreases liability
@@ -320,20 +358,7 @@ export class PurchasesService {
           referenceType: 'PURCHASE',
           referenceId: bill.id,
           transactionDate: input.paymentDate ? new Date(input.paymentDate) : new Date(),
-          lines: [
-            {
-              accountCode: '2010', // Accounts Payable
-              debit: paymentDec,
-              credit: new Decimal(0),
-              description: `Payment for ${bill.billNumber}`,
-            },
-            {
-              accountCode: creditAccountCode,
-              debit: new Decimal(0),
-              credit: paymentDec,
-              description: `Disbursement from ${input.paymentSource}`,
-            },
-          ],
+          lines: paymentLines,
         },
         tx
       );
