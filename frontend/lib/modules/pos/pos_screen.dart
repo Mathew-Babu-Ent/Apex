@@ -179,7 +179,9 @@ class _PosScreenState extends State<PosScreen> {
     final resolvedDefaultFolder = await store.ensureDefaultReceiptsFolder();
     if (!mounted) return;
 
-    showDialog(
+    Map<String, dynamic>? receiptData;
+
+    final completed = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => _CheckoutModal(
@@ -267,38 +269,53 @@ class _PosScreenState extends State<PosScreen> {
             savedPath = '';
           }
 
-          if (!mounted) return true;
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                savedPath.isNotEmpty
-                    ? 'Sale $saleRef completed & saved to $savedPath'
-                    : 'Sale $saleRef completed and posted to Sales Invoices & Ledger.',
-              ),
-              backgroundColor: AppColors.success,
-              behavior: SnackBarBehavior.floating,
-            ),
-          );
+          receiptData = {
+            'saleRef': saleRef,
+            'paymentSummary': paymentSummary,
+            'completedLines': completedLines,
+            'finalSubtotal': finalSubtotal,
+            'finalVat': finalVat,
+            'finalTotal': finalTotal,
+            'saveFolder': saveFolder,
+            'pdfBytes': pdfBytes,
+            'savedPath': savedPath,
+            'partyLabel': tabCustomer != null ? '${tabCustomer.name} (Tab)' : 'Walk-in Customer',
+          };
 
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (!mounted) return;
-            _showInvoiceReceiptModal(
-              saleRef: saleRef,
-              paymentMethod: paymentSummary,
-              lines: completedLines,
-              subtotal: finalSubtotal,
-              vat: finalVat,
-              total: finalTotal,
-              defaultSaveFolder: saveFolder,
-              pdfBytes: pdfBytes,
-              savedFilePath: savedPath,
-              partyLabel: tabCustomer != null ? '${tabCustomer.name} (Tab)' : 'Walk-in Customer',
-            );
-          });
           return true;
         },
       ),
     );
+
+    if (completed == true && receiptData != null && mounted) {
+      final savedPath = receiptData!['savedPath'] as String;
+      final saleRef = receiptData!['saleRef'] as String;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            savedPath.isNotEmpty
+                ? 'Sale $saleRef completed & saved to $savedPath'
+                : 'Sale $saleRef completed and posted to Sales Invoices & Ledger.',
+          ),
+          backgroundColor: AppColors.success,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+
+      _showInvoiceReceiptModal(
+        saleRef: saleRef,
+        paymentMethod: receiptData!['paymentSummary'] as String,
+        lines: receiptData!['completedLines'] as List<CartItemModel>,
+        subtotal: receiptData!['finalSubtotal'] as double,
+        vat: receiptData!['finalVat'] as double,
+        total: receiptData!['finalTotal'] as double,
+        defaultSaveFolder: receiptData!['saveFolder'] as String,
+        pdfBytes: receiptData!['pdfBytes'] as Uint8List,
+        savedFilePath: savedPath,
+        partyLabel: receiptData!['partyLabel'] as String,
+      );
+    }
   }
 
   Future<void> _openShiftDialog() async {
@@ -1828,7 +1845,7 @@ class _CheckoutModalState extends State<_CheckoutModal> {
                               if (!context.mounted) return;
                               if (ok) {
                                 SystemSound.play(SystemSoundType.click);
-                                Navigator.pop(context);
+                                Navigator.pop(context, true);
                               } else {
                                 setState(() => _isSubmitting = false);
                               }

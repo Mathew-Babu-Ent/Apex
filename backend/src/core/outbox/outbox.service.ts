@@ -41,7 +41,7 @@ export class OutboxService {
    * Mark an outbox event as COMPLETED.
    */
   static async markCompleted(eventId: string) {
-    return rawPrisma.outboxEvent.update({
+    return rawPrisma.outboxEvent.updateMany({
       where: { id: eventId },
       data: {
         status: 'COMPLETED',
@@ -53,7 +53,7 @@ export class OutboxService {
    * Mark an outbox event as FAILED with error message and retry count increment.
    */
   static async markFailed(eventId: string, errorMessage: string) {
-    return rawPrisma.outboxEvent.update({
+    return rawPrisma.outboxEvent.updateMany({
       where: { id: eventId },
       data: {
         status: 'FAILED',

@@ -446,6 +446,15 @@ class ApexStore extends ChangeNotifier {
     if (res?['sales'] is List) {
       posSales = (res!['sales'] as List).whereType<Map<String, dynamic>>().toList();
       notifyListeners();
+    } else {
+      final companyId = authService.currentCompany?.id ?? '';
+      if (LocalDatabase.isInitialized && companyId.isNotEmpty && posSales.isEmpty) {
+        final local = await LocalRepository.loadSales(companyId);
+        if (local.isNotEmpty) {
+          posSales = local;
+          notifyListeners();
+        }
+      }
     }
   }
 
@@ -514,9 +523,147 @@ class ApexStore extends ChangeNotifier {
     String? customerId,
     double discountTotal = 0.0,
   }) async {
+    final companyId = authService.currentCompany?.id ?? '';
+
+    // Compute totals
+    final subtotal = items.fold(0.0, (sum, i) => sum + i.lineTotal);
+    final taxTotal = items.fold(0.0, (sum, i) => sum + (i.lineTotal * i.product.taxRate));
+    final total = (subtotal + taxTotal - discountTotal).clamp(0.0, 99999999.0);
+    final paymentSummary = payments.map((p) => p['method']?.toString() ?? 'CASH').join(', ');
+
+    // -----------------------------------------------------------------------
+    // PATH 1: LOCAL-FIRST ZERO-LAG EXECUTION (< 5ms on SQLite WAL)
+    // -----------------------------------------------------------------------
+    if (LocalDatabase.isInitialized && companyId.isNotEmpty) {
+      try {
+        final saleId = 'sale_${DateTime.now().microsecondsSinceEpoch}';
+        final outboxId = '00000000-0000-0000-0000-${DateTime.now().millisecondsSinceEpoch.toRadixString(16).padLeft(12, '0')}';
+        final receiptNumber = await LocalRepository.generateNextReceiptNumber(companyId);
+
+        final salePayload = {
+          if (activePosSessionId != null) 'sessionId': activePosSessionId,
+          if (customerId != null && customerId.isNotEmpty) 'customerId': customerId,
+          'items': items
+              .map((c) => {
+                    'productId': c.product.id,
+                    'quantity': c.quantity,
+                    'discount': c.discount,
+                  })
+              .toList(),
+          'payments': payments,
+          'discountTotal': discountTotal,
+          'receiptNumber': receiptNumber,
+        };
+
+        // 1. Atomic commit to local SQLite (Sales, Lines, Inventory Relief, and Outbox Queue)
+        final db = LocalDatabase.instance;
+        await db.transaction((txn) async {
+          await LocalRepository.saveSaleRecord(
+            companyId: companyId,
+            saleId: saleId,
+            receiptNumber: receiptNumber,
+            cashierId: authService.currentUser?.id ?? 'cashier',
+            cashierName: authService.currentUser?.fullName ?? 'Cashier',
+            customerId: customerId,
+            subtotal: subtotal,
+            taxTotal: taxTotal,
+            total: total,
+            paymentMethod: paymentSummary,
+            items: items,
+            executor: txn,
+          );
+
+          await OutboxRepository.enqueue(
+            id: outboxId,
+            companyId: companyId,
+            entityType: 'SALE',
+            action: 'CREATE',
+            entityId: saleId,
+            payload: salePayload,
+            executor: txn,
+          );
+        });
+
+        // 2. Immediate in-memory product stock deduction so POS UI catalog updates instantaneously
+        for (final cartItem in items) {
+          final idx = products.indexWhere((p) => p.id == cartItem.product.id);
+          if (idx >= 0) {
+            final current = products[idx];
+            products[idx] = ProductModel(
+              id: current.id,
+              name: current.name,
+              sku: current.sku,
+              barcode: current.barcode,
+              category: current.category,
+              categoryId: current.categoryId,
+              purchaseCost: current.purchaseCost,
+              sellingPrice: current.sellingPrice,
+              stockQuantity: (current.stockQuantity - cartItem.quantity).clamp(0, 9999999),
+              reorderThreshold: current.reorderThreshold,
+              unit: current.unit,
+              taxRate: current.taxRate,
+              remindAt: current.remindAt,
+              createdAt: current.createdAt,
+            );
+          }
+        }
+
+        // 3. Prepend to active session sales list
+        final saleResult = {
+          'id': saleId,
+          'saleId': saleId,
+          'receiptNumber': receiptNumber,
+          'saleNumber': receiptNumber,
+          'subtotal': subtotal,
+          'taxTotal': taxTotal,
+          'total': total,
+          'status': 'COMPLETED',
+          'payments': payments,
+          'createdAt': DateTime.now().toIso8601String(),
+          'items': items
+              .map((i) => {
+                    'productId': i.product.id,
+                    'name': i.product.name,
+                    'quantity': i.quantity,
+                    'unitPrice': i.product.sellingPrice,
+                    'lineTotal': i.lineTotal,
+                  })
+              .toList(),
+          'isOffline': !syncEngine.isOnline,
+        };
+        posSales.insert(0, saleResult);
+        notifyListeners();
+
+        // 4. Background Sync & Reporting (Fire-and-Forget, NEVER blocks POS modal or cashier)
+        unawaited(() async {
+          try {
+            await syncEngine.syncNow();
+            await Future.wait([
+              loadDashboard(),
+              loadAccounting(),
+              loadInvoicingAndCustomers(),
+              loadPosSales(),
+            ]);
+          } catch (syncErr) {
+            debugPrint('Background POS sync note (will auto-retry): $syncErr');
+          }
+        }());
+
+        return (
+          success: true,
+          message: 'Sale $receiptNumber completed.',
+          sale: saleResult,
+        );
+      } catch (localDbErr) {
+        debugPrint('Local SQLite POS write error: $localDbErr, falling back to network.');
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // PATH 2: FALLBACK TO REMOTE API (When SQLite not available, e.g. Web)
+    // -----------------------------------------------------------------------
     try {
-      final idempotencyKey =
-          'pos_${DateTime.now().microsecondsSinceEpoch}_${items.length}';
+      final idempotencyKey = 'pos_${DateTime.now().microsecondsSinceEpoch}_${items.length}';
       final res = await apiClient.postJson(
         '/api/v1/pos/checkout',
         {
@@ -535,7 +682,7 @@ class ApexStore extends ChangeNotifier {
         extraHeaders: {'idempotency-key': idempotencyKey},
       );
 
-      // Update local stock counts immediately so POS UI reflects sold quantities instantaneously
+      // Deduct memory stock
       for (final cartItem in items) {
         final idx = products.indexWhere((p) => p.id == cartItem.product.id);
         if (idx >= 0) {
@@ -560,13 +707,13 @@ class ApexStore extends ChangeNotifier {
       }
       notifyListeners();
 
-      // Sync Invoices (POS Sales appear in Billing), Customers (Tab balances), Accounts & Dashboard
-      await Future.wait([
+      // Background refresh (do NOT await on cashier flow)
+      unawaited(Future.wait([
         loadInvoicingAndCustomers(),
         loadAccounting(),
         loadDashboard(),
         loadPosSales(),
-      ]);
+      ]));
 
       return (
         success: true,
@@ -574,81 +721,11 @@ class ApexStore extends ChangeNotifier {
         sale: res,
       );
     } catch (e) {
-      // Offline fallback: write to local outbox so POS checkout NEVER fails or halts cashier flow
-      final companyId = authService.currentCompany?.id ?? '';
-      if (LocalDatabase.isInitialized && companyId.isNotEmpty) {
-        try {
-          final outboxId = 'sale_${DateTime.now().microsecondsSinceEpoch}';
-          final localReceiptNumber = 'REC-R1-${DateTime.now().millisecondsSinceEpoch % 100000}';
-          final salePayload = {
-            if (activePosSessionId != null) 'sessionId': activePosSessionId,
-            if (customerId != null && customerId.isNotEmpty) 'customerId': customerId,
-            'items': items
-                .map((c) => {
-                      'productId': c.product.id,
-                      'quantity': c.quantity,
-                      'discount': c.discount,
-                    })
-                .toList(),
-            'payments': payments,
-            'discountTotal': discountTotal,
-          };
-
-          await OutboxRepository.enqueue(
-            id: '00000000-0000-0000-0000-${DateTime.now().millisecondsSinceEpoch.toRadixString(16).padLeft(12, '0')}',
-            companyId: companyId,
-            entityType: 'SALE',
-            action: 'CREATE',
-            entityId: outboxId,
-            payload: salePayload,
-          );
-
-          // Deduct local in-memory stock immediately
-          for (final cartItem in items) {
-            final idx = products.indexWhere((p) => p.id == cartItem.product.id);
-            if (idx >= 0) {
-              final current = products[idx];
-              products[idx] = ProductModel(
-                id: current.id,
-                name: current.name,
-                sku: current.sku,
-                barcode: current.barcode,
-                category: current.category,
-                categoryId: current.categoryId,
-                purchaseCost: current.purchaseCost,
-                sellingPrice: current.sellingPrice,
-                stockQuantity: (current.stockQuantity - cartItem.quantity).clamp(0, 9999999),
-                reorderThreshold: current.reorderThreshold,
-                unit: current.unit,
-                taxRate: current.taxRate,
-                remindAt: current.remindAt,
-                createdAt: current.createdAt,
-              );
-            }
-          }
-          notifyListeners();
-
-          // Trigger background sync
-          unawaited(syncEngine.syncNow());
-
-          final mockSale = {
-            'id': outboxId,
-            'receiptNumber': localReceiptNumber,
-            'createdAt': DateTime.now().toIso8601String(),
-            'total': items.fold(0.0, (sum, i) => sum + (i.product.sellingPrice * i.quantity)),
-            'isOffline': true,
-          };
-
-          return (
-            success: true,
-            message: 'Sale recorded locally (Offline Mode). Will sync when online.',
-            sale: mockSale,
-          );
-        } catch (localErr) {
-          debugPrint('Local outbox write error: $localErr');
-        }
-      }
-      return (success: false, message: e is ApiException ? e.message : 'Network connection unavailable.', sale: null);
+      return (
+        success: false,
+        message: e is ApiException ? e.message : 'Network connection unavailable.',
+        sale: null,
+      );
     }
   }
 

@@ -56,6 +56,50 @@ void main() {
       final r1Invoice = await LocalRepository.generateNextInvoiceNumber('comp-test', registerPrefix: 'R1');
       expect(r1Invoice, contains('INV-R1-'));
     });
+
+    test('saves POS sale locally, decrements SQLite inventory stock, and retrieves sales record', () async {
+      await LocalDatabase.init(inMemoryPath: inMemoryDatabasePath);
+
+      final prod = ProductModel(
+        id: 'prod-latte',
+        name: 'Spanish Latte',
+        sku: 'LAT-SP-01',
+        barcode: '123456789012',
+        category: 'Beverages',
+        purchaseCost: 0.800,
+        sellingPrice: 2.200,
+        stockQuantity: 50,
+        reorderThreshold: 10,
+      );
+      await LocalRepository.saveProducts([prod], 'comp-test');
+
+      final cartItems = [
+        CartItemModel(product: prod, quantity: 3),
+      ];
+
+      await LocalRepository.saveSaleRecord(
+        companyId: 'comp-test',
+        saleId: 'sale-001',
+        receiptNumber: 'REC-R1-2026-0001',
+        cashierId: 'cashier-01',
+        cashierName: 'Ali',
+        subtotal: 6.600,
+        taxTotal: 0.660,
+        total: 7.260,
+        paymentMethod: 'CASH',
+        items: cartItems,
+      );
+
+      // Verify sale was saved locally
+      final sales = await LocalRepository.loadSales('comp-test');
+      expect(sales.length, equals(1));
+      expect(sales.first['receipt_number'], equals('REC-R1-2026-0001'));
+      expect(sales.first['total'], equals(7.260));
+
+      // Verify stock was decremented from 50 to 47
+      final updatedProducts = await LocalRepository.loadProducts('comp-test');
+      expect(updatedProducts.first.stockQuantity, equals(47));
+    });
   });
 
   group('EscPosHelper Thermal Printing & Cash Drawer', () {

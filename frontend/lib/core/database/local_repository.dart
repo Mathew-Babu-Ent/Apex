@@ -304,6 +304,90 @@ class LocalRepository {
   }
 
   // =========================================================================
+  // SALES (Sub-5ms Local POS Persistence & Instant Inventory Relief)
+  // =========================================================================
+
+  static Future<void> saveSaleRecord({
+    required String companyId,
+    required String saleId,
+    required String receiptNumber,
+    required String cashierId,
+    String? cashierName,
+    String? customerId,
+    String? customerName,
+    required double subtotal,
+    required double taxTotal,
+    required double total,
+    required String paymentMethod,
+    required List<CartItemModel> items,
+    String? notes,
+    DatabaseExecutor? executor,
+  }) async {
+    if (!LocalDatabase.isInitialized) return;
+    final exec = executor ?? LocalDatabase.instance;
+
+    await exec.insert(
+      'local_sales',
+      {
+        'id': saleId,
+        'company_id': companyId,
+        'receipt_number': receiptNumber,
+        'cashier_id': cashierId,
+        'cashier_name': cashierName ?? 'Cashier',
+        'customer_id': customerId,
+        'customer_name': customerName ?? (customerId != null ? 'Customer' : 'Walk-in Customer'),
+        'subtotal': subtotal,
+        'tax_total': taxTotal,
+        'total': total,
+        'payment_method': paymentMethod,
+        'status': 'COMPLETED',
+        'notes': notes,
+        'created_at': DateTime.now().toIso8601String(),
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+
+    for (int i = 0; i < items.length; i++) {
+      final item = items[i];
+      final lineTax = item.lineTotal * item.product.taxRate;
+      await exec.insert(
+        'local_sale_lines',
+        {
+          'id': '$saleId-$i',
+          'sale_id': saleId,
+          'product_id': item.product.id,
+          'description': item.product.name,
+          'quantity': item.quantity,
+          'unit_price': item.product.sellingPrice,
+          'tax_rate': item.product.taxRate,
+          'tax_amount': lineTax,
+          'line_total': item.lineTotal,
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+
+      // Decrement local inventory stock immediately in SQLite
+      await exec.rawUpdate(
+        'UPDATE local_products SET stock_quantity = MAX(0, stock_quantity - ?) WHERE id = ? AND company_id = ?',
+        [item.quantity, item.product.id, companyId],
+      );
+    }
+  }
+
+  static Future<List<Map<String, dynamic>>> loadSales(String companyId) async {
+    if (!LocalDatabase.isInitialized) return [];
+    final db = LocalDatabase.instance;
+    final rows = await db.query(
+      'local_sales',
+      where: 'company_id = ?',
+      whereArgs: [companyId],
+      orderBy: 'created_at DESC',
+      limit: 100,
+    );
+    return rows;
+  }
+
+  // =========================================================================
   // DOCUMENT SEQUENCING (Zero Collision Between Offline Registers)
   // =========================================================================
 
