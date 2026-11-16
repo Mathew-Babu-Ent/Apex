@@ -204,6 +204,10 @@ class LocalRepository {
     await batch.commit(noResult: true);
   }
 
+  static Future<void> saveInvoice(InvoiceModel invoice, String companyId) async {
+    await saveInvoices([invoice], companyId);
+  }
+
   static Future<List<InvoiceModel>> loadInvoices(String companyId) async {
     if (!LocalDatabase.isInitialized) return [];
     final db = LocalDatabase.instance;
@@ -266,6 +270,10 @@ class LocalRepository {
       );
     }
     await batch.commit(noResult: true);
+  }
+
+  static Future<void> saveExpense(ExpenseModel expense, String companyId) async {
+    await saveExpenses([expense], companyId);
   }
 
   static Future<List<ExpenseModel>> loadExpenses(String companyId) async {

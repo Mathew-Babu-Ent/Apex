@@ -18,6 +18,18 @@ abstract class TokenStore {
   Future<void> saveReceiptsFolder(String? path);
   Future<String?> readReceiptsFolder();
 
+  Future<void> saveRegisterPrefix(String? prefix);
+  Future<String?> readRegisterPrefix();
+
+  Future<void> saveOfflinePin(String? pin);
+  Future<String?> readOfflinePin();
+
+  Future<void> savePrinterType(String? type);
+  Future<String?> readPrinterType();
+
+  Future<void> saveAutoKickDrawer(bool kick);
+  Future<bool> readAutoKickDrawer();
+
   Future<void> clearAuth();
 }
 
@@ -29,6 +41,10 @@ class SecureTokenStore implements TokenStore {
   static const _kSession = 'apex_session_json';
   static const _kUpdateCache = 'apex_update_policy_cache';
   static const _kReceiptsFolder = 'apex_receipts_folder';
+  static const _kRegisterPrefix = 'apex_register_prefix';
+  static const _kOfflinePin = 'apex_offline_pin';
+  static const _kPrinterType = 'apex_printer_type';
+  static const _kAutoKickDrawer = 'apex_auto_kick_drawer';
 
   final FlutterSecureStorage _storage;
 
@@ -96,6 +112,53 @@ class SecureTokenStore implements TokenStore {
   Future<String?> readReceiptsFolder() => _storage.read(key: _kReceiptsFolder);
 
   @override
+  Future<void> saveRegisterPrefix(String? prefix) async {
+    if (prefix == null || prefix.isEmpty) {
+      await _storage.delete(key: _kRegisterPrefix);
+    } else {
+      await _storage.write(key: _kRegisterPrefix, value: prefix);
+    }
+  }
+
+  @override
+  Future<String?> readRegisterPrefix() => _storage.read(key: _kRegisterPrefix);
+
+  @override
+  Future<void> saveOfflinePin(String? pin) async {
+    if (pin == null || pin.isEmpty) {
+      await _storage.delete(key: _kOfflinePin);
+    } else {
+      await _storage.write(key: _kOfflinePin, value: pin);
+    }
+  }
+
+  @override
+  Future<String?> readOfflinePin() => _storage.read(key: _kOfflinePin);
+
+  @override
+  Future<void> savePrinterType(String? type) async {
+    if (type == null || type.isEmpty) {
+      await _storage.delete(key: _kPrinterType);
+    } else {
+      await _storage.write(key: _kPrinterType, value: type);
+    }
+  }
+
+  @override
+  Future<String?> readPrinterType() => _storage.read(key: _kPrinterType);
+
+  @override
+  Future<void> saveAutoKickDrawer(bool kick) async {
+    await _storage.write(key: _kAutoKickDrawer, value: kick ? 'true' : 'false');
+  }
+
+  @override
+  Future<bool> readAutoKickDrawer() async {
+    final val = await _storage.read(key: _kAutoKickDrawer);
+    return val != 'false';
+  }
+
+  @override
   Future<void> clearAuth() async {
     await _storage.delete(key: _kToken);
     await _storage.delete(key: _kSession);
@@ -109,6 +172,10 @@ class MemoryTokenStore implements TokenStore {
   String? _session;
   String? _updateCache;
   String? _receiptsFolder;
+  String? _registerPrefix;
+  String? _offlinePin;
+  String? _printerType;
+  bool _autoKickDrawer = true;
 
   @override
   Future<void> saveToken(String? token) async => _token = token;
@@ -139,6 +206,30 @@ class MemoryTokenStore implements TokenStore {
 
   @override
   Future<void> saveReceiptsFolder(String? path) async => _receiptsFolder = path;
+
+  @override
+  Future<void> saveRegisterPrefix(String? prefix) async => _registerPrefix = prefix;
+
+  @override
+  Future<String?> readRegisterPrefix() async => _registerPrefix;
+
+  @override
+  Future<void> saveOfflinePin(String? pin) async => _offlinePin = pin;
+
+  @override
+  Future<String?> readOfflinePin() async => _offlinePin;
+
+  @override
+  Future<void> savePrinterType(String? type) async => _printerType = type;
+
+  @override
+  Future<String?> readPrinterType() async => _printerType;
+
+  @override
+  Future<void> saveAutoKickDrawer(bool kick) async => _autoKickDrawer = kick;
+
+  @override
+  Future<bool> readAutoKickDrawer() async => _autoKickDrawer;
 
   @override
   Future<void> clearAuth() async {

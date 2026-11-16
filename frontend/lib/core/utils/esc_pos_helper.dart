@@ -81,7 +81,7 @@ class EscPosHelper {
 
     // 5. Line Items
     for (final it in items) {
-      final name = it.name.length > 20 ? it.name.substring(0, 19) + '…' : it.name;
+      final name = it.name.length > 20 ? '${it.name.substring(0, 19)}…' : it.name;
       final qtyStr = '${it.qty}x';
       final totalStr = it.total.toStringAsFixed(3);
       bytes.add(utf8.encode(_formatColumns(name, qtyStr, totalStr, 42)));
@@ -89,10 +89,10 @@ class EscPosHelper {
     bytes.add(utf8.encode('${'-' * 42}\n'));
 
     // 6. Totals Breakdown
-    bytes.add(utf8.encode(_formatKeyValue('Subtotal:', subtotal.toStringAsFixed(3) + ' BHD', 42)));
-    bytes.add(utf8.encode(_formatKeyValue('VAT (10%):', taxAmount.toStringAsFixed(3) + ' BHD', 42)));
+    bytes.add(utf8.encode(_formatKeyValue('Subtotal:', '${subtotal.toStringAsFixed(3)} BHD', 42)));
+    bytes.add(utf8.encode(_formatKeyValue('VAT (10%):', '${taxAmount.toStringAsFixed(3)} BHD', 42)));
     bytes.add(cmdBoldOn);
-    bytes.add(utf8.encode(_formatKeyValue('TOTAL DUE:', total.toStringAsFixed(3) + ' BHD', 42)));
+    bytes.add(utf8.encode(_formatKeyValue('TOTAL DUE:', '${total.toStringAsFixed(3)} BHD', 42)));
     bytes.add(cmdBoldOff);
     bytes.add(utf8.encode(_formatKeyValue('Payment:', paymentMethod, 42)));
     bytes.add(utf8.encode('${'=' * 42}\n'));

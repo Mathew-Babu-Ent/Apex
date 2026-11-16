@@ -1,5 +1,3 @@
-import 'dart:typed_data';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../core/config/platform_helper.dart';
@@ -8,8 +6,10 @@ import '../../core/services/apex_scope.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_typography.dart';
 import '../../core/utils/currency_formatter.dart';
+import '../../core/utils/esc_pos_helper.dart';
 import '../../core/utils/receipt_pdf_helper.dart';
 import '../../core/widgets/status_badge.dart';
+import '../auth/offline_pin_dialog.dart';
 
 /// Point of Sale (POS) Interface with:
 /// - Resizable Cart / Current Sale menu (constrained 320px - 540px)
@@ -66,7 +66,19 @@ class _PosScreenState extends State<PosScreen> {
     final index = _cart.indexWhere((item) => item.product.id == product.id);
     final currentQty = index >= 0 ? _cart[index].quantity : 0;
 
-    if (available > 0 && currentQty >= available) {
+    if (available <= 0) {
+      SystemSound.play(SystemSoundType.alert);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Cannot add item. ${product.name} is completely out of stock (0 pcs remaining).'),
+          backgroundColor: AppColors.danger,
+          duration: const Duration(seconds: 2),
+        ),
+      );
+      return;
+    }
+
+    if (currentQty >= available) {
       SystemSound.play(SystemSoundType.alert);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -90,11 +102,11 @@ class _PosScreenState extends State<PosScreen> {
   void _updateQuantity(int index, int delta) {
     final item = _cart[index];
     final available = item.product.stockQuantity;
-    if (delta > 0 && available > 0 && item.quantity >= available) {
+    if (delta > 0 && item.quantity >= available) {
       SystemSound.play(SystemSoundType.alert);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Stock limit reached. Only $available pcs available.'),
+          content: Text('Stock limit reached. Only $available pcs available for ${item.product.name}.'),
           backgroundColor: AppColors.warning,
           duration: const Duration(seconds: 2),
         ),
@@ -129,6 +141,40 @@ class _PosScreenState extends State<PosScreen> {
     final store = scope.apexStore;
     final company = scope.authService.currentCompany;
     if (_cart.isEmpty) return;
+
+    // Early validation: ensure all cart items have sufficient stock
+    for (final item in _cart) {
+      final catalogItem = store.products.firstWhere(
+        (p) => p.id == item.product.id,
+        orElse: () => item.product,
+      );
+      if (catalogItem.stockQuantity <= 0) {
+        SystemSound.play(SystemSoundType.alert);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Cannot checkout. "${item.product.name}" is completely out of stock.',
+            ),
+            backgroundColor: AppColors.danger,
+            duration: const Duration(seconds: 3),
+          ),
+        );
+        return;
+      }
+      if (item.quantity > catalogItem.stockQuantity) {
+        SystemSound.play(SystemSoundType.alert);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Cannot checkout. Cart has ${item.quantity} pcs of "${item.product.name}", but only ${catalogItem.stockQuantity} pcs are in stock.',
+            ),
+            backgroundColor: AppColors.danger,
+            duration: const Duration(seconds: 3),
+          ),
+        );
+        return;
+      }
+    }
 
     final resolvedDefaultFolder = await store.ensureDefaultReceiptsFolder();
     if (!mounted) return;
@@ -335,6 +381,36 @@ class _PosScreenState extends State<PosScreen> {
         behavior: SnackBarBehavior.floating,
       ),
     );
+  }
+
+  void _lockRegister() async {
+    final scope = ApexScope.of(context);
+    final savedPin = await scope.authService.tokenStore.readOfflinePin() ?? '1234';
+    if (!mounted) return;
+
+    final unlocked = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => OfflinePinDialog(
+        title: 'Register Locked',
+        subtitle: 'Enter 4-digit Cashier PIN to resume selling',
+        onValidatePin: (entered) async {
+          return entered == savedPin;
+        },
+      ),
+    );
+
+    if (unlocked == true && mounted) {
+      SystemSound.play(SystemSoundType.click);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Register unlocked successfully.'),
+          backgroundColor: AppColors.success,
+          behavior: SnackBarBehavior.floating,
+          duration: Duration(seconds: 2),
+        ),
+      );
+    }
   }
 
   void _showInvoiceReceiptModal({
@@ -570,6 +646,26 @@ class _PosScreenState extends State<PosScreen> {
                   ),
                   const SizedBox(width: 8),
                   Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () {
+                        // Hardware pulse to kick drawer open
+                        EscPosHelper.getCashDrawerKickCommand();
+                        SystemSound.play(SystemSoundType.click);
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Cash drawer kick pulse sent.'),
+                            backgroundColor: AppColors.primaryAccent,
+                            behavior: SnackBarBehavior.floating,
+                            duration: Duration(seconds: 2),
+                          ),
+                        );
+                      },
+                      icon: const Icon(Icons.point_of_sale, size: 16),
+                      label: const Text('Drawer'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
                     child: ElevatedButton(
                       onPressed: () => Navigator.pop(ctx),
                       child: const Text('New Sale'),
@@ -664,8 +760,16 @@ class _PosScreenState extends State<PosScreen> {
                               label: const Text('Close Shift'),
                             ),
                           ),
+                        const SizedBox(width: 8),
+                        Tooltip(
+                          message: 'Lock Register: Requires 4-digit Cashier PIN to resume selling.',
+                          child: OutlinedButton.icon(
+                            onPressed: _lockRegister,
+                            icon: const Icon(Icons.lock_outline, size: 16),
+                            label: const Text('Lock'),
+                          ),
+                        ),
                         const SizedBox(width: 10),
-                        // 3 Types of Product Views Toggle Buttons
                         Container(
                           decoration: BoxDecoration(
                             color: AppColors.surface,
@@ -1044,8 +1148,13 @@ class _PosScreenState extends State<PosScreen> {
                   const SizedBox(width: 8),
                   Flexible(
                     child: Text(
-                      '${prod.stockQuantity} in stock',
-                      style: AppTypography.metadata.copyWith(color: prod.isLowStock ? AppColors.warning : AppColors.secondaryText),
+                      prod.stockQuantity <= 0 ? 'Out of stock' : '${prod.stockQuantity} in stock',
+                      style: AppTypography.metadata.copyWith(
+                        color: prod.stockQuantity <= 0
+                            ? AppColors.danger
+                            : (prod.isLowStock ? AppColors.warning : AppColors.secondaryText),
+                        fontWeight: prod.stockQuantity <= 0 ? FontWeight.w600 : FontWeight.normal,
+                      ),
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
@@ -1129,10 +1238,13 @@ class _PosScreenState extends State<PosScreen> {
                         children: [
                           Flexible(
                             child: Text(
-                              '${prod.stockQuantity} in stock',
+                              prod.stockQuantity <= 0 ? 'Out of stock' : '${prod.stockQuantity} in stock',
                               style: AppTypography.metadata.copyWith(
                                 fontSize: 10,
-                                color: prod.isLowStock ? AppColors.warning : AppColors.secondaryText,
+                                color: prod.stockQuantity <= 0
+                                    ? AppColors.danger
+                                    : (prod.isLowStock ? AppColors.warning : AppColors.secondaryText),
+                                fontWeight: prod.stockQuantity <= 0 ? FontWeight.w600 : FontWeight.normal,
                               ),
                               overflow: TextOverflow.ellipsis,
                             ),
@@ -1202,7 +1314,9 @@ class _PosScreenState extends State<PosScreen> {
                             ),
                             child: Text(prod.sku, style: AppTypography.metadata),
                           ),
-                          if (prod.isLowStock)
+                          if (prod.stockQuantity <= 0)
+                            const StatusBadge(label: 'Out of Stock', variant: BadgeVariant.danger)
+                          else if (prod.isLowStock)
                             const StatusBadge(label: 'Low', variant: BadgeVariant.warning),
                         ],
                       ),
@@ -1225,7 +1339,13 @@ class _PosScreenState extends State<PosScreen> {
                               alignment: Alignment.centerLeft,
                               child: Text(CurrencyFormatter.formatBHD(prod.sellingPrice), style: AppTypography.financialMetricMedium),
                             ),
-                            Text('${prod.stockQuantity} in stock', style: AppTypography.metadata),
+                            Text(
+                              prod.stockQuantity <= 0 ? 'Out of stock' : '${prod.stockQuantity} in stock',
+                              style: AppTypography.metadata.copyWith(
+                                color: prod.stockQuantity <= 0 ? AppColors.danger : AppColors.secondaryText,
+                                fontWeight: prod.stockQuantity <= 0 ? FontWeight.w600 : FontWeight.normal,
+                              ),
+                            ),
                           ],
                         ),
                       ),

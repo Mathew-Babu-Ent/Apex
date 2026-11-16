@@ -13,7 +13,7 @@ class AppConfig {
 
   static const String defaultAppVersion = String.fromEnvironment(
     'APEX_APP_VERSION',
-    defaultValue: '1.0.4',
+    defaultValue: '1.1.0',
   );
 
   static String get appVersion => defaultAppVersion;
