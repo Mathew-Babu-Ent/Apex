@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../models/apex_models.dart';
 import 'local_database.dart';
@@ -299,6 +300,206 @@ class LocalRepository {
         date: DateTime.tryParse(r['expense_date'] as String? ?? '') ?? DateTime.now(),
         createdAt: DateTime.tryParse(r['created_at'] as String? ?? '') ?? DateTime.now(),
         loggedBy: 'Cashier',
+      );
+    }).toList();
+  }
+
+  // =========================================================================
+  // ACCOUNTS (Chart of Accounts Local Cache)
+  // =========================================================================
+
+  static Future<void> saveAccounts(List<AccountModel> accounts, String companyId) async {
+    if (!LocalDatabase.isInitialized || accounts.isEmpty) return;
+    final db = LocalDatabase.instance;
+    final batch = db.batch();
+
+    for (final a in accounts) {
+      batch.insert(
+        'local_accounts',
+        {
+          'id': a.id,
+          'company_id': companyId,
+          'code': a.code,
+          'name': a.name,
+          'category': a.category,
+          'normal_balance': a.normalBalance,
+          'is_system': a.isSystem ? 1 : 0,
+          'balance': a.currentBalance,
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  static Future<List<AccountModel>> loadAccounts(String companyId) async {
+    if (!LocalDatabase.isInitialized) return [];
+    final db = LocalDatabase.instance;
+    final rows = await db.query(
+      'local_accounts',
+      where: 'company_id = ?',
+      whereArgs: [companyId],
+      orderBy: 'code ASC',
+    );
+
+    return rows.map((r) {
+      return AccountModel(
+        id: r['id'] as String,
+        code: r['code'] as String,
+        name: r['name'] as String,
+        category: r['category'] as String,
+        normalBalance: r['normal_balance'] as String? ?? 'DEBIT',
+        currentBalance: (r['balance'] as num?)?.toDouble() ?? 0.0,
+        isSystem: (r['is_system'] as int? ?? 0) == 1,
+        isActive: true,
+      );
+    }).toList();
+  }
+
+  // =========================================================================
+  // PURCHASES (Purchase Bills Local Cache)
+  // =========================================================================
+
+  static Future<void> savePurchases(List<PurchaseBillModel> purchases, String companyId) async {
+    if (!LocalDatabase.isInitialized || purchases.isEmpty) return;
+    final db = LocalDatabase.instance;
+    final batch = db.batch();
+
+    for (final p in purchases) {
+      batch.insert(
+        'local_purchases',
+        {
+          'id': p.id,
+          'company_id': companyId,
+          'bill_number': p.billNumber,
+          'supplier_id': null,
+          'supplier_name': p.vendorCompany,
+          'bill_date': p.billDate.toIso8601String(),
+          'due_date': p.dueDate.toIso8601String(),
+          'subtotal': p.subtotal,
+          'tax_amount': p.taxAmount,
+          'total_amount': p.totalAmount,
+          'paid_amount': p.paidAmount,
+          'status': p.status,
+          'notes': p.notes,
+          'created_at': DateTime.now().toIso8601String(),
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  static Future<List<PurchaseBillModel>> loadPurchases(String companyId) async {
+    if (!LocalDatabase.isInitialized) return [];
+    final db = LocalDatabase.instance;
+    final rows = await db.query(
+      'local_purchases',
+      where: 'company_id = ?',
+      whereArgs: [companyId],
+      orderBy: 'bill_date DESC',
+    );
+
+    return rows.map((r) {
+      return PurchaseBillModel(
+        id: r['id'] as String,
+        billNumber: r['bill_number'] as String,
+        vendorName: r['supplier_name'] as String? ?? 'Supplier',
+        vendorCompany: r['supplier_name'] as String? ?? 'Supplier',
+        vendorPhone: '—',
+        vendorEmail: '—',
+        billDate: DateTime.tryParse(r['bill_date'] as String? ?? '') ?? DateTime.now(),
+        dueDate: DateTime.tryParse(r['due_date'] as String? ?? '') ?? DateTime.now(),
+        subtotal: (r['subtotal'] as num?)?.toDouble() ?? 0.0,
+        taxAmount: (r['tax_amount'] as num?)?.toDouble() ?? 0.0,
+        totalAmount: (r['total_amount'] as num?)?.toDouble() ?? 0.0,
+        paidAmount: (r['paid_amount'] as num?)?.toDouble() ?? 0.0,
+        status: r['status'] as String? ?? 'ISSUED',
+        paymentSource: 'CASH',
+        category: 'Stock',
+        items: const [],
+        notes: r['notes'] as String? ?? '',
+      );
+    }).toList();
+  }
+
+  // =========================================================================
+  // JOURNAL ENTRIES (General Ledger Snapshot Local Cache)
+  // =========================================================================
+
+  static Future<void> saveJournalEntries(List<JournalEntryModel> journals, String companyId) async {
+    if (!LocalDatabase.isInitialized || journals.isEmpty) return;
+    final db = LocalDatabase.instance;
+    final batch = db.batch();
+
+    for (final j in journals) {
+      final linesJson = jsonEncode(j.lines.map((l) => {
+        'accountId': l.accountId,
+        'accountCode': l.accountCode,
+        'accountName': l.accountName,
+        'debit': l.debit,
+        'credit': l.credit,
+        'description': l.description,
+      }).toList());
+
+      batch.insert(
+        'local_journal_entries',
+        {
+          'id': j.id,
+          'company_id': companyId,
+          'entry_number': j.referenceNumber,
+          'date': j.date.toIso8601String(),
+          'description': j.description,
+          'reference_type': j.sourceTransaction,
+          'reference_id': null,
+          'status': j.status,
+          'lines_json': linesJson,
+          'created_at': DateTime.now().toIso8601String(),
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  static Future<List<JournalEntryModel>> loadJournalEntries(String companyId) async {
+    if (!LocalDatabase.isInitialized) return [];
+    final db = LocalDatabase.instance;
+    final rows = await db.query(
+      'local_journal_entries',
+      where: 'company_id = ?',
+      whereArgs: [companyId],
+      orderBy: 'date DESC',
+    );
+
+    return rows.map((r) {
+      List<JournalLineModel> lines = [];
+      try {
+        final decoded = jsonDecode(r['lines_json'] as String? ?? '[]');
+        if (decoded is List) {
+          lines = decoded.map((l) {
+            final m = l as Map<String, dynamic>;
+            return JournalLineModel(
+              accountId: m['accountId']?.toString() ?? '',
+              accountCode: m['accountCode']?.toString() ?? '',
+              accountName: m['accountName']?.toString() ?? '',
+              debit: (m['debit'] as num?)?.toDouble() ?? 0.0,
+              credit: (m['credit'] as num?)?.toDouble() ?? 0.0,
+              description: m['description']?.toString() ?? '',
+            );
+          }).toList();
+        }
+      } catch (_) {}
+
+      return JournalEntryModel(
+        id: r['id'] as String,
+        referenceNumber: r['entry_number'] as String,
+        date: DateTime.tryParse(r['date'] as String? ?? '') ?? DateTime.now(),
+        description: r['description'] as String? ?? '',
+        sourceTransaction: r['reference_type'] as String? ?? 'MANUAL',
+        status: r['status'] as String? ?? 'POSTED',
+        createdBy: 'System',
+        lines: lines,
       );
     }).toList();
   }

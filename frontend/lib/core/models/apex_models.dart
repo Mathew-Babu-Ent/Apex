@@ -76,6 +76,7 @@ class CompanyModel {
   final String phone;
   final String address;
   final String skuPrefix;
+  final Map<String, dynamic> invoiceSettings;
 
   CompanyModel({
     required this.id,
@@ -88,6 +89,7 @@ class CompanyModel {
     required this.phone,
     required this.address,
     this.skuPrefix = 'PR',
+    this.invoiceSettings = const {},
   });
 
   String get skuFormatHint => '$skuPrefix-XXX (e.g. $skuPrefix-001)';
@@ -110,6 +112,9 @@ class CompanyModel {
         skuPrefix: (json['skuPrefix']?.toString().trim().isNotEmpty == true)
             ? json['skuPrefix']!.toString().trim().toUpperCase()
             : 'PR',
+        invoiceSettings: json['invoiceSettings'] is Map<String, dynamic>
+            ? Map<String, dynamic>.from(json['invoiceSettings'] as Map)
+            : const {},
       );
 
   Map<String, dynamic> toJson() => {
@@ -123,6 +128,7 @@ class CompanyModel {
         'phone': phone,
         'address': address,
         'skuPrefix': skuPrefix,
+        'invoiceSettings': invoiceSettings,
       };
 }
 

@@ -60,6 +60,9 @@ class LocalDatabase {
         onCreate: (db, version) async {
           await _createSchemaTables(db);
         },
+        onOpen: (db) async {
+          await _createSchemaTables(db);
+        },
       ),
     );
 
@@ -211,7 +214,45 @@ class LocalDatabase {
         code TEXT NOT NULL,
         name TEXT NOT NULL,
         category TEXT NOT NULL,
+        normal_balance TEXT NOT NULL DEFAULT 'DEBIT',
+        is_system INTEGER NOT NULL DEFAULT 0,
         balance REAL NOT NULL DEFAULT 0.0
+      );
+    ''');
+
+    // 8b. Local Purchases (Bills snapshot)
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS local_purchases (
+        id TEXT PRIMARY KEY,
+        company_id TEXT NOT NULL,
+        bill_number TEXT NOT NULL,
+        supplier_id TEXT,
+        supplier_name TEXT NOT NULL,
+        bill_date TEXT NOT NULL,
+        due_date TEXT NOT NULL,
+        subtotal REAL NOT NULL,
+        tax_amount REAL NOT NULL,
+        total_amount REAL NOT NULL,
+        paid_amount REAL NOT NULL DEFAULT 0.0,
+        status TEXT NOT NULL,
+        notes TEXT,
+        created_at TEXT NOT NULL
+      );
+    ''');
+
+    // 8c. Local Journal Entries snapshot
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS local_journal_entries (
+        id TEXT PRIMARY KEY,
+        company_id TEXT NOT NULL,
+        entry_number TEXT NOT NULL,
+        date TEXT NOT NULL,
+        description TEXT NOT NULL,
+        reference_type TEXT,
+        reference_id TEXT,
+        status TEXT NOT NULL DEFAULT 'POSTED',
+        lines_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
       );
     ''');
 

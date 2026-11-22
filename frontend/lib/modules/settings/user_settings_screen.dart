@@ -78,6 +78,35 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
       _compEmailCtrl.text = company?.email ?? '';
       _skuPrefixCtrl.text = company?.skuPrefix ?? 'PR';
 
+      final invSettings = company?.invoiceSettings ?? {};
+      if (invSettings['template'] is String) {
+        _selectedTemplate = invSettings['template'] as String;
+      }
+      if (invSettings['headerNote'] is String) {
+        _invoiceHeaderNoteCtrl.text = invSettings['headerNote'] as String;
+      }
+      if (invSettings['terms'] is String) {
+        _invoiceTermsCtrl.text = invSettings['terms'] as String;
+      }
+      final bank = invSettings['bankDetails'] is Map ? (invSettings['bankDetails'] as Map) : {};
+      if (bank['bankName'] != null && bank['bankName'].toString().isNotEmpty) {
+        _bankNameCtrl.text = bank['bankName'].toString();
+      }
+      if (bank['accountHolder'] != null && bank['accountHolder'].toString().isNotEmpty) {
+        _accountHolderCtrl.text = bank['accountHolder'].toString();
+      } else if (company != null && company.legalName.isNotEmpty) {
+        _accountHolderCtrl.text = company.legalName;
+      }
+      if (bank['iban'] != null && bank['iban'].toString().isNotEmpty) {
+        _ibanCtrl.text = bank['iban'].toString();
+      }
+      if (bank['accountNumber'] != null && bank['accountNumber'].toString().isNotEmpty) {
+        _accountNumberCtrl.text = bank['accountNumber'].toString();
+      }
+      if (bank['swift'] != null && bank['swift'].toString().isNotEmpty) {
+        _swiftCtrl.text = bank['swift'].toString();
+      }
+
       auth.tokenStore.readRegisterPrefix().then((val) {
         if (val != null && val.isNotEmpty && mounted) {
           _registerIdCtrl.text = val;
@@ -116,6 +145,11 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
   final _customFolderCtrl = TextEditingController();
   final _invoiceHeaderNoteCtrl = TextEditingController(text: 'Thank you for your business with Apex Commercial Trading.');
   final _invoiceTermsCtrl = TextEditingController(text: 'Payment due upon receipt unless on an approved Customer Tab.');
+  final _bankNameCtrl = TextEditingController(text: 'Apex Commercial Bank');
+  final _accountHolderCtrl = TextEditingController(text: 'Apex Commercial Enterprise W.L.L.');
+  final _ibanCtrl = TextEditingController(text: 'BH00APEX00001234567890');
+  final _accountNumberCtrl = TextEditingController(text: '1234567890');
+  final _swiftCtrl = TextEditingController(text: 'APEXBHBM');
 
   // Manual Search Query
   String _manualSearchQuery = '';
@@ -972,8 +1006,120 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
                           TextField(
                             controller: _invoiceTermsCtrl,
                             maxLines: 2,
-                            decoration: const InputDecoration(labelText: 'Default Payment Terms & Bank Wire Instructions'),
+                            decoration: const InputDecoration(labelText: 'Default Payment Terms & Notes'),
                             onChanged: (_) => setState(() {}),
+                          ),
+                        ],
+                      ),
+                    ),
+
+                    const SizedBox(height: 16),
+
+                    // Default Bank Wire Details Card
+                    AppCard(
+                      title: 'Default Bank Wire Payment Details',
+                      subtitle: 'These details appear on new invoices and can be edited per-invoice.',
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                flex: 2,
+                                child: TextField(
+                                  controller: _bankNameCtrl,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Bank Name *',
+                                    hintText: 'e.g. National Bank of Bahrain (NBB)',
+                                  ),
+                                  onChanged: (_) => setState(() {}),
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                flex: 2,
+                                child: TextField(
+                                  controller: _accountHolderCtrl,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Beneficiary / Account Holder *',
+                                    hintText: 'e.g. Apex Commercial Trading W.L.L.',
+                                  ),
+                                  onChanged: (_) => setState(() {}),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                          Row(
+                            children: [
+                              Expanded(
+                                flex: 2,
+                                child: TextField(
+                                  controller: _ibanCtrl,
+                                  decoration: const InputDecoration(
+                                    labelText: 'IBAN Number *',
+                                    hintText: 'e.g. BH67NBOB00000012345678',
+                                  ),
+                                  onChanged: (_) => setState(() {}),
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: TextField(
+                                  controller: _accountNumberCtrl,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Account Number',
+                                    hintText: 'e.g. 0012345678',
+                                  ),
+                                  onChanged: (_) => setState(() {}),
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: TextField(
+                                  controller: _swiftCtrl,
+                                  decoration: const InputDecoration(
+                                    labelText: 'SWIFT / BIC',
+                                    hintText: 'e.g. NBOBBHBM',
+                                  ),
+                                  onChanged: (_) => setState(() {}),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 18),
+                          Align(
+                            alignment: Alignment.centerRight,
+                            child: ElevatedButton.icon(
+                              icon: const Icon(Icons.save_outlined, size: 16),
+                              label: const Text('Save Invoice & Bank Settings'),
+                              onPressed: () async {
+                                final auth = ApexScope.of(context).authService;
+                                final res = await auth.updateCompanySettings(
+                                  invoiceSettings: {
+                                    'template': _selectedTemplate,
+                                    'headerNote': _invoiceHeaderNoteCtrl.text.trim(),
+                                    'terms': _invoiceTermsCtrl.text.trim(),
+                                    'bankDetails': {
+                                      'bankName': _bankNameCtrl.text.trim(),
+                                      'accountHolder': _accountHolderCtrl.text.trim(),
+                                      'iban': _ibanCtrl.text.trim(),
+                                      'accountNumber': _accountNumberCtrl.text.trim(),
+                                      'swift': _swiftCtrl.text.trim(),
+                                    },
+                                  },
+                                );
+                                if (!mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(res.success
+                                        ? 'Invoice & bank wire settings saved on server!'
+                                        : (res.error ?? 'Failed to save')),
+                                    backgroundColor: res.success ? AppColors.success : AppColors.danger,
+                                  ),
+                                );
+                              },
+                            ),
                           ),
                         ],
                       ),
@@ -1321,6 +1467,8 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
                     Text('Notes: ${_invoiceHeaderNoteCtrl.text}', style: const TextStyle(fontSize: 7.5, color: Color(0xFF64748B)), maxLines: 1, overflow: TextOverflow.ellipsis),
                     const SizedBox(height: 2),
                     Text('Terms: ${_invoiceTermsCtrl.text}', style: const TextStyle(fontSize: 7.5, color: Color(0xFF64748B)), maxLines: 1, overflow: TextOverflow.ellipsis),
+                    const SizedBox(height: 2),
+                    Text('Bank: ${_bankNameCtrl.text} • IBAN: ${_ibanCtrl.text}', style: const TextStyle(fontSize: 7.5, color: Color(0xFF64748B)), maxLines: 1, overflow: TextOverflow.ellipsis),
                     const SizedBox(height: 2),
                     Builder(builder: (ctx) {
                       final storeFolder = ApexScope.of(ctx).apexStore.posReceiptsFolder;

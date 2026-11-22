@@ -41,12 +41,14 @@ class ApiClient {
   String _appVersion;
   final http.Client _http;
   void Function(ClientUpdateRequiredException error)? onUpdateRequired;
+  void Function(String message)? onUnauthorized;
 
   ApiClient({
     String? baseUrl,
     String? appVersion,
     http.Client? httpClient,
     this.onUpdateRequired,
+    this.onUnauthorized,
   })  : _baseUrl = _normalizeBaseUrl(baseUrl ?? AppConfig.apiBaseUrl),
         _appVersion = appVersion ?? AppConfig.defaultAppVersion,
         _http = httpClient ?? http.Client();
@@ -116,6 +118,21 @@ class ApiClient {
     if (extraHeaders != null) headers.addAll(extraHeaders);
     final response = await _send(
       () => _http.post(_uri(path), headers: headers, body: jsonEncode(body)),
+    );
+    return _decodeObject(response);
+  }
+
+  Future<Map<String, dynamic>> putJson(
+    String path,
+    Map<String, dynamic> body, {
+    bool authenticated = true,
+  }) async {
+    final response = await _send(
+      () => _http.put(
+        _uri(path),
+        headers: _headers(authenticated: authenticated),
+        body: jsonEncode(body),
+      ),
     );
     return _decodeObject(response);
   }
@@ -196,6 +213,19 @@ class ApiClient {
       );
       onUpdateRequired?.call(err);
       throw err;
+    }
+
+    if (response.statusCode == 401) {
+      final msg = payload['message']?.toString() ?? 'Session expired or invalid authentication token.';
+      onUnauthorized?.call(msg);
+      throw ApiException(
+        statusCode: 401,
+        code: 'UNAUTHORIZED',
+        message: msg,
+        details: payload['details'] is Map<String, dynamic>
+            ? payload['details'] as Map<String, dynamic>
+            : null,
+      );
     }
 
     if (response.statusCode < 200 || response.statusCode >= 300) {

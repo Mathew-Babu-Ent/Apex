@@ -1,11 +1,13 @@
 import { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { InvoicingService } from './invoicing.service.js';
 import {
+  cancelInvoiceSchema,
   createInvoiceSchema,
-  updateInvoiceStatusSchema,
+  customerTabTransactionSchema,
   createCustomerSchema,
   updateCustomerSchema,
-  customerTabTransactionSchema,
+  updateInvoiceSchema,
+  updateInvoiceStatusSchema,
 } from './invoicing.schemas.js';
 import { authenticate, requirePermissions, requireAnyPermission } from '../rbac/rbac.guard.js';
 import { clampPagination } from '../../core/security/security.middleware.js';
@@ -128,6 +130,62 @@ export const invoicingRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
     }
   );
 
+  // 4b. Edit Invoice (Header, Lines, Due Date, Notes)
+  app.put(
+    '/invoices/:id',
+    {
+      preHandler: [authenticate, requirePermissions('invoicing.edit')],
+      schema: {
+        description: 'Edit invoice line items, customer, due date, and notes with automated ledger balancing',
+        tags: ['Invoicing & Customers'],
+        security: [{ bearerAuth: [] }],
+        params: {
+          type: 'object',
+          required: ['id'],
+          properties: {
+            id: { type: 'string', format: 'uuid' },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const companyId = request.tenantContext!.companyId;
+      const userId = request.tenantContext!.userId;
+      const validated = updateInvoiceSchema.parse(request.body);
+      const invoice = await InvoicingService.updateInvoice(companyId, userId, id, validated);
+      return reply.send({ invoice });
+    }
+  );
+
+  // 4c. Cancel Invoice (Zero Numbering Gap, Reversing Journals & Inventory Restoration)
+  app.post(
+    '/invoices/:id/cancel',
+    {
+      preHandler: [authenticate, requirePermissions('invoicing.edit')],
+      schema: {
+        description: 'Cancel invoice, post balancing reversal journal entries, and restore inventory quantities',
+        tags: ['Invoicing & Customers'],
+        security: [{ bearerAuth: [] }],
+        params: {
+          type: 'object',
+          required: ['id'],
+          properties: {
+            id: { type: 'string', format: 'uuid' },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const companyId = request.tenantContext!.companyId;
+      const userId = request.tenantContext!.userId;
+      const validated = cancelInvoiceSchema.parse(request.body || {});
+      const result = await InvoicingService.cancelInvoice(companyId, userId, id, validated);
+      return reply.send({ invoice: result });
+    }
+  );
+
   // 5. Create Customer
   app.post(
     '/customers',
@@ -235,6 +293,40 @@ export const invoicingRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
         validated
       );
       return reply.status(201).send(result);
+    }
+  );
+
+  // 10. Customer Statement of Accounts (SOA)
+  app.get(
+    '/customers/:id/statement',
+    {
+      preHandler: [authenticate, requireAnyPermission('sales.view', 'invoicing.view')],
+      schema: {
+        description: 'Get Statement of Accounts (SOA) with opening balance, chronological debits/credits, and running balance',
+        tags: ['Invoicing & Customers'],
+        security: [{ bearerAuth: [] }],
+        params: {
+          type: 'object',
+          required: ['id'],
+          properties: {
+            id: { type: 'string', format: 'uuid' },
+          },
+        },
+        querystring: {
+          type: 'object',
+          properties: {
+            startDate: { type: 'string' },
+            endDate: { type: 'string' },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const companyId = request.tenantContext!.companyId;
+      const { startDate, endDate } = request.query as { startDate?: string; endDate?: string };
+      const statement = await InvoicingService.getCustomerStatement(companyId, id, startDate, endDate);
+      return reply.send(statement);
     }
   );
 };

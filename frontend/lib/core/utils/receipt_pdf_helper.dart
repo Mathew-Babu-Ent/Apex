@@ -40,6 +40,7 @@ class ReceiptPdfHelper {
     required double taxTotal,
     required double total,
     String? notes,
+    String? bankDetails,
   }) {
     final buf = StringBuffer();
 
@@ -97,8 +98,15 @@ class ReceiptPdfHelper {
     drawText(360, y, 'TOTAL AMOUNT:', size: 11, bold: true);
     drawText(485, y, 'BHD ${total.toStringAsFixed(3)}', size: 11, bold: true);
 
+    if (bankDetails != null && bankDetails.trim().isNotEmpty) {
+      y -= 24;
+      drawText(48, y, 'Bank Wire Transfer Details:', size: 9, bold: true);
+      y -= 12;
+      drawText(48, y, bankDetails.trim(), size: 8.5);
+    }
+
     if (notes != null && notes.trim().isNotEmpty) {
-      y -= 28;
+      y -= 22;
       drawText(48, y, 'Notes: $notes', size: 9);
     }
 

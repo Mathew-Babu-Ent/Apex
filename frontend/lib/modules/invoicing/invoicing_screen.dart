@@ -11,6 +11,8 @@ import '../../core/utils/receipt_pdf_helper.dart';
 import '../../core/widgets/app_card.dart';
 import '../../core/widgets/app_table_pagination.dart';
 import '../../core/widgets/status_badge.dart';
+import '../../core/sync/data_refresh_notifier.dart';
+import '../../widgets/clickable_entity_link.dart';
 
 /// Unified Invoices & Billing Hub across all 3 invoice streams:
 /// - Sales (POS receipts + B2B Tax Invoices)
@@ -33,7 +35,20 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
   @override
   void initState() {
     super.initState();
+    dataRefreshNotifier.addListener(_onDataRefreshed);
     WidgetsBinding.instance.addPostFrameCallback((_) => _refreshData());
+  }
+
+  @override
+  void dispose() {
+    dataRefreshNotifier.removeListener(_onDataRefreshed);
+    super.dispose();
+  }
+
+  void _onDataRefreshed() {
+    if (mounted) {
+      _refreshData();
+    }
   }
 
   Future<void> _refreshData() async {
@@ -81,7 +96,7 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
     );
   }
 
-  Future<void> _openEditInvoiceDialog(InvoiceModel invoice) async {
+  Future<void> _openRecordPaymentDialog(InvoiceModel invoice) async {
     final store = ApexScope.of(context).apexStore;
     if (invoice.isReadOnlyEntry || invoice.invoiceType != 'SALES') {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -93,9 +108,15 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
       );
       return;
     }
-    if (invoice.status == 'Paid' || invoice.status == 'Cancelled') {
+    if (invoice.status == 'Paid') {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Invoice ${invoice.invoiceNumber} is ${invoice.status} and cannot be modified.')),
+        SnackBar(content: Text('Invoice ${invoice.invoiceNumber} is already fully paid.')),
+      );
+      return;
+    }
+    if (invoice.status == 'Cancelled') {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Cannot record payment for cancelled invoice ${invoice.invoiceNumber}.')),
       );
       return;
     }
@@ -109,7 +130,7 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (context, setModalState) => AlertDialog(
-          title: Text('Record Payment / Update: ${invoice.invoiceNumber}'),
+          title: Text('Record Payment: ${invoice.invoiceNumber}'),
           content: SizedBox(
             width: 420,
             child: Column(
@@ -118,70 +139,67 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
               children: [
                 DropdownButtonFormField<String>(
                   initialValue: targetStatus,
-                  decoration: const InputDecoration(labelText: 'Invoice Status'),
+                  decoration: const InputDecoration(labelText: 'Payment Settlement Type'),
                   items: const [
-                    DropdownMenuItem(value: 'PAID', child: Text('Mark Paid (Collect Full Payment)')),
+                    DropdownMenuItem(value: 'PAID', child: Text('Full Payment (Mark as Paid)')),
                     DropdownMenuItem(value: 'PARTIALLY_PAID', child: Text('Partial Payment')),
-                    DropdownMenuItem(value: 'CANCELLED', child: Text('Cancel Invoice')),
                   ],
                   onChanged: (v) => setModalState(() => targetStatus = v ?? 'PAID'),
                 ),
-                if (targetStatus != 'CANCELLED') ...[
-                  const SizedBox(height: 12),
-                  DropdownButtonFormField<String>(
-                    initialValue: paymentMethod,
-                    decoration: const InputDecoration(labelText: 'Received Into Account'),
-                    items: const [
-                      DropdownMenuItem(value: 'BANK', child: Text('Bank Account / BenefitPay')),
-                      DropdownMenuItem(value: 'CASH', child: Text('Cash on Hand')),
-                      DropdownMenuItem(value: 'SPLIT', child: Text('Split Payment (Cash + Bank)')),
-                    ],
-                    onChanged: (v) {
-                      setModalState(() {
-                        paymentMethod = v ?? 'BANK';
-                        final totalAmt = double.tryParse(amtCtrl.text) ?? invoice.balanceDue;
-                        cashSplitCtrl.text = (totalAmt / 2).toStringAsFixed(3);
-                        bankSplitCtrl.text = (totalAmt - (totalAmt / 2)).toStringAsFixed(3);
-                      });
-                    },
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: amtCtrl,
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    decoration: const InputDecoration(labelText: 'Total Amount Received (BHD)'),
-                    onChanged: (val) {
-                      final tot = double.tryParse(val) ?? 0.0;
-                      if (paymentMethod == 'SPLIT') {
-                        setModalState(() {
-                          cashSplitCtrl.text = (tot / 2).toStringAsFixed(3);
-                          bankSplitCtrl.text = (tot - (tot / 2)).toStringAsFixed(3);
-                        });
-                      }
-                    },
-                  ),
-                  if (paymentMethod == 'SPLIT') ...[
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: cashSplitCtrl,
-                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                            decoration: const InputDecoration(labelText: 'Cash Amount (BHD)'),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: TextField(
-                            controller: bankSplitCtrl,
-                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                            decoration: const InputDecoration(labelText: 'Bank Amount (BHD)'),
-                          ),
-                        ),
-                      ],
-                    ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  initialValue: paymentMethod,
+                  decoration: const InputDecoration(labelText: 'Received Into Account'),
+                  items: const [
+                    DropdownMenuItem(value: 'BANK', child: Text('Bank Account / BenefitPay')),
+                    DropdownMenuItem(value: 'CASH', child: Text('Cash on Hand')),
+                    DropdownMenuItem(value: 'SPLIT', child: Text('Split Payment (Cash + Bank)')),
                   ],
+                  onChanged: (v) {
+                    setModalState(() {
+                      paymentMethod = v ?? 'BANK';
+                      final totalAmt = double.tryParse(amtCtrl.text) ?? invoice.balanceDue;
+                      cashSplitCtrl.text = (totalAmt / 2).toStringAsFixed(3);
+                      bankSplitCtrl.text = (totalAmt - (totalAmt / 2)).toStringAsFixed(3);
+                    });
+                  },
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: amtCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(labelText: 'Total Amount Received (BHD)'),
+                  onChanged: (val) {
+                    final tot = double.tryParse(val) ?? 0.0;
+                    if (paymentMethod == 'SPLIT') {
+                      setModalState(() {
+                        cashSplitCtrl.text = (tot / 2).toStringAsFixed(3);
+                        bankSplitCtrl.text = (tot - (tot / 2)).toStringAsFixed(3);
+                      });
+                    }
+                  },
+                ),
+                if (paymentMethod == 'SPLIT') ...[
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: cashSplitCtrl,
+                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                          decoration: const InputDecoration(labelText: 'Cash Amount (BHD)'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: TextField(
+                          controller: bankSplitCtrl,
+                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                          decoration: const InputDecoration(labelText: 'Bank Amount (BHD)'),
+                        ),
+                      ),
+                    ],
+                  ),
                 ],
               ],
             ),
@@ -195,9 +213,7 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
     );
     if (confirmed != true || !mounted) return;
 
-    final paidNow = targetStatus == 'CANCELLED'
-        ? null
-        : (double.tryParse(amtCtrl.text) ?? invoice.totalAmount);
+    final paidNow = double.tryParse(amtCtrl.text) ?? invoice.balanceDue;
     final cashAmt = paymentMethod == 'SPLIT' ? double.tryParse(cashSplitCtrl.text) : null;
     final bankAmt = paymentMethod == 'SPLIT' ? double.tryParse(bankSplitCtrl.text) : null;
 
@@ -212,12 +228,157 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
     if (!mounted) return;
     if (res.success) {
       SystemSound.play(SystemSoundType.click);
+      dataRefreshNotifier.notify(RefreshDomain.invoices);
+      dataRefreshNotifier.notify(RefreshDomain.accounting);
     }
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(res.message),
         backgroundColor: res.success ? AppColors.success : AppColors.danger,
         behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  Future<void> _openCancelInvoiceDialog(InvoiceModel invoice) async {
+    final store = ApexScope.of(context).apexStore;
+    if (invoice.isReadOnlyEntry || invoice.invoiceType != 'SALES') {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('${invoice.categoryLabel} document ${invoice.invoiceNumber} is managed from its source module.'),
+        ),
+      );
+      return;
+    }
+    if (invoice.status == 'Cancelled') {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Invoice ${invoice.invoiceNumber} is already cancelled.')),
+      );
+      return;
+    }
+
+    final reasonCtrl = TextEditingController();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Row(
+          children: [
+            const Icon(Icons.warning_amber_rounded, color: AppColors.danger, size: 24),
+            const SizedBox(width: 8),
+            Text('Cancel Invoice ${invoice.invoiceNumber}'),
+          ],
+        ),
+        content: SizedBox(
+          width: 440,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppColors.danger.withOpacity(0.08),
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: AppColors.danger.withOpacity(0.2)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Audit & Compliance Guarantee:',
+                      style: AppTypography.cardHeading.copyWith(fontSize: 12, color: AppColors.danger),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      '• Sequential number ${invoice.invoiceNumber} will be preserved as CANCELLED (gapless sequence).\n'
+                      '• Reverses any Accounts Receivable (1200) and Revenue (4010) ledger postings.\n'
+                      '• Reverses any recorded payments back to cash/bank balances.\n'
+                      '• Restores inventory stock quantities to catalog.',
+                      style: AppTypography.metadata.copyWith(color: const Color(0xFF7F1D1D), height: 1.4),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: reasonCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Cancellation Reason (Optional)',
+                  hintText: 'e.g. Order cancelled by client',
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Keep Invoice')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: AppColors.danger),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Confirm Cancellation', style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    final res = await store.cancelInvoice(invoice.id, reason: reasonCtrl.text.trim());
+    if (!mounted) return;
+    if (res.success) {
+      SystemSound.play(SystemSoundType.click);
+      dataRefreshNotifier.notify(RefreshDomain.invoices);
+      dataRefreshNotifier.notify(RefreshDomain.accounting);
+      dataRefreshNotifier.notify(RefreshDomain.inventory);
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(res.message),
+        backgroundColor: res.success ? AppColors.success : AppColors.danger,
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  Future<void> _openEditInvoiceDialog(InvoiceModel invoice) async {
+    final store = ApexScope.of(context).apexStore;
+    if (invoice.isReadOnlyEntry || invoice.invoiceType != 'SALES') {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('${invoice.categoryLabel} document ${invoice.invoiceNumber} is managed from its source module.'),
+        ),
+      );
+      return;
+    }
+    if (invoice.status == 'Cancelled') {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Invoice ${invoice.invoiceNumber} is cancelled and cannot be edited.')),
+      );
+      return;
+    }
+
+    await showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => _EditInvoiceModal(
+        invoice: invoice,
+        onInvoiceUpdated: (updatedData) async {
+          final res = await store.updateInvoice(invoice.id, updatedData);
+          if (!mounted) return;
+          if (res.success) {
+            SystemSound.play(SystemSoundType.click);
+            dataRefreshNotifier.notify(RefreshDomain.invoices);
+            dataRefreshNotifier.notify(RefreshDomain.accounting);
+            dataRefreshNotifier.notify(RefreshDomain.inventory);
+          }
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(res.message),
+              backgroundColor: res.success ? AppColors.success : AppColors.danger,
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+        },
       ),
     );
   }
@@ -240,6 +401,18 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
               vatTreatment: invoice.taxAmount > 0 ? 'standard' : 'zero',
             ),
           ];
+
+    final companyBank = company?.invoiceSettings['bankDetails'];
+    String bankWireText = 'Bank: Apex Commercial Bank • IBAN: BH00APEX00001234567890 • Currency: BHD';
+    if (companyBank is Map && companyBank.isNotEmpty) {
+      final parts = <String>[];
+      if (companyBank['bankName']?.toString().isNotEmpty == true) parts.add('Bank: ${companyBank['bankName']}');
+      if (companyBank['accountHolder']?.toString().isNotEmpty == true) parts.add('Beneficiary: ${companyBank['accountHolder']}');
+      if (companyBank['iban']?.toString().isNotEmpty == true) parts.add('IBAN: ${companyBank['iban']}');
+      if (companyBank['accountNumber']?.toString().isNotEmpty == true) parts.add('Acc #: ${companyBank['accountNumber']}');
+      if (companyBank['swift']?.toString().isNotEmpty == true) parts.add('SWIFT: ${companyBank['swift']}');
+      if (parts.isNotEmpty) bankWireText = parts.join(' • ');
+    }
 
     showDialog(
       context: context,
@@ -407,11 +580,6 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
                               Text(
                                   'Issue Date: ${invoice.issueDate.year}-${invoice.issueDate.month.toString().padLeft(2, '0')}-${invoice.issueDate.day.toString().padLeft(2, '0')}',
                                   style: AppTypography.metadata.copyWith(color: const Color(0xFF475569))),
-                              const SizedBox(height: 4),
-                              Text(
-                                  'Payment Due: ${invoice.dueDate.year}-${invoice.dueDate.month.toString().padLeft(2, '0')}-${invoice.dueDate.day.toString().padLeft(2, '0')}',
-                                  style: AppTypography.bodyMedium
-                                      .copyWith(fontWeight: FontWeight.w600, color: const Color(0xFF0F172A))),
                               if (customer != null) ...[
                                 const SizedBox(height: 4),
                                 Text('Category: ${customer.categoryDisplayLabel}',
@@ -636,7 +804,7 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
                                     .copyWith(fontSize: 12, color: const Color(0xFF1E293B))),
                             const SizedBox(height: 4),
                             Text(
-                                'Bank: Apex Commercial Bank • IBAN: APEX00001234567890 • Currency: Standard',
+                                bankWireText,
                                 style: AppTypography.metadata.copyWith(color: const Color(0xFF475569))),
                           ],
                         ),
@@ -673,6 +841,26 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
                           ),
                           child: const Text('Close'),
                         ),
+                        if (!invoice.isReadOnlyEntry && invoice.invoiceType == 'SALES' && invoice.status != 'Cancelled') ...[
+                          const SizedBox(width: 10),
+                          OutlinedButton.icon(
+                            onPressed: () {
+                              Navigator.pop(ctx);
+                              _openEditInvoiceDialog(invoice);
+                            },
+                            icon: const Icon(Icons.edit_outlined, size: 16),
+                            label: const Text('Edit Invoice'),
+                          ),
+                          const SizedBox(width: 10),
+                          OutlinedButton.icon(
+                            onPressed: () {
+                              Navigator.pop(ctx);
+                              _openCancelInvoiceDialog(invoice);
+                            },
+                            icon: const Icon(Icons.cancel_outlined, size: 16, color: AppColors.danger),
+                            label: const Text('Cancel Invoice', style: TextStyle(color: AppColors.danger)),
+                          ),
+                        ],
                         const SizedBox(width: 12),
                         ElevatedButton.icon(
                           onPressed: () async {
@@ -700,6 +888,7 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
                               taxTotal: invoice.taxAmount,
                               total: invoice.totalAmount,
                               notes: invoice.notes,
+                              bankDetails: bankWireText,
                             );
                             final savedPath = await PlatformHelper.saveFileToDirectory(
                               folder,
@@ -710,7 +899,7 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
                               '${invoice.invoiceNumber}.pdf',
                               pdfBytes,
                             );
-                            if (!ctx.mounted) return;
+                            if (!ctx.mounted || !mounted) return;
                             Navigator.pop(ctx);
                             ScaffoldMessenger.of(context).showSnackBar(
                               SnackBar(
@@ -996,9 +1185,10 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
                           ),
                           Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
-                            child: InkWell(
-                              onTap: () => _openInvoicePreview(inv),
-                              child: Text(inv.customerName, style: AppTypography.bodyMedium, overflow: TextOverflow.ellipsis),
+                            child: ClickableEntityLink.customer(
+                              context: context,
+                              customerId: inv.customerId ?? '',
+                              customerName: inv.customerName,
                             ),
                           ),
                           Padding(
@@ -1028,12 +1218,24 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
                                   tooltip: 'Preview / Export PDF',
                                   onPressed: () => _openInvoicePreview(inv),
                                 ),
-                                if (!inv.isReadOnlyEntry && inv.invoiceType == 'SALES')
+                                if (!inv.isReadOnlyEntry && inv.invoiceType == 'SALES' && inv.status != 'Cancelled') ...[
+                                  if (inv.status != 'Paid')
+                                    IconButton(
+                                      icon: const Icon(Icons.payments_outlined, size: 17, color: AppColors.success),
+                                      tooltip: 'Record Payment',
+                                      onPressed: () => _openRecordPaymentDialog(inv),
+                                    ),
                                   IconButton(
                                     icon: const Icon(Icons.edit_outlined, size: 17, color: AppColors.primaryAccent),
-                                    tooltip: 'Collect Payment / Edit Status',
+                                    tooltip: 'Edit Invoice Lines & Details',
                                     onPressed: () => _openEditInvoiceDialog(inv),
                                   ),
+                                  IconButton(
+                                    icon: const Icon(Icons.cancel_outlined, size: 17, color: AppColors.danger),
+                                    tooltip: 'Cancel Invoice (Preserve Sequential #)',
+                                    onPressed: () => _openCancelInvoiceDialog(inv),
+                                  ),
+                                ],
                               ],
                             ),
                           ),
@@ -1142,6 +1344,12 @@ class _CreateInvoiceModalState extends State<_CreateInvoiceModal> {
   late DateTime _supplyDate;
   late DateTime _dueDate;
   final TextEditingController _notesCtrl = TextEditingController();
+  bool _includeBankDetails = true;
+  bool _hydratedBank = false;
+  final TextEditingController _bankNameCtrl = TextEditingController();
+  final TextEditingController _accountHolderCtrl = TextEditingController();
+  final TextEditingController _ibanCtrl = TextEditingController();
+  final TextEditingController _swiftCtrl = TextEditingController();
 
   final List<_LineDraft> _lines = [];
 
@@ -1151,6 +1359,17 @@ class _CreateInvoiceModalState extends State<_CreateInvoiceModal> {
     final customers = ApexScope.of(context).apexStore.customers;
     if (_selectedCustomerMode == '__WALKIN__' && customers.isNotEmpty) {
       _selectedCustomerMode = customers.first.id;
+    }
+    if (!_hydratedBank) {
+      _hydratedBank = true;
+      final company = ApexScope.of(context).authService.currentCompany;
+      final invSettings = company?.invoiceSettings ?? {};
+      final bank = invSettings['bankDetails'] is Map ? (invSettings['bankDetails'] as Map) : {};
+      _bankNameCtrl.text = bank['bankName']?.toString() ?? 'Apex Commercial Bank';
+      _accountHolderCtrl.text = bank['accountHolder']?.toString() ??
+          (company != null && company.legalName.isNotEmpty ? company.legalName : (company?.name ?? ''));
+      _ibanCtrl.text = bank['iban']?.toString() ?? 'BH00APEX00001234567890';
+      _swiftCtrl.text = bank['swift']?.toString() ?? 'APEXBHBM';
     }
   }
 
@@ -1168,6 +1387,10 @@ class _CreateInvoiceModalState extends State<_CreateInvoiceModal> {
     _inlineNameCtrl.dispose();
     _inlinePhoneCtrl.dispose();
     _notesCtrl.dispose();
+    _bankNameCtrl.dispose();
+    _accountHolderCtrl.dispose();
+    _ibanCtrl.dispose();
+    _swiftCtrl.dispose();
     for (var l in _lines) {
       l.dispose();
     }
@@ -1233,6 +1456,19 @@ class _CreateInvoiceModalState extends State<_CreateInvoiceModal> {
       return;
     }
 
+    String fullNotes = _notesCtrl.text.trim();
+    if (_includeBankDetails) {
+      final bankParts = <String>[];
+      if (_bankNameCtrl.text.trim().isNotEmpty) bankParts.add('Bank: ${_bankNameCtrl.text.trim()}');
+      if (_accountHolderCtrl.text.trim().isNotEmpty) bankParts.add('Beneficiary: ${_accountHolderCtrl.text.trim()}');
+      if (_ibanCtrl.text.trim().isNotEmpty) bankParts.add('IBAN: ${_ibanCtrl.text.trim()}');
+      if (_swiftCtrl.text.trim().isNotEmpty) bankParts.add('SWIFT: ${_swiftCtrl.text.trim()}');
+      if (bankParts.isNotEmpty) {
+        final bText = 'Wire Details: ${bankParts.join(' • ')}';
+        fullNotes = fullNotes.isEmpty ? bText : '$fullNotes\n$bText';
+      }
+    }
+
     final newInvoiceNumber = 'INV-${DateTime.now().year}-${(store.invoices.length + 1).toString().padLeft(4, '0')}';
 
     final invoice = InvoiceModel(
@@ -1248,7 +1484,7 @@ class _CreateInvoiceModalState extends State<_CreateInvoiceModal> {
       paidAmount: 0.0,
       status: isDraft ? 'Draft' : 'Issued',
       lines: invoiceLines,
-      notes: _notesCtrl.text.trim(),
+      notes: fullNotes,
     );
 
     widget.onInvoiceCreated(invoice, inlineCustomer: inlineCust);
@@ -1648,11 +1884,86 @@ class _CreateInvoiceModalState extends State<_CreateInvoiceModal> {
                               const SizedBox(height: 6),
                               TextField(
                                 controller: _notesCtrl,
-                                maxLines: 4,
+                                maxLines: 3,
                                 style: AppTypography.body,
                                 decoration: const InputDecoration(
                                   hintText: 'e.g. Services rendered for November 2026. Payment terms Net 30 days.',
                                   contentPadding: EdgeInsets.all(12),
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                              Container(
+                                padding: const EdgeInsets.all(12),
+                                decoration: BoxDecoration(
+                                  color: AppColors.surfaceSubtle,
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(color: AppColors.border),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            const Icon(Icons.account_balance_outlined, size: 16, color: AppColors.primaryAccent),
+                                            const SizedBox(width: 6),
+                                            Text('Bank Wire Details (Editable for this invoice)',
+                                                style: AppTypography.cardHeading.copyWith(fontSize: 12)),
+                                          ],
+                                        ),
+                                        Row(
+                                          children: [
+                                            const Text('Include on Invoice', style: TextStyle(fontSize: 11, color: AppColors.secondaryText)),
+                                            Checkbox(
+                                              value: _includeBankDetails,
+                                              onChanged: (v) => setState(() => _includeBankDetails = v ?? true),
+                                            ),
+                                          ],
+                                        ),
+                                      ],
+                                    ),
+                                    if (_includeBankDetails) ...[
+                                      const SizedBox(height: 8),
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                            child: TextField(
+                                              controller: _bankNameCtrl,
+                                              decoration: const InputDecoration(labelText: 'Bank Name', isDense: true),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: TextField(
+                                              controller: _accountHolderCtrl,
+                                              decoration: const InputDecoration(labelText: 'Beneficiary Name', isDense: true),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 8),
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                            flex: 2,
+                                            child: TextField(
+                                              controller: _ibanCtrl,
+                                              decoration: const InputDecoration(labelText: 'IBAN Number', isDense: true),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: TextField(
+                                              controller: _swiftCtrl,
+                                              decoration: const InputDecoration(labelText: 'SWIFT Code', isDense: true),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ],
+                                  ],
                                 ),
                               ),
                             ],
@@ -1753,19 +2064,11 @@ class _CreateInvoiceModalState extends State<_CreateInvoiceModal> {
 
 class _EditInvoiceModal extends StatefulWidget {
   final InvoiceModel invoice;
-  final Function(
-    String customerName,
-    DateTime dueDate,
-    double subtotal,
-    double taxAmount,
-    double totalAmount,
-    String status,
-    String notes,
-  ) onSaved;
+  final void Function(Map<String, dynamic> updatedData) onInvoiceUpdated;
 
   const _EditInvoiceModal({
     required this.invoice,
-    required this.onSaved,
+    required this.onInvoiceUpdated,
   });
 
   @override
@@ -1773,51 +2076,143 @@ class _EditInvoiceModal extends StatefulWidget {
 }
 
 class _EditInvoiceModalState extends State<_EditInvoiceModal> {
-  late TextEditingController _customerCtrl;
-  late TextEditingController _notesCtrl;
-  late TextEditingController _subtotalCtrl;
-  late TextEditingController _taxCtrl;
-  late TextEditingController _totalCtrl;
+  late String _selectedCustomerMode;
   late DateTime _dueDate;
-  late String _status;
+  late TextEditingController _notesCtrl;
+  late bool _reversePayments;
+  bool _includeBankDetails = true;
+  bool _hydratedBank = false;
+  final TextEditingController _bankNameCtrl = TextEditingController();
+  final TextEditingController _accountHolderCtrl = TextEditingController();
+  final TextEditingController _ibanCtrl = TextEditingController();
+  final TextEditingController _swiftCtrl = TextEditingController();
+  final List<_LineDraft> _lines = [];
 
   @override
   void initState() {
     super.initState();
-    _customerCtrl = TextEditingController(text: widget.invoice.customerName);
-    _notesCtrl = TextEditingController(text: widget.invoice.notes);
-    _subtotalCtrl = TextEditingController(text: widget.invoice.subtotal.toStringAsFixed(3));
-    _taxCtrl = TextEditingController(text: widget.invoice.taxAmount.toStringAsFixed(3));
-    _totalCtrl = TextEditingController(text: widget.invoice.totalAmount.toStringAsFixed(3));
+    _selectedCustomerMode = widget.invoice.customerId ?? '__WALKIN__';
     _dueDate = widget.invoice.dueDate;
-    _status = widget.invoice.status;
+    _notesCtrl = TextEditingController(text: widget.invoice.notes);
+    _reversePayments = widget.invoice.paidAmount > 0;
+
+    if (widget.invoice.lines.isNotEmpty) {
+      for (final l in widget.invoice.lines) {
+        _lines.add(_LineDraft(
+          description: l.description,
+          qty: l.quantity.toStringAsFixed(l.quantity == l.quantity.roundToDouble() ? 0 : 2),
+          unitPrice: l.unitPrice.toStringAsFixed(3),
+          vatTreatment: l.vatTreatment,
+        ));
+      }
+    } else {
+      _lines.add(_LineDraft(
+        description: 'Commercial Consulting & Services',
+        qty: '1',
+        unitPrice: widget.invoice.subtotal.toStringAsFixed(3),
+      ));
+    }
   }
 
-  void _recalculate() {
-    final sub = double.tryParse(_subtotalCtrl.text) ?? widget.invoice.subtotal;
-    final tax = sub * 0.10;
-    final total = sub + tax;
-    _taxCtrl.text = tax.toStringAsFixed(3);
-    _totalCtrl.text = total.toStringAsFixed(3);
-    setState(() {});
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_hydratedBank) {
+      _hydratedBank = true;
+      final company = ApexScope.of(context).authService.currentCompany;
+      final invSettings = company?.invoiceSettings ?? {};
+      final bank = invSettings['bankDetails'] is Map ? (invSettings['bankDetails'] as Map) : {};
+      _bankNameCtrl.text = bank['bankName']?.toString() ?? 'Apex Commercial Bank';
+      _accountHolderCtrl.text = bank['accountHolder']?.toString() ??
+          (company != null && company.legalName.isNotEmpty ? company.legalName : (company?.name ?? ''));
+      _ibanCtrl.text = bank['iban']?.toString() ?? 'BH00APEX00001234567890';
+      _swiftCtrl.text = bank['swift']?.toString() ?? 'APEXBHBM';
+    }
   }
 
   @override
   void dispose() {
-    _customerCtrl.dispose();
     _notesCtrl.dispose();
-    _subtotalCtrl.dispose();
-    _taxCtrl.dispose();
-    _totalCtrl.dispose();
+    _bankNameCtrl.dispose();
+    _accountHolderCtrl.dispose();
+    _ibanCtrl.dispose();
+    _swiftCtrl.dispose();
+    for (final l in _lines) {
+      l.dispose();
+    }
     super.dispose();
+  }
+
+  void _addLine([_LineDraft? draft]) {
+    setState(() {
+      _lines.add(draft ?? _LineDraft());
+    });
+  }
+
+  void _removeLine(int index) {
+    if (_lines.length <= 1) return;
+    setState(() {
+      final removed = _lines.removeAt(index);
+      removed.dispose();
+    });
+  }
+
+  double get _subtotal => _lines.fold(0.0, (sum, l) => sum + l.netAmount);
+  double get _vatTotal => _lines.fold(0.0, (sum, l) => sum + l.vatAmount);
+  double get _totalAmount => _subtotal + _vatTotal;
+
+  void _save() {
+    final validLines = _lines
+        .where((l) => l.descriptionCtrl.text.trim().isNotEmpty && l.unitPrice > 0)
+        .toList();
+
+    if (validLines.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please add at least one line item with a price.'), backgroundColor: AppColors.danger),
+      );
+      return;
+    }
+
+    String fullNotes = _notesCtrl.text.trim();
+    if (_includeBankDetails) {
+      final bankParts = <String>[];
+      if (_bankNameCtrl.text.trim().isNotEmpty) bankParts.add('Bank: ${_bankNameCtrl.text.trim()}');
+      if (_accountHolderCtrl.text.trim().isNotEmpty) bankParts.add('Beneficiary: ${_accountHolderCtrl.text.trim()}');
+      if (_ibanCtrl.text.trim().isNotEmpty) bankParts.add('IBAN: ${_ibanCtrl.text.trim()}');
+      if (_swiftCtrl.text.trim().isNotEmpty) bankParts.add('SWIFT: ${_swiftCtrl.text.trim()}');
+      if (bankParts.isNotEmpty) {
+        final bText = 'Wire Details: ${bankParts.join(' • ')}';
+        if (!fullNotes.contains(bText)) {
+          fullNotes = fullNotes.isEmpty ? bText : '$fullNotes\n$bText';
+        }
+      }
+    }
+
+    widget.onInvoiceUpdated({
+      'customerId': _selectedCustomerMode == '__WALKIN__' ? null : _selectedCustomerMode,
+      'dueDate': _dueDate.toUtc().toIso8601String(),
+      'notes': fullNotes,
+      'reversePayments': _reversePayments,
+      'lines': validLines
+          .map((l) => {
+                'description': l.descriptionCtrl.text.trim(),
+                'quantity': l.quantity,
+                'unitPrice': l.unitPrice,
+                'taxRate': l.vatAmount > 0 ? 0.10 : 0.0,
+              })
+          .toList(),
+    });
+    Navigator.pop(context);
   }
 
   @override
   Widget build(BuildContext context) {
+    final customers = ApexScope.of(context).apexStore.customers;
     return Dialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 580, maxHeight: 720),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      child: Container(
+        width: 860,
+        constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.92),
         child: Column(
           children: [
             // Header
@@ -1825,7 +2220,7 @@ class _EditInvoiceModalState extends State<_EditInvoiceModal> {
               padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
               decoration: const BoxDecoration(
                 color: AppColors.surface,
-                borderRadius: BorderRadius.vertical(top: Radius.circular(12)),
+                borderRadius: BorderRadius.vertical(top: Radius.circular(10)),
                 border: Border(bottom: BorderSide(color: AppColors.border)),
               ),
               child: Row(
@@ -1833,9 +2228,9 @@ class _EditInvoiceModalState extends State<_EditInvoiceModal> {
                 children: [
                   Row(
                     children: [
-                      const Icon(Icons.edit_note, color: AppColors.primaryAccent),
-                      const SizedBox(width: 8),
-                      Text('Edit Invoice Details', style: AppTypography.cardHeading),
+                      const Icon(Icons.edit_note, color: AppColors.primaryAccent, size: 24),
+                      const SizedBox(width: 10),
+                      Text('Edit Invoice: ${widget.invoice.invoiceNumber}', style: AppTypography.sectionHeading),
                     ],
                   ),
                   IconButton(
@@ -1846,61 +2241,69 @@ class _EditInvoiceModalState extends State<_EditInvoiceModal> {
               ),
             ),
 
-            // Form
-            Expanded(
+            // Scrollable Content
+            Flexible(
               child: SingleChildScrollView(
                 padding: const EdgeInsets.all(24),
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    // Invoice Code / Number (Read-Only)
-                    Text('Invoice Number (Permanent / Gapless Code)', style: AppTypography.metadata),
-                    const SizedBox(height: 6),
-                    TextField(
-                      controller: TextEditingController(text: widget.invoice.invoiceNumber),
-                      enabled: false,
-                      decoration: InputDecoration(
-                        filled: true,
-                        fillColor: AppColors.surfaceSubtle,
-                        suffixIcon: const Icon(Icons.lock_outline, size: 18, color: AppColors.secondaryText),
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                    if (widget.invoice.paidAmount > 0) ...[
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: AppColors.warning.withOpacity(0.1),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: AppColors.warning.withOpacity(0.3)),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.info_outline, color: AppColors.warning, size: 20),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                'This invoice has payments recorded (BHD ${widget.invoice.paidAmount.toStringAsFixed(3)}). '
+                                'Checking the box below reverses the payment journals to re-open the invoice balance for line editing.',
+                                style: AppTypography.metadata.copyWith(color: const Color(0xFF92400E)),
+                              ),
+                            ),
+                            Checkbox(
+                              value: _reversePayments,
+                              onChanged: (v) => setState(() => _reversePayments = v ?? false),
+                            ),
+                            const Text('Reverse Payments', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12)),
+                          ],
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 16),
+                      const SizedBox(height: 16),
+                    ],
 
-                    // Customer Name
-                    Text('Customer Name *', style: AppTypography.metadata),
-                    const SizedBox(height: 6),
-                    TextField(
-                      controller: _customerCtrl,
-                      decoration: InputDecoration(
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                        hintText: 'Client / Company Name',
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-
-                    // Status & Due Date
+                    // Customer & Due Date Row
                     Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Expanded(
+                          flex: 2,
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text('Status', style: AppTypography.metadata),
+                              Text('Customer / Client', style: AppTypography.tableHeader),
                               const SizedBox(height: 6),
                               DropdownButtonFormField<String>(
-                                value: _status,
-                                decoration: InputDecoration(border: OutlineInputBorder(borderRadius: BorderRadius.circular(8))),
-                                items: const [
-                                  DropdownMenuItem(value: 'Draft', child: Text('Draft')),
-                                  DropdownMenuItem(value: 'Issued', child: Text('Issued')),
-                                  DropdownMenuItem(value: 'Paid', child: Text('Paid')),
-                                  DropdownMenuItem(value: 'Overdue', child: Text('Overdue')),
-                                  DropdownMenuItem(value: 'Partially Paid', child: Text('Partially Paid')),
+                                initialValue: _selectedCustomerMode,
+                                decoration: const InputDecoration(contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12)),
+                                items: [
+                                  const DropdownMenuItem(
+                                    value: '__WALKIN__',
+                                    child: Text('Walk-in Customer (No profile)'),
+                                  ),
+                                  ...customers.map((c) => DropdownMenuItem(
+                                        value: c.id,
+                                        child: Text('${c.name} (${c.categoryDisplayLabel})', style: AppTypography.body),
+                                      )),
                                 ],
-                                onChanged: (v) {
-                                  if (v != null) setState(() => _status = v);
+                                onChanged: (val) {
+                                  if (val != null) setState(() => _selectedCustomerMode = val);
                                 },
                               ),
                             ],
@@ -1911,31 +2314,25 @@ class _EditInvoiceModalState extends State<_EditInvoiceModal> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text('Due Date', style: AppTypography.metadata),
+                              Text('Payment Due Date', style: AppTypography.tableHeader),
                               const SizedBox(height: 6),
                               InkWell(
                                 onTap: () async {
-                                  final d = await showDatePicker(
+                                  final picked = await showDatePicker(
                                     context: context,
                                     initialDate: _dueDate,
-                                    firstDate: DateTime(2024),
-                                    lastDate: DateTime(2030),
+                                    firstDate: DateTime(2020),
+                                    lastDate: DateTime(2035),
                                   );
-                                  if (d != null) setState(() => _dueDate = d);
+                                  if (picked != null) setState(() => _dueDate = picked);
                                 },
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 15),
-                                  decoration: BoxDecoration(
-                                    border: Border.all(color: AppColors.border),
-                                    borderRadius: BorderRadius.circular(8),
+                                child: InputDecorator(
+                                  decoration: const InputDecoration(
+                                    contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                                    suffixIcon: Icon(Icons.event_available, size: 16),
                                   ),
-                                  child: Row(
-                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                    children: [
-                                      Text('${_dueDate.year}-${_dueDate.month.toString().padLeft(2, '0')}-${_dueDate.day.toString().padLeft(2, '0')}'),
-                                      const Icon(Icons.calendar_today, size: 16, color: AppColors.secondaryText),
-                                    ],
-                                  ),
+                                  child: Text(
+                                    '${_dueDate.year}-${_dueDate.month.toString().padLeft(2, '0')}-${_dueDate.day.toString().padLeft(2, '0')}'),
                                 ),
                               ),
                             ],
@@ -1943,78 +2340,276 @@ class _EditInvoiceModalState extends State<_EditInvoiceModal> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 16),
 
-                    // Subtotal, Tax, Total
+                    const SizedBox(height: 20),
+
+                    // Table Header for Lines
                     Row(
                       children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text('Subtotal (BHD)', style: AppTypography.metadata),
-                              const SizedBox(height: 6),
-                              TextField(
-                                controller: _subtotalCtrl,
+                        const Icon(Icons.format_list_bulleted, size: 18, color: AppColors.primaryAccent),
+                        const SizedBox(width: 6),
+                        Text('Line Items', style: AppTypography.cardHeading),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: AppColors.surfaceSubtle,
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: AppColors.border),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(flex: 3, child: Text('DESCRIPTION', style: AppTypography.tableHeader)),
+                          const SizedBox(width: 8),
+                          SizedBox(width: 70, child: Text('QTY', style: AppTypography.tableHeader)),
+                          const SizedBox(width: 8),
+                          SizedBox(width: 90, child: Text('PRICE (BHD)', style: AppTypography.tableHeader)),
+                          const SizedBox(width: 8),
+                          SizedBox(width: 110, child: Text('TAX (VAT)', style: AppTypography.tableHeader)),
+                          const SizedBox(width: 8),
+                          SizedBox(width: 100, child: Text('TOTAL (BHD)', textAlign: TextAlign.right, style: AppTypography.tableHeader)),
+                          const SizedBox(width: 44),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+
+                    ..._lines.asMap().entries.map((entry) {
+                      final idx = entry.key;
+                      final line = entry.value;
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              flex: 3,
+                              child: TextField(
+                                controller: line.descriptionCtrl,
+                                style: AppTypography.body,
+                                decoration: const InputDecoration(isDense: true, hintText: 'Item name / description'),
+                                onChanged: (_) => setState(() {}),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            SizedBox(
+                              width: 70,
+                              child: TextField(
+                                controller: line.qtyCtrl,
                                 keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                onChanged: (_) => _recalculate(),
-                                decoration: InputDecoration(border: OutlineInputBorder(borderRadius: BorderRadius.circular(8))),
+                                style: AppTypography.body,
+                                decoration: const InputDecoration(isDense: true),
+                                onChanged: (_) => setState(() {}),
                               ),
-                            ],
-                          ),
+                            ),
+                            const SizedBox(width: 8),
+                            SizedBox(
+                              width: 90,
+                              child: TextField(
+                                controller: line.priceCtrl,
+                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                style: AppTypography.body,
+                                decoration: const InputDecoration(isDense: true),
+                                onChanged: (_) => setState(() {}),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            SizedBox(
+                              width: 110,
+                              child: DropdownButtonFormField<String>(
+                                value: line.vatTreatment,
+                                decoration: const InputDecoration(isDense: true, contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8)),
+                                items: const [
+                                  DropdownMenuItem(value: 'standard', child: Text('Standard 10%')),
+                                  DropdownMenuItem(value: 'zero', child: Text('Zero 0%')),
+                                  DropdownMenuItem(value: 'exempt', child: Text('Exempt 0%')),
+                                ],
+                                onChanged: (val) {
+                                  if (val != null) setState(() => line.vatTreatment = val);
+                                },
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            SizedBox(
+                              width: 100,
+                              child: Text(
+                                CurrencyFormatter.formatBHD(line.lineTotal, includeSymbol: false),
+                                textAlign: TextAlign.right,
+                                style: AppTypography.financialTableAmount.copyWith(fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            SizedBox(
+                              width: 36,
+                              child: IconButton(
+                                icon: const Icon(Icons.close, size: 18),
+                                color: _lines.length > 1 ? AppColors.danger : AppColors.mutedText,
+                                onPressed: _lines.length > 1 ? () => _removeLine(idx) : null,
+                              ),
+                            ),
+                          ],
                         ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text('Tax (10%)', style: AppTypography.metadata),
-                              const SizedBox(height: 6),
-                              TextField(
-                                controller: _taxCtrl,
-                                enabled: false,
-                                decoration: InputDecoration(
-                                  filled: true,
-                                  fillColor: AppColors.surfaceSubtle,
-                                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text('Total (BHD)', style: AppTypography.metadata),
-                              const SizedBox(height: 6),
-                              TextField(
-                                controller: _totalCtrl,
-                                enabled: false,
-                                decoration: InputDecoration(
-                                  filled: true,
-                                  fillColor: AppColors.surfaceSubtle,
-                                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                                ),
-                              ),
-                            ],
-                          ),
+                      );
+                    }),
+
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed: () => _addLine(),
+                          icon: const Icon(Icons.add, size: 16),
+                          label: const Text('Add Line Item'),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 16),
 
-                    // Notes
-                    Text('Notes / Memo', style: AppTypography.metadata),
-                    const SizedBox(height: 6),
-                    TextField(
-                      controller: _notesCtrl,
-                      maxLines: 2,
-                      decoration: InputDecoration(
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                        hintText: 'Optional payment notes or comments',
-                      ),
+                    const SizedBox(height: 20),
+
+                    // Notes & Bank Details Bottom
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          flex: 3,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('Notes on the Invoice', style: AppTypography.tableHeader),
+                              const SizedBox(height: 6),
+                              TextField(
+                                controller: _notesCtrl,
+                                maxLines: 3,
+                                style: AppTypography.body,
+                                decoration: const InputDecoration(
+                                  hintText: 'e.g. Terms or remarks',
+                                  contentPadding: EdgeInsets.all(12),
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                              Container(
+                                padding: const EdgeInsets.all(12),
+                                decoration: BoxDecoration(
+                                  color: AppColors.surfaceSubtle,
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(color: AppColors.border),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            const Icon(Icons.account_balance_outlined, size: 16, color: AppColors.primaryAccent),
+                                            const SizedBox(width: 6),
+                                            Text('Bank Wire Details (This Invoice)',
+                                                style: AppTypography.cardHeading.copyWith(fontSize: 12)),
+                                          ],
+                                        ),
+                                        Row(
+                                          children: [
+                                            const Text('Include on Invoice', style: TextStyle(fontSize: 11, color: AppColors.secondaryText)),
+                                            Checkbox(
+                                              value: _includeBankDetails,
+                                              onChanged: (v) => setState(() => _includeBankDetails = v ?? true),
+                                            ),
+                                          ],
+                                        ),
+                                      ],
+                                    ),
+                                    if (_includeBankDetails) ...[
+                                      const SizedBox(height: 8),
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                            child: TextField(
+                                              controller: _bankNameCtrl,
+                                              decoration: const InputDecoration(labelText: 'Bank Name', isDense: true),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: TextField(
+                                              controller: _accountHolderCtrl,
+                                              decoration: const InputDecoration(labelText: 'Beneficiary Name', isDense: true),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 8),
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                            flex: 2,
+                                            child: TextField(
+                                              controller: _ibanCtrl,
+                                              decoration: const InputDecoration(labelText: 'IBAN Number', isDense: true),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: TextField(
+                                              controller: _swiftCtrl,
+                                              decoration: const InputDecoration(labelText: 'SWIFT Code', isDense: true),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 24),
+                        // Live Summary Box
+                        Expanded(
+                          flex: 2,
+                          child: Container(
+                            padding: const EdgeInsets.all(16),
+                            decoration: BoxDecoration(
+                              color: AppColors.surfaceSubtle,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: AppColors.border),
+                            ),
+                            child: Column(
+                              children: [
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Text('Subtotal (excl. VAT)', style: AppTypography.bodySecondary),
+                                    Text(CurrencyFormatter.formatBHD(_subtotal), style: AppTypography.financialTableAmount),
+                                  ],
+                                ),
+                                const SizedBox(height: 8),
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Text('VAT (10% Standard)', style: AppTypography.bodySecondary),
+                                    Text(CurrencyFormatter.formatBHD(_vatTotal), style: AppTypography.financialTableAmount),
+                                  ],
+                                ),
+                                const SizedBox(height: 10),
+                                const Divider(height: 1, color: AppColors.border),
+                                const SizedBox(height: 10),
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Text('Total (BHD)', style: AppTypography.cardHeading),
+                                    Text(CurrencyFormatter.formatBHD(_totalAmount),
+                                        style: AppTypography.financialMetricMedium.copyWith(color: AppColors.primaryAccent)),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
@@ -2026,7 +2621,7 @@ class _EditInvoiceModalState extends State<_EditInvoiceModal> {
               padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
               decoration: const BoxDecoration(
                 color: AppColors.surface,
-                borderRadius: BorderRadius.vertical(bottom: Radius.circular(12)),
+                borderRadius: BorderRadius.vertical(bottom: Radius.circular(10)),
                 border: Border(top: BorderSide(color: AppColors.border)),
               ),
               child: Row(
@@ -2037,26 +2632,10 @@ class _EditInvoiceModalState extends State<_EditInvoiceModal> {
                     child: const Text('Cancel'),
                   ),
                   const SizedBox(width: 12),
-                  ElevatedButton(
-                    onPressed: () {
-                      final name = _customerCtrl.text.trim();
-                      if (name.isEmpty) return;
-                      final sub = double.tryParse(_subtotalCtrl.text) ?? widget.invoice.subtotal;
-                      final tax = double.tryParse(_taxCtrl.text) ?? (sub * 0.10);
-                      final total = double.tryParse(_totalCtrl.text) ?? (sub + tax);
-
-                      widget.onSaved(
-                        name,
-                        _dueDate,
-                        sub,
-                        tax,
-                        total,
-                        _status,
-                        _notesCtrl.text.trim(),
-                      );
-                      Navigator.pop(context);
-                    },
-                    child: const Text('Save Changes'),
+                  ElevatedButton.icon(
+                    onPressed: _save,
+                    icon: const Icon(Icons.save_outlined, size: 16),
+                    label: const Text('Save Changes & Re-Balance'),
                   ),
                 ],
               ),

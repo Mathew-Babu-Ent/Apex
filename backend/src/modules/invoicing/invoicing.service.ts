@@ -7,10 +7,12 @@ import { assertTenantOwned } from '../../core/security/security.middleware.js';
 import { JournalService } from '../accounting/journal.service.js';
 import { TransactionEngine } from '../transactions/transaction.engine.js';
 import {
+  CancelInvoiceInput,
   CreateCustomerInput,
   CreateInvoiceInput,
   CustomerTabTransactionInput,
   UpdateCustomerInput,
+  UpdateInvoiceInput,
   UpdateInvoiceStatusInput,
 } from './invoicing.schemas.js';
 
@@ -914,5 +916,448 @@ export class InvoicingService {
       );
       return { action: input.action, customer: updatedCustomer, journalEntryNumber: je.entryNumber };
     });
+  }
+
+  /**
+   * Cancel an invoice:
+   * - Retains sequential invoiceNumber with status CANCELLED (zero gap in numbering).
+   * - Posts balanced reversing journal entries (DR Revenue, DR VAT, CR AR).
+   * - Restores stock quantities for line items with products.
+   * - Reverses applied payments if any.
+   */
+  static async cancelInvoice(companyId: string, userId: string, invoiceId: string, input?: CancelInvoiceInput) {
+    return rawPrisma.$transaction(async (tx) => {
+      const invoice = await tx.invoice.findFirst({
+        where: { id: invoiceId, companyId },
+        include: { lines: true, customer: true },
+      });
+
+      if (!invoice) {
+        throw new NotFoundError('Invoice', invoiceId);
+      }
+
+      if (invoice.status === 'CANCELLED') {
+        throw new BadRequestError(`Invoice ${invoice.invoiceNumber} is already cancelled.`);
+      }
+
+      const subtotal = new Decimal(invoice.subtotal.toString());
+      const taxTotal = new Decimal(invoice.taxTotal.toString());
+      const total = new Decimal(invoice.total.toString());
+      const amountPaid = new Decimal(invoice.amountPaid.toString());
+      const reason = input?.reason;
+
+      // 1. Reversing Journal Entry for Invoice Creation:
+      // DR 4010 (Sales Revenue), DR 2100 (VAT Output), CR 1200 (Accounts Receivable)
+      const reversalLines: any[] = [];
+      if (subtotal.gt(0)) {
+        reversalLines.push({
+          accountCode: '4010',
+          debit: subtotal,
+          credit: new Decimal(0),
+          description: `Revenue reversal for cancelled invoice ${invoice.invoiceNumber}`,
+        });
+      }
+      if (taxTotal.gt(0)) {
+        reversalLines.push({
+          accountCode: '2100',
+          debit: taxTotal,
+          credit: new Decimal(0),
+          description: `VAT reversal for cancelled invoice ${invoice.invoiceNumber}`,
+        });
+      }
+      reversalLines.push({
+        accountCode: '1200',
+        debit: new Decimal(0),
+        credit: total,
+        description: `AR write-off for cancelled invoice ${invoice.invoiceNumber}`,
+      });
+
+      const invReversalJe = await JournalService.postEntry(
+        {
+          companyId,
+          userId,
+          description: `Cancellation of invoice ${invoice.invoiceNumber}${reason ? ` (${reason})` : ''}`,
+          referenceType: 'INVOICE_CANCELLED',
+          referenceId: invoice.id,
+          lines: reversalLines,
+        },
+        tx
+      );
+
+      // 2. If payments were applied, reverse them:
+      // DR 1200 (AR), CR 1020 (Bank)
+      let paymentReversalJeNumber: string | null = null;
+      if (amountPaid.gt(0)) {
+        const payJe = await JournalService.postEntry(
+          {
+            companyId,
+            userId,
+            description: `Payment refund/reversal for cancelled invoice ${invoice.invoiceNumber}`,
+            referenceType: 'INVOICE_PAYMENT_REVERSED',
+            referenceId: invoice.id,
+            lines: [
+              { accountCode: '1200', debit: amountPaid, credit: new Decimal(0), description: `AR restore for payment reversal on ${invoice.invoiceNumber}` },
+              { accountCode: '1020', debit: new Decimal(0), credit: amountPaid, description: `Bank refund for cancelled invoice ${invoice.invoiceNumber}` },
+            ],
+          },
+          tx
+        );
+        paymentReversalJeNumber = payJe.entryNumber;
+      }
+
+      // 3. Restore inventory for any products attached to invoice lines
+      for (const line of invoice.lines) {
+        if (line.productId) {
+          await tx.product.update({
+            where: { id: line.productId },
+            data: { stockQuantity: { increment: line.quantity } },
+          });
+        }
+      }
+
+      // 4. Update Invoice status to CANCELLED and zero out amountPaid
+      const updated = await tx.invoice.update({
+        where: { id: invoiceId },
+        data: {
+          status: 'CANCELLED',
+          amountPaid: 0,
+          notes: invoice.notes
+            ? `${invoice.notes}\n[Cancelled: ${reason ?? 'User correction'}]`
+            : `[Cancelled: ${reason ?? 'User correction'}]`,
+        },
+        include: {
+          customer: true,
+          lines: true,
+        },
+      });
+
+      // 5. Audit log
+      await tx.auditLog.create({
+        data: {
+          companyId,
+          userId,
+          action: 'INVOICE_CANCELLED',
+          entityType: 'Invoice',
+          entityId: invoice.id,
+          previousState: { status: invoice.status, total: invoice.total.toString(), amountPaid: invoice.amountPaid.toString() },
+          newState: { status: 'CANCELLED', reason, reversalJournal: invReversalJe.entryNumber, paymentReversalJournal: paymentReversalJeNumber },
+        },
+      });
+
+      return {
+        ...updated,
+        reversalJournalNumber: invReversalJe.entryNumber,
+        paymentReversalJournalNumber: paymentReversalJeNumber,
+      };
+    });
+  }
+
+  /**
+   * Edit an existing invoice:
+   * - Recalculates subtotal, taxTotal, total with BHDDecimal.
+   * - Adjusts stock levels for changed product quantities.
+   * - Posts balanced ledger adjustment for delta difference.
+   * - Supports reversing payments on edit if user chose that option.
+   */
+  static async updateInvoice(companyId: string, userId: string, invoiceId: string, input: UpdateInvoiceInput) {
+    return rawPrisma.$transaction(async (tx) => {
+      const existing = await tx.invoice.findFirst({
+        where: { id: invoiceId, companyId },
+        include: { lines: true, customer: true },
+      });
+
+      if (!existing) {
+        throw new NotFoundError('Invoice', invoiceId);
+      }
+
+      if (existing.status === 'CANCELLED') {
+        throw new BadRequestError(`Cancelled invoice ${existing.invoiceNumber} cannot be edited.`);
+      }
+
+      let newCustomerId = existing.customerId;
+      if (input.customerId !== undefined) {
+        if (input.customerId) {
+          const cust = await tx.customer.findFirst({ where: { id: input.customerId, companyId } });
+          if (!cust) throw new NotFoundError('Customer', input.customerId);
+          newCustomerId = cust.id;
+        } else {
+          newCustomerId = null;
+        }
+      }
+
+      let subtotal = new Decimal(existing.subtotal.toString());
+      let taxTotal = new Decimal(existing.taxTotal.toString());
+      let grandTotal = new Decimal(existing.total.toString());
+      const prevPaid = new Decimal(existing.amountPaid.toString());
+      let amountPaid = prevPaid;
+
+      // If user selected reversePayments:
+      let paymentReversalJeNumber: string | null = null;
+      if (input.reversePayments && prevPaid.gt(0)) {
+        const payJe = await JournalService.postEntry(
+          {
+            companyId,
+            userId,
+            description: `Payment reversed during invoice ${existing.invoiceNumber} modification`,
+            referenceType: 'INVOICE_PAYMENT_REVERSED',
+            referenceId: existing.id,
+            lines: [
+              { accountCode: '1200', debit: prevPaid, credit: new Decimal(0), description: `AR restore for payment reversal on ${existing.invoiceNumber}` },
+              { accountCode: '1020', debit: new Decimal(0), credit: prevPaid, description: `Bank refund for edited invoice ${existing.invoiceNumber}` },
+            ],
+          },
+          tx
+        );
+        paymentReversalJeNumber = payJe.entryNumber;
+        amountPaid = new Decimal(0);
+      }
+
+      if (input.lines && input.lines.length > 0) {
+        // Restore stock for old lines
+        for (const oldLine of existing.lines) {
+          if (oldLine.productId) {
+            await tx.product.update({
+              where: { id: oldLine.productId },
+              data: { stockQuantity: { increment: oldLine.quantity } },
+            });
+          }
+        }
+
+        // Delete old lines
+        await tx.invoiceLine.deleteMany({ where: { invoiceId } });
+
+        // Calculate new totals
+        subtotal = new Decimal(0);
+        taxTotal = new Decimal(0);
+        const newLinesData: any[] = [];
+
+        for (const l of input.lines) {
+          const qty = new Decimal(l.quantity);
+          const price = new Decimal(l.unitPrice);
+          const taxRate = new Decimal(l.taxRate ?? 0.10);
+          const lineSub = BHDDecimal.roundBHD(qty.mul(price));
+          const lineTax = BHDDecimal.roundBHD(lineSub.mul(taxRate));
+          const lineTot = lineSub.add(lineTax);
+
+          subtotal = subtotal.add(lineSub);
+          taxTotal = taxTotal.add(lineTax);
+
+          newLinesData.push({
+            invoiceId,
+            productId: l.productId,
+            description: l.description,
+            quantity: l.quantity,
+            unitPrice: l.unitPrice,
+            taxRate: l.taxRate ?? 0.10,
+            taxAmount: lineTax.toNumber(),
+            total: lineTot.toNumber(),
+          });
+
+          // Deduct stock for new product line
+          if (l.productId) {
+            await tx.product.update({
+              where: { id: l.productId },
+              data: { stockQuantity: { decrement: l.quantity } },
+            });
+          }
+        }
+
+        grandTotal = subtotal.add(taxTotal);
+        await tx.invoiceLine.createMany({ data: newLinesData });
+
+        // Post balancing journal entry for the difference between old and new
+        const oldTotal = new Decimal(existing.total.toString());
+        const oldSubtotal = new Decimal(existing.subtotal.toString());
+        const oldTax = new Decimal(existing.taxTotal.toString());
+
+        const deltaTotal = BHDDecimal.roundBHD(grandTotal.sub(oldTotal));
+        const deltaSub = BHDDecimal.roundBHD(subtotal.sub(oldSubtotal));
+        const deltaTax = BHDDecimal.roundBHD(taxTotal.sub(oldTax));
+
+        if (!deltaTotal.isZero()) {
+          const adjLines: any[] = [];
+          if (deltaTotal.gt(0)) {
+            adjLines.push({ accountCode: '1200', debit: deltaTotal, credit: new Decimal(0), description: `AR increase for edited ${existing.invoiceNumber}` });
+            if (deltaSub.gt(0)) adjLines.push({ accountCode: '4010', debit: new Decimal(0), credit: deltaSub, description: `Revenue increase for edited ${existing.invoiceNumber}` });
+            if (deltaTax.gt(0)) adjLines.push({ accountCode: '2100', debit: new Decimal(0), credit: deltaTax, description: `VAT output increase for edited ${existing.invoiceNumber}` });
+          } else {
+            const absTotal = deltaTotal.abs();
+            const absSub = deltaSub.abs();
+            const absTax = deltaTax.abs();
+            if (absSub.gt(0)) adjLines.push({ accountCode: '4010', debit: absSub, credit: new Decimal(0), description: `Revenue reduction for edited ${existing.invoiceNumber}` });
+            if (absTax.gt(0)) adjLines.push({ accountCode: '2100', debit: absTax, credit: new Decimal(0), description: `VAT reduction for edited ${existing.invoiceNumber}` });
+            adjLines.push({ accountCode: '1200', debit: new Decimal(0), credit: absTotal, description: `AR reduction for edited ${existing.invoiceNumber}` });
+          }
+
+          await JournalService.postEntry(
+            {
+              companyId,
+              userId,
+              description: `Correction adjustment for invoice ${existing.invoiceNumber}`,
+              referenceType: 'INVOICE_EDITED',
+              referenceId: existing.id,
+              lines: adjLines,
+            },
+            tx
+          );
+        }
+      }
+
+      // Recompute status based on amountPaid vs grandTotal
+      let nextStatus = existing.status;
+      if (amountPaid.greaterThanOrEqualTo(grandTotal) && grandTotal.gt(0)) {
+        nextStatus = 'PAID';
+      } else if (amountPaid.gt(0)) {
+        nextStatus = 'PARTIALLY_PAID';
+      } else {
+        nextStatus = 'ISSUED';
+      }
+
+      const updated = await tx.invoice.update({
+        where: { id: invoiceId },
+        data: {
+          customerId: newCustomerId,
+          dueDate: input.dueDate ? new Date(input.dueDate) : undefined,
+          subtotal: subtotal.toNumber(),
+          taxTotal: taxTotal.toNumber(),
+          total: grandTotal.toNumber(),
+          amountPaid: amountPaid.toNumber(),
+          status: nextStatus,
+          notes: input.notes !== undefined ? input.notes : existing.notes,
+        },
+        include: {
+          customer: true,
+          lines: true,
+        },
+      });
+
+      return {
+        ...updated,
+        paymentReversalJournalNumber: paymentReversalJeNumber,
+      };
+    });
+  }
+
+  /**
+   * Customer Statement of Accounts (SOA):
+   * Computes opening balance before startDate, chronological debit/credit rows,
+   * running balance, and closing balance.
+   */
+  static async getCustomerStatement(
+    companyId: string,
+    customerId: string,
+    startDate?: string,
+    endDate?: string
+  ) {
+    const customer = await rawPrisma.customer.findFirst({
+      where: { id: customerId, companyId },
+    });
+    if (!customer) throw new NotFoundError('Customer', customerId);
+
+    const start = startDate ? new Date(startDate) : new Date(0);
+    const end = endDate ? new Date(endDate) : new Date('2099-12-31');
+
+    // 1. Prior invoices and payments before start date to calculate opening balance
+    const priorInvoices = await rawPrisma.invoice.findMany({
+      where: {
+        companyId,
+        customerId,
+        status: { not: 'CANCELLED' },
+        issueDate: { lt: start },
+      },
+      select: { total: true, amountPaid: true },
+    });
+
+    let openingBalance = new Decimal(0);
+    for (const inv of priorInvoices) {
+      const tot = new Decimal(inv.total.toString());
+      const paid = new Decimal(inv.amountPaid.toString());
+      openingBalance = openingBalance.add(tot.sub(paid));
+    }
+
+    // 2. Fetch period invoices
+    const periodInvoices = await rawPrisma.invoice.findMany({
+      where: {
+        companyId,
+        customerId,
+        issueDate: { gte: start, lte: end },
+      },
+      include: { lines: true },
+      orderBy: { issueDate: 'asc' },
+    });
+
+    let runningBalance = openingBalance;
+    let totalInvoiced = new Decimal(0);
+    let totalPaid = new Decimal(0);
+
+    const transactions: any[] = [];
+
+    for (const inv of periodInvoices) {
+      const invTotal = new Decimal(inv.total.toString());
+      const invPaid = new Decimal(inv.amountPaid.toString());
+
+      if (inv.status === 'CANCELLED') {
+        transactions.push({
+          date: inv.issueDate.toISOString(),
+          type: 'INVOICE_CANCELLED',
+          reference: inv.invoiceNumber,
+          description: `Invoice ${inv.invoiceNumber} (Cancelled)`,
+          debit: 0,
+          credit: 0,
+          runningBalance: BHDDecimal.roundBHD(runningBalance).toNumber(),
+          status: 'CANCELLED',
+        });
+      } else {
+        runningBalance = runningBalance.add(invTotal);
+        totalInvoiced = totalInvoiced.add(invTotal);
+        transactions.push({
+          date: inv.issueDate.toISOString(),
+          type: 'INVOICE',
+          reference: inv.invoiceNumber,
+          description: `Tax Invoice ${inv.invoiceNumber}`,
+          debit: BHDDecimal.roundBHD(invTotal).toNumber(),
+          credit: 0,
+          runningBalance: BHDDecimal.roundBHD(runningBalance).toNumber(),
+          status: inv.status,
+        });
+
+        if (invPaid.gt(0)) {
+          runningBalance = runningBalance.sub(invPaid);
+          totalPaid = totalPaid.add(invPaid);
+          transactions.push({
+            date: inv.issueDate.toISOString(),
+            type: 'PAYMENT',
+            reference: `PAY-${inv.invoiceNumber}`,
+            description: `Payment received for ${inv.invoiceNumber}`,
+            debit: 0,
+            credit: BHDDecimal.roundBHD(invPaid).toNumber(),
+            runningBalance: BHDDecimal.roundBHD(runningBalance).toNumber(),
+            status: 'COMPLETED',
+          });
+        }
+      }
+    }
+
+    return {
+      customer: {
+        id: customer.id,
+        name: customer.name,
+        category: customer.category,
+        phone: customer.phone,
+        email: customer.email,
+        crNumber: customer.crNumber,
+        vatNumber: customer.vatNumber,
+        address: customer.address,
+      },
+      period: {
+        startDate: startDate ?? null,
+        endDate: endDate ?? null,
+      },
+      openingBalance: BHDDecimal.roundBHD(openingBalance).toNumber(),
+      totalInvoiced: BHDDecimal.roundBHD(totalInvoiced).toNumber(),
+      totalPaid: BHDDecimal.roundBHD(totalPaid).toNumber(),
+      closingBalance: BHDDecimal.roundBHD(runningBalance).toNumber(),
+      transactions,
+    };
   }
 }

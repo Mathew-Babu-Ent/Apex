@@ -6,6 +6,8 @@ import '../../core/theme/app_typography.dart';
 import '../../core/utils/currency_formatter.dart';
 import '../../core/widgets/app_card.dart';
 import '../../core/widgets/status_badge.dart';
+import '../../core/sync/data_refresh_notifier.dart';
+import '../../widgets/journal_entry_detail_modal.dart';
 
 /// Journal Entries Screen adhering to updated V1.1 specifications.
 /// Supports manual double-entry posting, inline editing with audit snapshots,
@@ -22,7 +24,24 @@ class JournalEntriesScreen extends StatefulWidget {
 class _JournalEntriesScreenState extends State<JournalEntriesScreen> {
   String _searchQuery = '';
   String _selectedStatus = 'All';
+  String _dateFilter = 'ALL';
   bool _refreshing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    dataRefreshNotifier.addListener(_onDomainRefreshed);
+  }
+
+  @override
+  void dispose() {
+    dataRefreshNotifier.removeListener(_onDomainRefreshed);
+    super.dispose();
+  }
+
+  void _onDomainRefreshed() {
+    if (mounted) setState(() {});
+  }
 
   bool get canViewAudit =>
       ApexScope.of(context).authService.hasPermission('accounting.audit.view');
@@ -293,12 +312,28 @@ class _JournalEntriesScreenState extends State<JournalEntriesScreen> {
     final canEdit = auth.hasPermission('accounting.journal.edit');
     final canReverse = auth.hasPermission('accounting.journal.reverse');
 
+    final now = DateTime.now();
+    DateTime? filterStart;
+    DateTime? filterEnd;
+    if (_dateFilter == 'TODAY') {
+      filterStart = DateTime(now.year, now.month, now.day);
+      filterEnd = DateTime(now.year, now.month, now.day, 23, 59, 59);
+    } else if (_dateFilter == 'THIS_MONTH') {
+      filterStart = DateTime(now.year, now.month, 1);
+      filterEnd = DateTime(now.year, now.month + 1, 0, 23, 59, 59);
+    } else if (_dateFilter == 'THIS_YEAR') {
+      filterStart = DateTime(now.year, 1, 1);
+      filterEnd = DateTime(now.year, 12, 31, 23, 59, 59);
+    }
+
     final filteredEntries = store.journalEntries.where((je) {
       final matchesSearch = je.referenceNumber.toLowerCase().contains(_searchQuery.toLowerCase()) ||
           je.description.toLowerCase().contains(_searchQuery.toLowerCase()) ||
           je.sourceTransaction.toLowerCase().contains(_searchQuery.toLowerCase());
       final matchesStatus = _selectedStatus == 'All' ||
           je.status.toLowerCase() == _selectedStatus.toLowerCase();
+      if (filterStart != null && je.date.isBefore(filterStart)) return false;
+      if (filterEnd != null && je.date.isAfter(filterEnd)) return false;
       return matchesSearch && matchesStatus;
     }).toList();
 
@@ -362,34 +397,55 @@ class _JournalEntriesScreenState extends State<JournalEntriesScreen> {
 
           AppCard(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-            child: Row(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Expanded(
-                  child: TextField(
-                    onChanged: (val) => setState(() => _searchQuery = val),
-                    decoration: const InputDecoration(
-                      hintText: 'Search journal entries by reference number, source, or description...',
-                      prefixIcon: Icon(Icons.search, size: 20, color: AppColors.secondaryText),
-                      contentPadding: EdgeInsets.symmetric(vertical: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        onChanged: (val) => setState(() => _searchQuery = val),
+                        decoration: const InputDecoration(
+                          hintText: 'Search journal entries by reference number, source, or description...',
+                          prefixIcon: Icon(Icons.search, size: 20, color: AppColors.secondaryText),
+                          contentPadding: EdgeInsets.symmetric(vertical: 10),
+                        ),
+                      ),
                     ),
-                  ),
+                    const SizedBox(width: 14),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      decoration: BoxDecoration(color: AppColors.surfaceSubtle, borderRadius: BorderRadius.circular(6), border: Border.all(color: AppColors.border)),
+                      child: DropdownButtonHideUnderline(
+                        child: DropdownButton<String>(
+                          value: _selectedStatus,
+                          style: AppTypography.bodyMedium,
+                          items: ['All', 'Posted', 'Reversed']
+                              .map((s) => DropdownMenuItem(value: s, child: Text('Status: $s')))
+                              .toList(),
+                          onChanged: (val) {
+                            if (val != null) setState(() => _selectedStatus = val);
+                          },
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 14),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  decoration: BoxDecoration(color: AppColors.surfaceSubtle, borderRadius: BorderRadius.circular(6), border: Border.all(color: AppColors.border)),
-                  child: DropdownButtonHideUnderline(
-                    child: DropdownButton<String>(
-                      value: _selectedStatus,
-                      style: AppTypography.bodyMedium,
-                      items: ['All', 'Posted', 'Reversed']
-                          .map((s) => DropdownMenuItem(value: s, child: Text('Status: $s')))
-                          .toList(),
-                      onChanged: (val) {
-                        if (val != null) setState(() => _selectedStatus = val);
-                      },
-                    ),
-                  ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    const Text('Date Filter: ', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 11)),
+                    const SizedBox(width: 6),
+                    _buildDateChip('ALL', 'All Time'),
+                    const SizedBox(width: 6),
+                    _buildDateChip('TODAY', 'Today'),
+                    const SizedBox(width: 6),
+                    _buildDateChip('THIS_MONTH', 'This Month'),
+                    const SizedBox(width: 6),
+                    _buildDateChip('THIS_YEAR', 'This Year'),
+                    const Spacer(),
+                    Text('${filteredEntries.length} entry/entries found', style: AppTypography.metadata),
+                  ],
                 ),
               ],
             ),
@@ -435,10 +491,20 @@ class _JournalEntriesScreenState extends State<JournalEntriesScreen> {
                             spacing: 10,
                             crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                decoration: BoxDecoration(color: AppColors.primaryAccentLight, borderRadius: BorderRadius.circular(4)),
-                                child: Text(je.referenceNumber, style: AppTypography.sectionHeading.copyWith(color: AppColors.primaryAccent, fontSize: 13)),
+                              InkWell(
+                                onTap: () => JournalEntryDetailModal.show(context, entry: je),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                  decoration: BoxDecoration(color: AppColors.primaryAccentLight, borderRadius: BorderRadius.circular(4)),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const Icon(Icons.receipt_long, size: 13, color: AppColors.primaryAccent),
+                                      const SizedBox(width: 4),
+                                      Text(je.referenceNumber, style: AppTypography.sectionHeading.copyWith(color: AppColors.primaryAccent, fontSize: 13, decoration: TextDecoration.underline)),
+                                    ],
+                                  ),
+                                ),
                               ),
                               StatusBadge(
                                 label: je.status,
@@ -537,6 +603,21 @@ class _JournalEntriesScreenState extends State<JournalEntriesScreen> {
             }),
         ],
       ),
+    );
+  }
+
+  Widget _buildDateChip(String key, String label) {
+    final active = _dateFilter == key;
+    return ChoiceChip(
+      label: Text(label, style: TextStyle(fontSize: 10, color: active ? Colors.white : AppColors.primaryText)),
+      selected: active,
+      selectedColor: AppColors.primaryAccent,
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      onSelected: (selected) {
+        if (selected) {
+          setState(() => _dateFilter = key);
+        }
+      },
     );
   }
 }

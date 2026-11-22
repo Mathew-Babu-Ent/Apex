@@ -345,7 +345,7 @@ export const accountingRoutes: FastifyPluginAsync = async (app: FastifyInstance)
     {
       preHandler: [authenticate, requirePermissions('accounting.journal.view')],
       schema: {
-        description: 'List posted journal entries with debits and credits breakdown',
+        description: 'List posted journal entries with debits and credits breakdown, search, and date filters',
         tags: ['Accounting'],
         security: [{ bearerAuth: [] }],
         querystring: {
@@ -353,15 +353,31 @@ export const accountingRoutes: FastifyPluginAsync = async (app: FastifyInstance)
           properties: {
             limit: { type: 'integer', default: 50 },
             offset: { type: 'integer', default: 0 },
+            search: { type: 'string' },
+            startDate: { type: 'string' },
+            endDate: { type: 'string' },
+            status: { type: 'string' },
           },
         },
       },
     },
     async (request, reply) => {
       const companyId = request.tenantContext!.companyId;
-      const { limit, offset } = request.query as { limit?: number; offset?: number };
+      const { limit, offset, search, startDate, endDate, status } = request.query as {
+        limit?: number;
+        offset?: number;
+        search?: string;
+        startDate?: string;
+        endDate?: string;
+        status?: string;
+      };
       const bounded = clampPagination(limit, offset);
-      const result = await JournalService.listEntries(companyId, bounded.limit, bounded.offset);
+      const result = await JournalService.listEntries(companyId, bounded.limit, bounded.offset, {
+        search,
+        startDate: startDate ? new Date(startDate) : undefined,
+        endDate: endDate ? new Date(endDate) : undefined,
+        status,
+      });
       return reply.send(result);
     }
   );

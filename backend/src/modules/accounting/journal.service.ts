@@ -262,10 +262,34 @@ export class JournalService {
   /**
    * List journal entries for a company with pagination and filters.
    */
-  static async listEntries(companyId: string, limit = 50, offset = 0) {
+  static async listEntries(
+    companyId: string,
+    limit = 50,
+    offset = 0,
+    filter?: { search?: string; startDate?: Date; endDate?: Date; status?: string }
+  ) {
+    const where: any = { companyId };
+    if (filter?.status) {
+      where.status = filter.status;
+    }
+    if (filter?.startDate || filter?.endDate) {
+      where.transactionDate = {};
+      if (filter.startDate) where.transactionDate.gte = filter.startDate;
+      if (filter.endDate) where.transactionDate.lte = filter.endDate;
+    }
+    if (filter?.search && filter.search.trim()) {
+      const q = filter.search.trim();
+      where.OR = [
+        { entryNumber: { contains: q, mode: 'insensitive' } },
+        { description: { contains: q, mode: 'insensitive' } },
+        { referenceType: { contains: q, mode: 'insensitive' } },
+        { referenceId: { contains: q, mode: 'insensitive' } },
+      ];
+    }
+
     const [entries, total] = await Promise.all([
       rawPrisma.journalEntry.findMany({
-        where: { companyId },
+        where,
         include: {
           lines: {
             include: {
@@ -293,7 +317,7 @@ export class JournalService {
         take: limit,
         skip: offset,
       }),
-      rawPrisma.journalEntry.count({ where: { companyId } }),
+      rawPrisma.journalEntry.count({ where }),
     ]);
 
     return {

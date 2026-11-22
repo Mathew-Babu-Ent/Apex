@@ -9,6 +9,7 @@ import '../database/local_repository.dart';
 import '../database/outbox_repository.dart';
 import '../models/apex_models.dart';
 import '../network/api_client.dart';
+import '../sync/data_refresh_notifier.dart';
 import '../sync/sync_engine.dart';
 import 'auth_service.dart';
 import 'update_service.dart';
@@ -153,12 +154,18 @@ class ApexStore extends ChangeNotifier {
       final localCusts = await LocalRepository.loadCustomers(companyId);
       final localInvs = await LocalRepository.loadInvoices(companyId);
       final localExps = await LocalRepository.loadExpenses(companyId);
+      final localAccs = await LocalRepository.loadAccounts(companyId);
+      final localJournals = await LocalRepository.loadJournalEntries(companyId);
+      final localPurchases = await LocalRepository.loadPurchases(companyId);
 
       if (localProds.isNotEmpty) products = localProds;
       if (localCats.isNotEmpty) productCategories = localCats;
       if (localCusts.isNotEmpty) customers = localCusts;
       if (localInvs.isNotEmpty) invoices = localInvs;
       if (localExps.isNotEmpty) expenses = localExps;
+      if (localAccs.isNotEmpty) chartOfAccounts = localAccs;
+      if (localJournals.isNotEmpty) journalEntries = localJournals;
+      if (localPurchases.isNotEmpty) purchaseBills = localPurchases;
 
       notifyListeners();
     } catch (e) {
@@ -293,6 +300,15 @@ class ApexStore extends ChangeNotifier {
   }
 
   Future<void> loadAccounting() async {
+    final compId = authService.currentCompany?.id ?? '';
+    if (compId.isNotEmpty && (chartOfAccounts.isEmpty || journalEntries.isEmpty)) {
+      final localAccs = await LocalRepository.loadAccounts(compId);
+      final localJournals = await LocalRepository.loadJournalEntries(compId);
+      if (localAccs.isNotEmpty) chartOfAccounts = localAccs;
+      if (localJournals.isNotEmpty) journalEntries = localJournals;
+      if (localAccs.isNotEmpty || localJournals.isNotEmpty) notifyListeners();
+    }
+
     final results = await Future.wait([
       _safeFetch(() => apiClient.getJson('/api/v1/accounting/accounts')),
       _safeFetch(() => apiClient.getJson('/api/v1/accounting/journals')),
@@ -303,17 +319,20 @@ class ApexStore extends ChangeNotifier {
           .whereType<Map<String, dynamic>>()
           .map(AccountModel.fromJson)
           .toList();
+      if (compId.isNotEmpty) unawaited(LocalRepository.saveAccounts(chartOfAccounts, compId));
     }
     if (results[1]?['entries'] is List) {
       journalEntries = (results[1]!['entries'] as List)
           .whereType<Map<String, dynamic>>()
           .map(JournalEntryModel.fromJson)
           .toList();
+      if (compId.isNotEmpty) unawaited(LocalRepository.saveJournalEntries(journalEntries, compId));
     } else if (results[1]?['journals'] is List) {
       journalEntries = (results[1]!['journals'] as List)
           .whereType<Map<String, dynamic>>()
           .map(JournalEntryModel.fromJson)
           .toList();
+      if (compId.isNotEmpty) unawaited(LocalRepository.saveJournalEntries(journalEntries, compId));
     }
     notifyListeners();
   }
@@ -344,17 +363,36 @@ class ApexStore extends ChangeNotifier {
   }
 
   Future<void> loadPurchases() async {
+    final compId = authService.currentCompany?.id ?? '';
+    if (compId.isNotEmpty && purchaseBills.isEmpty) {
+      final localPurchases = await LocalRepository.loadPurchases(compId);
+      if (localPurchases.isNotEmpty) {
+        purchaseBills = localPurchases;
+        notifyListeners();
+      }
+    }
+
     final res = await _safeFetch(() => apiClient.getJson('/api/v1/purchases'));
     if (res?['bills'] is List) {
       purchaseBills = (res!['bills'] as List)
           .whereType<Map<String, dynamic>>()
           .map(PurchaseBillModel.fromJson)
           .toList();
+      if (compId.isNotEmpty) unawaited(LocalRepository.savePurchases(purchaseBills, compId));
       notifyListeners();
     }
   }
 
   Future<void> loadExpenses() async {
+    final compId = authService.currentCompany?.id ?? '';
+    if (compId.isNotEmpty && expenses.isEmpty) {
+      final localExps = await LocalRepository.loadExpenses(compId);
+      if (localExps.isNotEmpty) {
+        expenses = localExps;
+        notifyListeners();
+      }
+    }
+
     final results = await Future.wait([
       _safeFetch(() => apiClient.getJson('/api/v1/expenses')),
       _safeFetch(() => apiClient.getJson('/api/v1/expenses/categories')),
@@ -366,6 +404,7 @@ class ApexStore extends ChangeNotifier {
           .whereType<Map<String, dynamic>>()
           .map(ExpenseModel.fromJson)
           .toList();
+      if (compId.isNotEmpty) unawaited(LocalRepository.saveExpenses(expenses, compId));
     }
     if (results[1]?['categories'] is List) {
       expenseCategories = (results[1]!['categories'] as List)
@@ -384,7 +423,6 @@ class ApexStore extends ChangeNotifier {
           .map(RecurringExpenseModel.fromJson)
           .toList();
     }
-    final compId = authService.currentCompany?.id ?? '';
     if (compId.isNotEmpty && expenses.isNotEmpty) {
       unawaited(LocalRepository.saveExpenses(expenses, compId));
     }
@@ -1224,9 +1262,81 @@ class ApexStore extends ChangeNotifier {
         'bankAmount': ?bankAmount,
       });
       await Future.wait([loadInvoicingAndCustomers(), loadAccounting(), loadDashboard()]);
+      dataRefreshNotifier.notify(RefreshDomain.invoices);
+      dataRefreshNotifier.notify(RefreshDomain.accounting);
       return (success: true, message: 'Invoice status & ledger accounts updated.');
     } on ApiException catch (e) {
       return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> cancelInvoice(String invoiceId, {String? reason}) async {
+    try {
+      await apiClient.postJson('/api/v1/invoices/$invoiceId/cancel', {
+        if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+      });
+      await Future.wait([loadInvoicingAndCustomers(), loadAccounting(), loadDashboard()]);
+      dataRefreshNotifier.notify(RefreshDomain.invoices);
+      dataRefreshNotifier.notify(RefreshDomain.accounting);
+      return (success: true, message: 'Invoice cancelled. Reversing journals posted & stock returned.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> updateInvoice(String invoiceId, Map<String, dynamic> body) async {
+    try {
+      await apiClient.putJson('/api/v1/invoices/$invoiceId', body);
+      await Future.wait([loadInvoicingAndCustomers(), loadAccounting(), loadDashboard()]);
+      dataRefreshNotifier.notify(RefreshDomain.invoices);
+      dataRefreshNotifier.notify(RefreshDomain.accounting);
+      return (success: true, message: 'Invoice updated and ledger balanced.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<Map<String, dynamic>?> getCustomerStatement(
+    String customerId, {
+    String? startDate,
+    String? endDate,
+  }) async {
+    try {
+      final query = <String, String>{};
+      if (startDate != null && startDate.isNotEmpty) query['startDate'] = startDate;
+      if (endDate != null && endDate.isNotEmpty) query['endDate'] = endDate;
+      final res = await apiClient.getJson('/api/v1/customers/$customerId/statement', query: query);
+      return res;
+    } catch (e) {
+      debugPrint('Statement fetch error: $e');
+      return null;
+    }
+  }
+
+  Future<List<JournalEntryModel>> loadJournalEntriesFiltered({
+    String? search,
+    String? startDate,
+    String? endDate,
+    String? status,
+  }) async {
+    try {
+      final query = <String, String>{};
+      if (search != null && search.trim().isNotEmpty) query['search'] = search.trim();
+      if (startDate != null && startDate.trim().isNotEmpty) query['startDate'] = startDate.trim();
+      if (endDate != null && endDate.trim().isNotEmpty) query['endDate'] = endDate.trim();
+      if (status != null && status.trim().isNotEmpty) query['status'] = status.trim();
+
+      final res = await apiClient.getJson('/api/v1/accounting/journals', query: query);
+      if (res['entries'] is List) {
+        return (res['entries'] as List)
+            .whereType<Map<String, dynamic>>()
+            .map(JournalEntryModel.fromJson)
+            .toList();
+      }
+      return journalEntries;
+    } catch (e) {
+      debugPrint('Filtered journals error: $e');
+      return journalEntries;
     }
   }
 

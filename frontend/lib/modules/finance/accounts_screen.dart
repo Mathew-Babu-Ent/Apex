@@ -6,6 +6,8 @@ import '../../core/theme/app_typography.dart';
 import '../../core/utils/currency_formatter.dart';
 import '../../core/widgets/app_card.dart';
 import '../../core/widgets/status_badge.dart';
+import '../../core/sync/data_refresh_notifier.dart';
+import '../../widgets/journal_entry_detail_modal.dart';
 
 /// Accounts & Ledgers Screen:
 /// - Compact view of all accounts/ledgers with short code badge (e.g. ACC-1010) and live balance.
@@ -26,7 +28,27 @@ class _AccountsLedgerScreenState extends State<AccountsLedgerScreen> {
   String _searchQuery = '';
   String _selectedCategoryTab = 'All';
   String _txSourceFilter = 'All';
+  String _ledgerDateFilter = 'ALL';
+  String _ledgerSearchQuery = '';
   bool _refreshing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    dataRefreshNotifier.addListener(_onDomainRefreshed);
+  }
+
+  @override
+  void dispose() {
+    dataRefreshNotifier.removeListener(_onDomainRefreshed);
+    super.dispose();
+  }
+
+  void _onDomainRefreshed() {
+    if (mounted) {
+      setState(() {});
+    }
+  }
 
   Future<void> _refresh() async {
     if (_refreshing) return;
@@ -475,9 +497,32 @@ class _AccountsLedgerScreenState extends State<AccountsLedgerScreen> {
     final sources = <String>{'All', ...txList.map((t) => t.source)}.toList();
     final effectiveFilter = sources.contains(_txSourceFilter) ? _txSourceFilter : 'All';
 
+    final now = DateTime.now();
+    DateTime? filterStart;
+    DateTime? filterEnd;
+    if (_ledgerDateFilter == 'TODAY') {
+      filterStart = DateTime(now.year, now.month, now.day);
+      filterEnd = DateTime(now.year, now.month, now.day, 23, 59, 59);
+    } else if (_ledgerDateFilter == 'THIS_MONTH') {
+      filterStart = DateTime(now.year, now.month, 1);
+      filterEnd = DateTime(now.year, now.month + 1, 0, 23, 59, 59);
+    } else if (_ledgerDateFilter == 'THIS_YEAR') {
+      filterStart = DateTime(now.year, 1, 1);
+      filterEnd = DateTime(now.year, 12, 31, 23, 59, 59);
+    }
+
     final filteredTxs = txList.where((tx) {
-      if (effectiveFilter == 'All') return true;
-      return tx.source == effectiveFilter;
+      if (effectiveFilter != 'All' && tx.source != effectiveFilter) return false;
+      if (filterStart != null && tx.date.isBefore(filterStart)) return false;
+      if (filterEnd != null && tx.date.isAfter(filterEnd)) return false;
+      if (_ledgerSearchQuery.trim().isNotEmpty) {
+        final q = _ledgerSearchQuery.toLowerCase();
+        final matchesRef = tx.ref.toLowerCase().contains(q);
+        final matchesDesc = tx.desc.toLowerCase().contains(q);
+        final matchesSrc = tx.source.toLowerCase().contains(q);
+        if (!matchesRef && !matchesDesc && !matchesSrc) return false;
+      }
+      return true;
     }).toList();
 
     return SingleChildScrollView(
@@ -564,26 +609,56 @@ class _AccountsLedgerScreenState extends State<AccountsLedgerScreen> {
 
           if (txList.isNotEmpty)
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
               decoration: BoxDecoration(
                 color: AppColors.surface,
                 borderRadius: BorderRadius.circular(8),
                 border: Border.all(color: AppColors.border),
               ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              child: Column(
                 children: [
-                  Text('${filteredTxs.length} posted ledger line(s)', style: AppTypography.metadata),
-                  DropdownButtonHideUnderline(
-                    child: DropdownButton<String>(
-                      value: effectiveFilter,
-                      items: sources
-                          .map((s) => DropdownMenuItem(value: s, child: Text('Source: $s')))
-                          .toList(),
-                      onChanged: (val) {
-                        if (val != null) setState(() => _txSourceFilter = val);
-                      },
-                    ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          onChanged: (val) => setState(() => _ledgerSearchQuery = val),
+                          decoration: const InputDecoration(
+                            hintText: 'Search ledger entries by ref #, description, or source...',
+                            prefixIcon: Icon(Icons.search, size: 18, color: AppColors.secondaryText),
+                            contentPadding: EdgeInsets.symmetric(vertical: 8),
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      DropdownButtonHideUnderline(
+                        child: DropdownButton<String>(
+                          value: effectiveFilter,
+                          items: sources
+                              .map((s) => DropdownMenuItem(value: s, child: Text('Source: $s')))
+                              .toList(),
+                          onChanged: (val) {
+                            if (val != null) setState(() => _txSourceFilter = val);
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      const Text('Date Filter: ', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 11)),
+                      const SizedBox(width: 6),
+                      _buildDateChip('ALL', 'All Time'),
+                      const SizedBox(width: 6),
+                      _buildDateChip('TODAY', 'Today'),
+                      const SizedBox(width: 6),
+                      _buildDateChip('THIS_MONTH', 'This Month'),
+                      const SizedBox(width: 6),
+                      _buildDateChip('THIS_YEAR', 'This Year'),
+                      const Spacer(),
+                      Text('${filteredTxs.length} line(s) matching', style: AppTypography.metadata),
+                    ],
                   ),
                 ],
               ),
@@ -652,7 +727,19 @@ class _AccountsLedgerScreenState extends State<AccountsLedgerScreen> {
                                 ),
                                 Padding(
                                   padding: const EdgeInsets.all(12),
-                                  child: Text(tx.ref, style: AppTypography.bodyMedium.copyWith(color: AppColors.primaryAccent, fontWeight: FontWeight.bold)),
+                                  child: InkWell(
+                                    onTap: () {
+                                      JournalEntryDetailModal.show(context, entry: tx.entry);
+                                    },
+                                    child: Text(
+                                      tx.ref,
+                                      style: AppTypography.bodyMedium.copyWith(
+                                        color: AppColors.primaryAccent,
+                                        fontWeight: FontWeight.bold,
+                                        decoration: TextDecoration.underline,
+                                      ),
+                                    ),
+                                  ),
                                 ),
                                 Padding(
                                   padding: const EdgeInsets.all(12),
@@ -702,6 +789,21 @@ class _AccountsLedgerScreenState extends State<AccountsLedgerScreen> {
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildDateChip(String key, String label) {
+    final active = _ledgerDateFilter == key;
+    return ChoiceChip(
+      label: Text(label, style: TextStyle(fontSize: 10, color: active ? Colors.white : AppColors.primaryText)),
+      selected: active,
+      selectedColor: AppColors.primaryAccent,
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      onSelected: (selected) {
+        if (selected) {
+          setState(() => _ledgerDateFilter = key);
+        }
+      },
     );
   }
 

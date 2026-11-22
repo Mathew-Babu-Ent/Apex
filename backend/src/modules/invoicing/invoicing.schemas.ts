@@ -32,6 +32,22 @@ export const createInvoiceSchema = z.object({
 
 export type CreateInvoiceInput = z.infer<typeof createInvoiceSchema>;
 
+export const cancelInvoiceSchema = z.object({
+  reason: z.string().trim().max(300).optional(),
+});
+
+export type CancelInvoiceInput = z.infer<typeof cancelInvoiceSchema>;
+
+export const updateInvoiceSchema = z.object({
+  customerId: z.string().uuid().optional().nullable(),
+  dueDate: z.string().refine((v) => !isNaN(Date.parse(v)), 'Invalid date or datetime format').optional(),
+  lines: z.array(invoiceLineSchema).min(1, 'Invoice must have at least one line item').optional(),
+  notes: z.string().optional(),
+  reversePayments: z.boolean().optional().default(false),
+});
+
+export type UpdateInvoiceInput = z.infer<typeof updateInvoiceSchema>;
+
 export const updateInvoiceStatusSchema = z.object({
   status: z.nativeEnum(InvoiceStatus),
   amountPaid: z.number().min(0).optional(),
