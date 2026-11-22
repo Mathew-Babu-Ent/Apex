@@ -492,7 +492,11 @@ class _JournalEntriesScreenState extends State<JournalEntriesScreen> {
                             crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
                               InkWell(
-                                onTap: () => JournalEntryDetailModal.show(context, entry: je),
+                                onTap: () => JournalEntryDetailModal.show(
+                                  context,
+                                  entry: je,
+                                  onOpenInvoice: (inv) => widget.onNavigate?.call('invoices'),
+                                ),
                                 child: Container(
                                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                                   decoration: BoxDecoration(color: AppColors.primaryAccentLight, borderRadius: BorderRadius.circular(4)),

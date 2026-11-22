@@ -332,8 +332,45 @@ class LocalRepository {
     await batch.commit(noResult: true);
   }
 
+  static List<AccountModel> getStandardBahrainAccounts(String companyId) {
+    final prefix = companyId.isNotEmpty ? companyId.substring(0, 8.clamp(0, companyId.length)) : '00000000';
+    return [
+      // Assets (1000 - 1999)
+      AccountModel(id: 'std-$prefix-1010', code: '1010', name: 'Cash on Hand', category: 'ASSET', normalBalance: 'DEBIT', currentBalance: 0.0, isSystem: true, isActive: true),
+      AccountModel(id: 'std-$prefix-1020', code: '1020', name: 'Bank Account (BenefitPay / NBB)', category: 'ASSET', normalBalance: 'DEBIT', currentBalance: 0.0, isSystem: true, isActive: true),
+      AccountModel(id: 'std-$prefix-1030', code: '1030', name: 'Petty Cash', category: 'ASSET', normalBalance: 'DEBIT', currentBalance: 0.0, isSystem: false, isActive: true),
+      AccountModel(id: 'std-$prefix-1200', code: '1200', name: 'Accounts Receivable', category: 'ASSET', normalBalance: 'DEBIT', currentBalance: 0.0, isSystem: true, isActive: true),
+      AccountModel(id: 'std-$prefix-1300', code: '1300', name: 'Merchandise Inventory', category: 'ASSET', normalBalance: 'DEBIT', currentBalance: 0.0, isSystem: true, isActive: true),
+
+      // Liabilities (2000 - 2999)
+      AccountModel(id: 'std-$prefix-2010', code: '2010', name: 'Accounts Payable', category: 'LIABILITY', normalBalance: 'CREDIT', currentBalance: 0.0, isSystem: true, isActive: true),
+      AccountModel(id: 'std-$prefix-2100', code: '2100', name: 'VAT Output Tax (10% Payable to NBR)', category: 'LIABILITY', normalBalance: 'CREDIT', currentBalance: 0.0, isSystem: true, isActive: true),
+      AccountModel(id: 'std-$prefix-2110', code: '2110', name: 'VAT Input Tax (Recoverable)', category: 'LIABILITY', normalBalance: 'CREDIT', currentBalance: 0.0, isSystem: true, isActive: true),
+
+      // Equity (3000 - 3999)
+      AccountModel(id: 'std-$prefix-3010', code: '3010', name: "Owner's Capital", category: 'EQUITY', normalBalance: 'CREDIT', currentBalance: 0.0, isSystem: true, isActive: true),
+      AccountModel(id: 'std-$prefix-3020', code: '3020', name: 'Retained Earnings', category: 'EQUITY', normalBalance: 'CREDIT', currentBalance: 0.0, isSystem: true, isActive: true),
+
+      // Revenue (4000 - 4999)
+      AccountModel(id: 'std-$prefix-4010', code: '4010', name: 'Product Sales Revenue', category: 'REVENUE', normalBalance: 'CREDIT', currentBalance: 0.0, isSystem: true, isActive: true),
+      AccountModel(id: 'std-$prefix-4020', code: '4020', name: 'Service Revenue', category: 'REVENUE', normalBalance: 'CREDIT', currentBalance: 0.0, isSystem: false, isActive: true),
+
+      // COGS (5000 - 5999)
+      AccountModel(id: 'std-$prefix-5010', code: '5010', name: 'Cost of Goods Sold (COGS)', category: 'EXPENSE', normalBalance: 'DEBIT', currentBalance: 0.0, isSystem: true, isActive: true),
+
+      // Operating Expenses (6000 - 6999)
+      AccountModel(id: 'std-$prefix-6010', code: '6010', name: 'Rent Expense', category: 'EXPENSE', normalBalance: 'DEBIT', currentBalance: 0.0, isSystem: false, isActive: true),
+      AccountModel(id: 'std-$prefix-6020', code: '6020', name: 'Salaries & Wages', category: 'EXPENSE', normalBalance: 'DEBIT', currentBalance: 0.0, isSystem: false, isActive: true),
+      AccountModel(id: 'std-$prefix-6030', code: '6030', name: 'Electricity & Water (EWA)', category: 'EXPENSE', normalBalance: 'DEBIT', currentBalance: 0.0, isSystem: false, isActive: true),
+      AccountModel(id: 'std-$prefix-6040', code: '6040', name: 'Internet & Telecom (Batelco/Zain/stc)', category: 'EXPENSE', normalBalance: 'DEBIT', currentBalance: 0.0, isSystem: false, isActive: true),
+      AccountModel(id: 'std-$prefix-6050', code: '6050', name: 'Marketing & Advertising', category: 'EXPENSE', normalBalance: 'DEBIT', currentBalance: 0.0, isSystem: false, isActive: true),
+      AccountModel(id: 'std-$prefix-6060', code: '6060', name: 'General Office Supplies', category: 'EXPENSE', normalBalance: 'DEBIT', currentBalance: 0.0, isSystem: false, isActive: true),
+      AccountModel(id: 'std-$prefix-6090', code: '6090', name: 'Other Expenses', category: 'EXPENSE', normalBalance: 'DEBIT', currentBalance: 0.0, isSystem: false, isActive: true),
+    ];
+  }
+
   static Future<List<AccountModel>> loadAccounts(String companyId) async {
-    if (!LocalDatabase.isInitialized) return [];
+    if (!LocalDatabase.isInitialized || companyId.isEmpty) return [];
     final db = LocalDatabase.instance;
     final rows = await db.query(
       'local_accounts',
@@ -341,6 +378,12 @@ class LocalRepository {
       whereArgs: [companyId],
       orderBy: 'code ASC',
     );
+
+    if (rows.isEmpty) {
+      final seeded = getStandardBahrainAccounts(companyId);
+      await saveAccounts(seeded, companyId);
+      return seeded;
+    }
 
     return rows.map((r) {
       return AccountModel(

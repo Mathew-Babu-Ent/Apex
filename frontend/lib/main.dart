@@ -69,6 +69,10 @@ class _ApexAppState extends State<ApexApp> {
           updateService: _updateService,
         );
 
+    _apiClient.onUnauthorized = (msg) {
+      _authService.handleSessionExpired(msg);
+    };
+
     _bootstrap();
   }
 

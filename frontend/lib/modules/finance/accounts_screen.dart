@@ -729,15 +729,37 @@ class _AccountsLedgerScreenState extends State<AccountsLedgerScreen> {
                                   padding: const EdgeInsets.all(12),
                                   child: InkWell(
                                     onTap: () {
-                                      JournalEntryDetailModal.show(context, entry: tx.entry);
+                                      JournalEntryDetailModal.show(
+                                        context,
+                                        entry: tx.entry,
+                                        onOpenInvoice: (inv) => widget.onNavigate?.call('invoices'),
+                                      );
                                     },
-                                    child: Text(
-                                      tx.ref,
-                                      style: AppTypography.bodyMedium.copyWith(
-                                        color: AppColors.primaryAccent,
-                                        fontWeight: FontWeight.bold,
-                                        decoration: TextDecoration.underline,
-                                      ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          tx.ref,
+                                          style: AppTypography.bodyMedium.copyWith(
+                                            color: AppColors.primaryAccent,
+                                            fontWeight: FontWeight.bold,
+                                            decoration: TextDecoration.underline,
+                                          ),
+                                        ),
+                                        if (tx.entry.sourceTransaction == 'INVOICE' ||
+                                            tx.ref.startsWith('INV-') ||
+                                            tx.desc.toLowerCase().contains('invoice')) ...[
+                                          const SizedBox(width: 6),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                                            decoration: BoxDecoration(
+                                              color: AppColors.primaryAccent.withValues(alpha: 0.1),
+                                              borderRadius: BorderRadius.circular(4),
+                                            ),
+                                            child: const Text('Invoice', style: TextStyle(fontSize: 10, color: AppColors.primaryAccent, fontWeight: FontWeight.w600)),
+                                          ),
+                                        ],
+                                      ],
                                     ),
                                   ),
                                 ),

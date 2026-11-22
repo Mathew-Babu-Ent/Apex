@@ -301,7 +301,7 @@ class ApexStore extends ChangeNotifier {
 
   Future<void> loadAccounting() async {
     final compId = authService.currentCompany?.id ?? '';
-    if (compId.isNotEmpty && (chartOfAccounts.isEmpty || journalEntries.isEmpty)) {
+    if (compId.isNotEmpty) {
       final localAccs = await LocalRepository.loadAccounts(compId);
       final localJournals = await LocalRepository.loadJournalEntries(compId);
       if (localAccs.isNotEmpty) chartOfAccounts = localAccs;
@@ -314,12 +314,14 @@ class ApexStore extends ChangeNotifier {
       _safeFetch(() => apiClient.getJson('/api/v1/accounting/journals')),
     ]);
 
+    bool updated = false;
     if (results[0]?['accounts'] is List) {
       chartOfAccounts = (results[0]!['accounts'] as List)
           .whereType<Map<String, dynamic>>()
           .map(AccountModel.fromJson)
           .toList();
       if (compId.isNotEmpty) unawaited(LocalRepository.saveAccounts(chartOfAccounts, compId));
+      updated = true;
     }
     if (results[1]?['entries'] is List) {
       journalEntries = (results[1]!['entries'] as List)
@@ -327,14 +329,16 @@ class ApexStore extends ChangeNotifier {
           .map(JournalEntryModel.fromJson)
           .toList();
       if (compId.isNotEmpty) unawaited(LocalRepository.saveJournalEntries(journalEntries, compId));
+      updated = true;
     } else if (results[1]?['journals'] is List) {
       journalEntries = (results[1]!['journals'] as List)
           .whereType<Map<String, dynamic>>()
           .map(JournalEntryModel.fromJson)
           .toList();
       if (compId.isNotEmpty) unawaited(LocalRepository.saveJournalEntries(journalEntries, compId));
+      updated = true;
     }
-    notifyListeners();
+    if (updated) notifyListeners();
   }
 
   Future<void> loadInvoicingAndCustomers() async {

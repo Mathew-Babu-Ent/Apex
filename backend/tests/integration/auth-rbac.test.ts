@@ -290,4 +290,21 @@ describe('Phase 3: Auth, JIT Memberships & RBAC Integration Tests', () => {
     expect(acceptBody.role).toBe('Cashier');
     if (acceptBody.user?.id) createdUserIds.push(acceptBody.user.id);
   });
+
+  it('9. Active user can refresh session token via POST /api/v1/auth/refresh', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/refresh',
+      headers: {
+        authorization: `Bearer ${ownerToken}`,
+      },
+    });
+
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.token).toBeDefined();
+    expect(typeof body.token).toBe('string');
+    expect(body.context.email).toBe(ownerEmail);
+    expect(body.context.companyId).toBe(companyId);
+  });
 });

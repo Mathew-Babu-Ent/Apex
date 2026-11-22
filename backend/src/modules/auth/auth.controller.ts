@@ -18,6 +18,8 @@ const loginRateLimiter = createRateLimiter({ keyPrefix: 'auth-login', maxRequest
 const registerRateLimiter = createRateLimiter({ keyPrefix: 'auth-register', maxRequests: 15, windowMs: 60_000 });
 const mfaRateLimiter = createRateLimiter({ keyPrefix: 'auth-mfa', maxRequests: 15, windowMs: 60_000 });
 
+const TOKEN_EXPIRY = process.env.JWT_EXPIRES_IN || '90d';
+
 export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
   // Register Company & Owner
   app.post(
@@ -47,14 +49,14 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
       const validated = registerCompanySchema.parse(request.body);
       const result = await AuthService.registerCompany(validated);
 
-      // Generate JWT for immediate onboarding
+      // Generate JWT for immediate onboarding (90-day desktop lifecycle)
       const token = app.jwt.sign(
         {
           userId: result.user.id,
           email: result.user.email,
           companyId: result.company.id,
         },
-        { expiresIn: '7d' }
+        { expiresIn: TOKEN_EXPIRY }
       );
 
       return reply.status(201).send({
@@ -92,19 +94,47 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
         return reply.status(200).send(result);
       }
 
-      // Generate JWT with company context
+      // Generate JWT with company context (90-day desktop lifecycle)
       const token = app.jwt.sign(
         {
           userId: result.user!.id,
           email: result.user!.email,
           companyId: result.company!.id,
         },
-        { expiresIn: '7d' }
+        { expiresIn: TOKEN_EXPIRY }
       );
 
       return reply.send({
         ...result,
         token,
+      });
+    }
+  );
+
+  // Refresh Token
+  app.post(
+    '/refresh',
+    {
+      preHandler: [authenticate],
+      schema: {
+        description: 'Refresh and issue a new JWT session token for active user and company',
+        tags: ['Authentication'],
+        security: [{ bearerAuth: [] }],
+      },
+    },
+    async (request, reply) => {
+      const ctx = request.tenantContext!;
+      const token = app.jwt.sign(
+        {
+          userId: ctx.userId,
+          email: ctx.email,
+          companyId: ctx.companyId,
+        },
+        { expiresIn: TOKEN_EXPIRY }
+      );
+      return reply.send({
+        token,
+        context: ctx,
       });
     }
   );

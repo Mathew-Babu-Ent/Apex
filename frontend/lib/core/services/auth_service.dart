@@ -17,6 +17,7 @@ class AuthService extends ChangeNotifier {
   Set<String> _permissions = {};
   List<CompanyOptionModel> _pendingCompanies = [];
   bool _isInitialized = false;
+  String? sessionExpiredNotice;
 
   AuthService({
     required this.apiClient,
@@ -110,6 +111,7 @@ class AuthService extends ChangeNotifier {
       }
 
       _pendingCompanies = [];
+      sessionExpiredNotice = null;
       final token = res['token']?.toString() ?? '';
       if (token.isEmpty) {
         return (success: false, requiresCompanySelection: false, error: 'Missing JWT token in login response.');
@@ -324,7 +326,23 @@ class AuthService extends ChangeNotifier {
     _roles = [];
     _permissions = {};
     _pendingCompanies = [];
+    sessionExpiredNotice = null;
     await tokenStore.clearAuth();
+    notifyListeners();
+  }
+
+  /// Triggered immediately when Fastify returns HTTP 401 Unauthorized (STRIDE: Spoofing).
+  /// Tears down expired in-memory state cleanly so the app never runs in an invalid zombie session.
+  void handleSessionExpired([String? message]) {
+    if (!isAuthenticated && !apiClient.hasToken) return;
+    apiClient.updateToken(null);
+    _currentUser = null;
+    _currentCompany = null;
+    _roles = [];
+    _permissions = {};
+    _pendingCompanies = [];
+    sessionExpiredNotice = message ?? 'Your session has expired. Please sign in to reconnect.';
+    tokenStore.clearAuth();
     notifyListeners();
   }
 

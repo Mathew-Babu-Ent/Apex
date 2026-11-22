@@ -294,6 +294,34 @@ class _AuthScreenState extends State<AuthScreen> {
                             ),
                             const SizedBox(height: 20),
 
+                            if (ApexScope.of(context).authService.sessionExpiredNotice != null)
+                              Container(
+                                width: double.infinity,
+                                margin: const EdgeInsets.only(bottom: 16),
+                                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                                decoration: BoxDecoration(
+                                  color: AppColors.danger.withValues(alpha: 0.08),
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(color: AppColors.danger.withValues(alpha: 0.35)),
+                                ),
+                                child: Row(
+                                  children: [
+                                    const Icon(Icons.timer_off_outlined, color: AppColors.danger, size: 20),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Text(
+                                        ApexScope.of(context).authService.sessionExpiredNotice!,
+                                        style: const TextStyle(
+                                          color: AppColors.danger,
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+
                             if (_errorMessage != null)
                               Container(
                                 width: double.infinity,
