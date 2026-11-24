@@ -6,9 +6,9 @@ import '../../core/config/platform_helper.dart';
 import '../../core/services/apex_scope.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_typography.dart';
-import '../../core/utils/esc_pos_helper.dart';
 import '../../core/widgets/app_card.dart';
 import '../../core/widgets/status_badge.dart';
+import 'virtual_hardware_simulator.dart';
 
 /// User Settings Screen organized into dedicated subpages/tabs:
 /// 1. User Profile: Edit name, profile photo upload / initials, contact details.
@@ -127,6 +127,39 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
           setState(() => _autoKickDrawer = val);
         }
       });
+      auth.tokenStore.readSelectedPrinter().then((val) {
+        if (mounted && val != null) {
+          setState(() => _selectedPrinter = val);
+        }
+      });
+      auth.tokenStore.readAutoPrintOnCheckout().then((val) {
+        if (mounted) {
+          setState(() => _autoPrintOnCheckout = val);
+        }
+      });
+      _refreshPrinters();
+    }
+  }
+
+  Future<void> _refreshPrinters() async {
+    setState(() => _isLoadingPrinters = true);
+    try {
+      final hw = ApexScope.of(context).hardwareService;
+      final printers = await hw.getAvailablePrinters();
+      final selected = await hw.getSelectedPrinter();
+      if (mounted) {
+        setState(() {
+          _detectedPrinters = printers;
+          if (selected != null && printers.contains(selected)) {
+            _selectedPrinter = selected;
+          } else if (printers.isNotEmpty && _selectedPrinter == null) {
+            _selectedPrinter = printers.first;
+          }
+          _isLoadingPrinters = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _isLoadingPrinters = false);
     }
   }
 
@@ -135,6 +168,10 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
   final _offlinePinCtrl = TextEditingController(text: '1234');
   String _printerType = 'ESC_POS_80';
   bool _autoKickDrawer = true;
+  String? _selectedPrinter;
+  bool _autoPrintOnCheckout = true;
+  List<String> _detectedPrinters = [];
+  bool _isLoadingPrinters = false;
 
   // Invoice Settings State
   String _selectedTemplate = 'Standard Minimalist';
@@ -1611,22 +1648,71 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
 
           const SizedBox(height: 20),
 
-          // 3. Thermal Receipt Printing & Cash Drawer Kick
+          // 3. Thermal Receipt Printing & Cash Drawer Hardware
           AppCard(
             title: 'Receipt Printer & Cash Drawer Hardware',
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Choose how customer receipts are formatted and whether to pulse the cash drawer kick solenoid open automatically upon confirming cash checkout.',
+                  'Select your physical receipt printer (e.g. Epson TM-T20), configure automated printing, and test hardware pulses.',
                   style: AppTypography.bodySecondary,
                 ),
                 const SizedBox(height: 16),
+
+                // Windows Printer Selection
+                Row(
+                  children: [
+                    Expanded(
+                      child: DropdownButtonFormField<String>(
+                        value: _detectedPrinters.contains(_selectedPrinter) ? _selectedPrinter : null,
+                        decoration: InputDecoration(
+                          labelText: 'Windows Printer Queue',
+                          hintText: _isLoadingPrinters
+                              ? 'Scanning Windows printers...'
+                              : (_detectedPrinters.isEmpty ? 'No printers detected' : 'Select target printer'),
+                          prefixIcon: const Icon(Icons.print, size: 18),
+                        ),
+                        items: _detectedPrinters.map((p) {
+                          final isEpson = p.toLowerCase().contains('epson') || p.toLowerCase().contains('tm-t20');
+                          return DropdownMenuItem<String>(
+                            value: p,
+                            child: Row(
+                              children: [
+                                Text(p, style: TextStyle(fontWeight: isEpson ? FontWeight.bold : FontWeight.normal)),
+                                if (isEpson) ...[
+                                  const SizedBox(width: 8),
+                                  const StatusBadge(label: 'Epson POS', variant: BadgeVariant.success),
+                                ],
+                              ],
+                            ),
+                          );
+                        }).toList(),
+                        onChanged: (val) {
+                          if (val == null) return;
+                          setState(() => _selectedPrinter = val);
+                          auth.tokenStore.saveSelectedPrinter(val);
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    IconButton.filledTonal(
+                      onPressed: _isLoadingPrinters ? null : _refreshPrinters,
+                      icon: _isLoadingPrinters
+                          ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                          : const Icon(Icons.refresh, size: 18),
+                      tooltip: 'Refresh Windows Printers',
+                    ),
+                  ],
+                ),
+
+                const SizedBox(height: 16),
+
                 RadioListTile<String>(
                   value: 'ESC_POS_80',
                   groupValue: _printerType,
                   title: const Text('80mm Standard Thermal Receipt (ESC/POS)', style: TextStyle(fontWeight: FontWeight.w600)),
-                  subtitle: const Text('Direct thermal printer byte sequence with 10% VAT table and paper cut.'),
+                  subtitle: const Text('Direct thermal printer byte sequence with 10% VAT table and paper cut (Epson TM-T20).'),
                   onChanged: (val) {
                     if (val == null) return;
                     setState(() => _printerType = val);
@@ -1655,9 +1741,21 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
                     auth.tokenStore.savePrinterType(val);
                   },
                 ),
+
                 const SizedBox(height: 12),
                 const Divider(height: 1, color: AppColors.border),
                 const SizedBox(height: 12),
+
+                SwitchListTile(
+                  value: _autoPrintOnCheckout,
+                  title: const Text('Auto-Print Receipt on Checkout Completion', style: TextStyle(fontWeight: FontWeight.w600)),
+                  subtitle: const Text('Directly spools the simplified tax invoice to the printer immediately upon confirming a sale.'),
+                  onChanged: (val) {
+                    setState(() => _autoPrintOnCheckout = val);
+                    auth.tokenStore.saveAutoPrintOnCheckout(val);
+                  },
+                ),
+
                 SwitchListTile(
                   value: _autoKickDrawer,
                   title: const Text('Auto-Pulse Cash Drawer on Cash Sale', style: TextStyle(fontWeight: FontWeight.w600)),
@@ -1667,21 +1765,62 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
                     auth.tokenStore.saveAutoKickDrawer(val);
                   },
                 ),
-                const SizedBox(height: 12),
-                OutlinedButton.icon(
-                  onPressed: () {
-                    EscPosHelper.getCashDrawerKickCommand();
-                    SystemSound.play(SystemSoundType.click);
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('Cash drawer test kick command sent.'),
-                        backgroundColor: AppColors.primaryAccent,
-                        behavior: SnackBarBehavior.floating,
-                      ),
-                    );
-                  },
-                  icon: const Icon(Icons.point_of_sale, size: 16),
-                  label: const Text('Test Cash Drawer Kick Pulse'),
+
+                const SizedBox(height: 16),
+                const Text('Hardware Actions & Diagnostics', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                const SizedBox(height: 10),
+
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    ElevatedButton.icon(
+                      onPressed: () async {
+                        final hw = scope.hardwareService;
+                        final company = scope.authService.currentCompany;
+                        final success = await hw.printTestReceipt(
+                          printerName: _selectedPrinter,
+                          companyName: company?.name ?? 'Zygard Inc.',
+                          crNumber: company?.crNumber ?? '121212',
+                          vatNumber: company?.vatNumber ?? '123123123',
+                        );
+                        if (!mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(success
+                                ? 'Test receipt sent to "${_selectedPrinter ?? 'Default'}" successfully.'
+                                : 'Failed to print. Ensure printer is connected and selected in dropdown.'),
+                            backgroundColor: success ? AppColors.success : AppColors.danger,
+                            behavior: SnackBarBehavior.floating,
+                          ),
+                        );
+                      },
+                      icon: const Icon(Icons.print, size: 16),
+                      label: const Text('Test Print (Epson TM-T20)'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () async {
+                        final hw = scope.hardwareService;
+                        await hw.kickCashDrawer(printerName: _selectedPrinter);
+                        SystemSound.play(SystemSoundType.click);
+                        if (!mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Cash drawer kick pulse sent to DK port.'),
+                            backgroundColor: AppColors.primaryAccent,
+                            behavior: SnackBarBehavior.floating,
+                          ),
+                        );
+                      },
+                      icon: const Icon(Icons.point_of_sale, size: 16),
+                      label: const Text('Test Cash Drawer Kick'),
+                    ),
+                    FilledButton.tonalIcon(
+                      onPressed: () => VirtualHardwareSimulator.show(context),
+                      icon: const Icon(Icons.devices, size: 16),
+                      label: const Text('Open Virtual Simulator'),
+                    ),
+                  ],
                 ),
               ],
             ),

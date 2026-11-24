@@ -3,6 +3,8 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:frontend/core/database/local_database.dart';
 import 'package:frontend/core/database/local_repository.dart';
 import 'package:frontend/core/models/apex_models.dart';
+import 'package:frontend/core/services/hardware_service.dart';
+import 'package:frontend/core/services/token_store.dart';
 import 'package:frontend/core/utils/esc_pos_helper.dart';
 
 void main() {
@@ -139,6 +141,25 @@ void main() {
     test('generates cash drawer kick command pulse', () {
       final drawerBytes = EscPosHelper.getCashDrawerKickCommand();
       expect(drawerBytes, equals([0x1B, 0x40, 0x1B, 0x70, 0x00, 0x19, 0xFA]));
+    });
+
+    test('HardwareService manages printer selection and auto-print preferences', () async {
+      final tokenStore = MemoryTokenStore();
+      final hw = HardwareService(tokenStore: tokenStore);
+
+      // Default values
+      expect(await hw.getSelectedPrinter(), isNull);
+      expect(await hw.isAutoPrintEnabled(), isTrue);
+      expect(await hw.isAutoKickDrawerEnabled(), isTrue);
+
+      // Mutate preferences
+      await hw.setSelectedPrinter('EPSON TM-T20 Receipt');
+      await hw.setAutoPrintEnabled(false);
+      await hw.setAutoKickDrawerEnabled(false);
+
+      expect(await hw.getSelectedPrinter(), equals('EPSON TM-T20 Receipt'));
+      expect(await hw.isAutoPrintEnabled(), isFalse);
+      expect(await hw.isAutoKickDrawerEnabled(), isFalse);
     });
   });
 }

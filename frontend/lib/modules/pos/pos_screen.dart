@@ -10,6 +10,7 @@ import '../../core/utils/esc_pos_helper.dart';
 import '../../core/utils/receipt_pdf_helper.dart';
 import '../../core/widgets/status_badge.dart';
 import '../auth/offline_pin_dialog.dart';
+import '../settings/virtual_hardware_simulator.dart';
 
 /// Point of Sale (POS) Interface with:
 /// - Resizable Cart / Current Sale menu (constrained 320px - 540px)
@@ -42,6 +43,16 @@ class _PosScreenState extends State<PosScreen> {
   final ScrollController _categoryScrollCtrl = ScrollController();
   bool _folderInitialized = false;
 
+  // Hardware Barcode Scanner Buffer
+  final StringBuffer _barcodeBuffer = StringBuffer();
+  DateTime _lastBarcodeKeyTime = DateTime.now();
+
+  @override
+  void initState() {
+    super.initState();
+    HardwareKeyboard.instance.addHandler(_handleGlobalKeyEvent);
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -53,8 +64,92 @@ class _PosScreenState extends State<PosScreen> {
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_handleGlobalKeyEvent);
     _categoryScrollCtrl.dispose();
     super.dispose();
+  }
+
+  bool _handleGlobalKeyEvent(KeyEvent event) {
+    if (event is! KeyDownEvent) return false;
+
+    // Check if the focus is on a text field (e.g. search box)
+    final primaryFocus = FocusManager.instance.primaryFocus;
+    final isFocusedOnInput = primaryFocus != null &&
+        primaryFocus.context != null &&
+        primaryFocus.context!.widget is EditableText;
+
+    // If cashier is actively typing in a text field, let standard typing handle it
+    if (isFocusedOnInput) return false;
+
+    final now = DateTime.now();
+    final elapsed = now.difference(_lastBarcodeKeyTime).inMilliseconds;
+    _lastBarcodeKeyTime = now;
+
+    // Barcode scanners send characters in rapid succession (< 60ms)
+    // If more than 200ms passed since last char, clear any stale human keystrokes
+    if (elapsed > 200) {
+      _barcodeBuffer.clear();
+    }
+
+    if (event.logicalKey == LogicalKeyboardKey.enter || event.logicalKey == LogicalKeyboardKey.numpadEnter) {
+      if (_barcodeBuffer.length >= 2) {
+        final scannedCode = _barcodeBuffer.toString().trim();
+        _barcodeBuffer.clear();
+        _processScannedBarcode(scannedCode);
+        return true;
+      }
+      return false;
+    }
+
+    // Capture printable character
+    final char = event.character;
+    if (char != null && char.isNotEmpty && RegExp(r'[a-zA-Z0-9\-_]').hasMatch(char)) {
+      _barcodeBuffer.write(char);
+    }
+
+    return false;
+  }
+
+  void _processScannedBarcode(String code) {
+    final store = ApexScope.of(context).apexStore;
+    final matched = store.products.firstWhere(
+      (p) => p.barcode == code || p.sku.toLowerCase() == code.toLowerCase() || p.id == code,
+      orElse: () => ProductModel(
+        id: '',
+        name: '',
+        sku: '',
+        barcode: '',
+        category: '',
+        purchaseCost: 0,
+        sellingPrice: 0,
+        stockQuantity: 0,
+        reorderThreshold: 0,
+        unit: '',
+        taxRate: 0,
+        createdAt: DateTime.now(),
+      ),
+    );
+
+    if (matched.id.isNotEmpty) {
+      _addToCart(matched);
+      SystemSound.play(SystemSoundType.click);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Scanned: "${matched.name}" (1x added to cart)'),
+          backgroundColor: AppColors.success,
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(milliseconds: 1500),
+        ),
+      );
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('No product found matching barcode / SKU "$code".'),
+          backgroundColor: AppColors.warning,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
   }
 
   double get subtotal => _cart.fold(0.0, (sum, item) => sum + item.lineSubtotal) - _overallDiscount;
@@ -290,6 +385,48 @@ class _PosScreenState extends State<PosScreen> {
     if (completed == true && receiptData != null && mounted) {
       final savedPath = receiptData!['savedPath'] as String;
       final saleRef = receiptData!['saleRef'] as String;
+      final paymentSummary = receiptData!['paymentSummary'] as String;
+      final completedLines = receiptData!['completedLines'] as List<CartItemModel>;
+      final finalSubtotal = receiptData!['finalSubtotal'] as double;
+      final finalVat = receiptData!['finalVat'] as double;
+      final finalTotal = receiptData!['finalTotal'] as double;
+      final hw = scope.hardwareService;
+
+      // Auto-kick cash drawer on Cash checkout
+      if (paymentSummary.toLowerCase().contains('cash')) {
+        hw.isAutoKickDrawerEnabled().then((kick) {
+          if (kick) hw.kickCashDrawer();
+        });
+      }
+
+      // Auto-print receipt if enabled
+      hw.isAutoPrintEnabled().then((autoPrint) async {
+        if (autoPrint) {
+          final company = scope.authService.currentCompany;
+          final escposBytes = EscPosHelper.buildReceiptBytes(
+            companyName: company?.name ?? 'Zygard Inc.',
+            crNumber: company?.crNumber,
+            vatNumber: company?.vatNumber,
+            address: company?.address,
+            phone: company?.phone,
+            receiptNumber: saleRef,
+            date: DateTime.now(),
+            cashierName: scope.authService.currentUser?.fullName ?? 'Cashier',
+            items: completedLines.map((l) => (
+              name: l.product.name,
+              qty: l.quantity,
+              unitPrice: l.product.sellingPrice,
+              total: l.lineTotal,
+            )).toList(),
+            subtotal: finalSubtotal,
+            taxAmount: finalVat,
+            total: finalTotal,
+            paymentMethod: paymentSummary,
+            kickCashDrawer: false,
+          );
+          await hw.sendRawBytes(escposBytes);
+        }
+      });
 
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -305,11 +442,11 @@ class _PosScreenState extends State<PosScreen> {
 
       _showInvoiceReceiptModal(
         saleRef: saleRef,
-        paymentMethod: receiptData!['paymentSummary'] as String,
-        lines: receiptData!['completedLines'] as List<CartItemModel>,
-        subtotal: receiptData!['finalSubtotal'] as double,
-        vat: receiptData!['finalVat'] as double,
-        total: receiptData!['finalTotal'] as double,
+        paymentMethod: paymentSummary,
+        lines: completedLines,
+        subtotal: finalSubtotal,
+        vat: finalVat,
+        total: finalTotal,
         defaultSaveFolder: receiptData!['saveFolder'] as String,
         pdfBytes: receiptData!['pdfBytes'] as Uint8List,
         savedFilePath: savedPath,
@@ -641,19 +778,50 @@ class _PosScreenState extends State<PosScreen> {
                   Expanded(
                     child: OutlinedButton.icon(
                       onPressed: () async {
-                        final path = savedFilePath.isNotEmpty
-                            ? savedFilePath
-                            : await PlatformHelper.saveFileToDirectory(
-                                defaultSaveFolder,
-                                '$saleRef.pdf',
-                                pdfBytes,
-                              );
-                        await PlatformHelper.writeTempAttachmentAndOpen('$saleRef.pdf', pdfBytes);
+                        final hw = ApexScope.of(context).hardwareService;
+                        final company = ApexScope.of(context).authService.currentCompany;
+                        final escposBytes = EscPosHelper.buildReceiptBytes(
+                          companyName: company?.name ?? 'Zygard Inc.',
+                          crNumber: company?.crNumber,
+                          vatNumber: company?.vatNumber,
+                          address: company?.address,
+                          phone: company?.phone,
+                          receiptNumber: saleRef,
+                          date: DateTime.now(),
+                          cashierName: ApexScope.of(context).authService.currentUser?.fullName ?? 'Cashier',
+                          items: lines.map((l) => (
+                            name: l.product.name,
+                            qty: l.quantity,
+                            unitPrice: l.product.sellingPrice,
+                            total: l.lineTotal,
+                          )).toList(),
+                          subtotal: subtotal,
+                          taxAmount: vat,
+                          total: total,
+                          paymentMethod: paymentMethod,
+                          kickCashDrawer: false,
+                        );
+
+                        final printed = await hw.sendRawBytes(escposBytes);
+                        String openedPath = '';
+                        if (!printed) {
+                          // Fallback to opening system print dialog
+                          openedPath = savedFilePath.isNotEmpty
+                              ? savedFilePath
+                              : await PlatformHelper.saveFileToDirectory(
+                                  defaultSaveFolder,
+                                  '$saleRef.pdf',
+                                  pdfBytes,
+                                );
+                          await PlatformHelper.writeTempAttachmentAndOpen('$saleRef.pdf', pdfBytes);
+                        }
                         if (!mounted) return;
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(
-                            content: Text('Opened $path for printing'),
-                            backgroundColor: AppColors.primaryAccent,
+                            content: Text(printed
+                                ? 'Receipt printed to thermal printer.'
+                                : 'Opened $openedPath for system printing.'),
+                            backgroundColor: printed ? AppColors.success : AppColors.primaryAccent,
                           ),
                         );
                       },
@@ -664,13 +832,14 @@ class _PosScreenState extends State<PosScreen> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: OutlinedButton.icon(
-                      onPressed: () {
-                        // Hardware pulse to kick drawer open
-                        EscPosHelper.getCashDrawerKickCommand();
+                      onPressed: () async {
+                        final hw = ApexScope.of(context).hardwareService;
+                        await hw.kickCashDrawer();
                         SystemSound.play(SystemSoundType.click);
+                        if (!mounted) return;
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(
-                            content: Text('Cash drawer kick pulse sent.'),
+                            content: Text('Cash drawer kick pulse sent to DK port.'),
                             backgroundColor: AppColors.primaryAccent,
                             behavior: SnackBarBehavior.floating,
                             duration: Duration(seconds: 2),
@@ -784,6 +953,18 @@ class _PosScreenState extends State<PosScreen> {
                             onPressed: _lockRegister,
                             icon: const Icon(Icons.lock_outline, size: 16),
                             label: const Text('Lock'),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Tooltip(
+                          message: 'POS Hardware & Virtual Device Simulator: Test Epson TM-T20 thermal printer, cash drawer kick, and barcode scanner.',
+                          child: OutlinedButton.icon(
+                            onPressed: () => VirtualHardwareSimulator.show(
+                              context,
+                              onBarcodeScanned: (prod) => _addToCart(prod),
+                            ),
+                            icon: const Icon(Icons.devices, size: 16),
+                            label: const Text('Hardware'),
                           ),
                         ),
                         const SizedBox(width: 10),

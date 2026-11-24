@@ -4,6 +4,7 @@ import 'core/network/api_client.dart';
 import 'core/services/apex_scope.dart';
 import 'core/services/apex_store.dart';
 import 'core/services/auth_service.dart';
+import 'core/services/hardware_service.dart';
 import 'core/services/token_store.dart';
 import 'core/services/update_service.dart';
 import 'core/shell/app_shell.dart';
@@ -31,6 +32,7 @@ class ApexApp extends StatefulWidget {
   final AuthService? authService;
   final UpdateService? updateService;
   final ApexStore? apexStore;
+  final HardwareService? hardwareService;
 
   const ApexApp({
     super.key,
@@ -39,6 +41,7 @@ class ApexApp extends StatefulWidget {
     this.authService,
     this.updateService,
     this.apexStore,
+    this.hardwareService,
   });
 
   @override
@@ -51,6 +54,7 @@ class _ApexAppState extends State<ApexApp> {
   late final AuthService _authService;
   late final UpdateService _updateService;
   late final ApexStore _apexStore;
+  late final HardwareService _hardwareService;
   String? _loadedCompanyId;
 
   @override
@@ -68,6 +72,8 @@ class _ApexAppState extends State<ApexApp> {
           authService: _authService,
           updateService: _updateService,
         );
+    _hardwareService = widget.hardwareService ??
+        HardwareService(tokenStore: _tokenStore);
 
     _apiClient.onUnauthorized = (msg) {
       _authService.handleSessionExpired(msg);
@@ -111,6 +117,7 @@ class _ApexAppState extends State<ApexApp> {
       authService: _authService,
       updateService: _updateService,
       apexStore: _apexStore,
+      hardwareService: _hardwareService,
       child: MaterialApp(
         title: 'Apex Financial OS & POS',
         debugShowCheckedModeBanner: false,

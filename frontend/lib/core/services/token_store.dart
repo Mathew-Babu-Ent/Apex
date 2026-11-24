@@ -30,6 +30,12 @@ abstract class TokenStore {
   Future<void> saveAutoKickDrawer(bool kick);
   Future<bool> readAutoKickDrawer();
 
+  Future<void> saveSelectedPrinter(String? name);
+  Future<String?> readSelectedPrinter();
+
+  Future<void> saveAutoPrintOnCheckout(bool autoPrint);
+  Future<bool> readAutoPrintOnCheckout();
+
   Future<void> clearAuth();
 }
 
@@ -45,6 +51,8 @@ class SecureTokenStore implements TokenStore {
   static const _kOfflinePin = 'apex_offline_pin';
   static const _kPrinterType = 'apex_printer_type';
   static const _kAutoKickDrawer = 'apex_auto_kick_drawer';
+  static const _kSelectedPrinter = 'apex_selected_printer';
+  static const _kAutoPrintCheckout = 'apex_auto_print_checkout';
 
   final FlutterSecureStorage _storage;
 
@@ -159,6 +167,29 @@ class SecureTokenStore implements TokenStore {
   }
 
   @override
+  Future<void> saveSelectedPrinter(String? name) async {
+    if (name == null || name.isEmpty) {
+      await _storage.delete(key: _kSelectedPrinter);
+    } else {
+      await _storage.write(key: _kSelectedPrinter, value: name);
+    }
+  }
+
+  @override
+  Future<String?> readSelectedPrinter() => _storage.read(key: _kSelectedPrinter);
+
+  @override
+  Future<void> saveAutoPrintOnCheckout(bool autoPrint) async {
+    await _storage.write(key: _kAutoPrintCheckout, value: autoPrint ? 'true' : 'false');
+  }
+
+  @override
+  Future<bool> readAutoPrintOnCheckout() async {
+    final val = await _storage.read(key: _kAutoPrintCheckout);
+    return val != 'false';
+  }
+
+  @override
   Future<void> clearAuth() async {
     await _storage.delete(key: _kToken);
     await _storage.delete(key: _kSession);
@@ -176,6 +207,8 @@ class MemoryTokenStore implements TokenStore {
   String? _offlinePin;
   String? _printerType;
   bool _autoKickDrawer = true;
+  String? _selectedPrinter;
+  bool _autoPrintOnCheckout = true;
 
   @override
   Future<void> saveToken(String? token) async => _token = token;
@@ -230,6 +263,18 @@ class MemoryTokenStore implements TokenStore {
 
   @override
   Future<bool> readAutoKickDrawer() async => _autoKickDrawer;
+
+  @override
+  Future<void> saveSelectedPrinter(String? name) async => _selectedPrinter = name;
+
+  @override
+  Future<String?> readSelectedPrinter() async => _selectedPrinter;
+
+  @override
+  Future<void> saveAutoPrintOnCheckout(bool autoPrint) async => _autoPrintOnCheckout = autoPrint;
+
+  @override
+  Future<bool> readAutoPrintOnCheckout() async => _autoPrintOnCheckout;
 
   @override
   Future<void> clearAuth() async {

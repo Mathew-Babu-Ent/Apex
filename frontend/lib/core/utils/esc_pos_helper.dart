@@ -21,11 +21,15 @@ class EscPosHelper {
     return Uint8List.fromList([...cmdInit, ...cmdDrawerKick]);
   }
 
-  /// Builds a complete ESC/POS raw byte stream for an 80mm (48 characters/line) thermal receipt.
+  /// Builds a complete ESC/POS raw byte stream for an 80mm (42 cols) or 58mm (32 cols) thermal receipt.
   static Uint8List buildReceiptBytes({
     required String companyName,
     String? crNumber,
     String? vatNumber,
+    String? address,
+    String? phone,
+    String? headerTitle,
+    String? headerSubtitle,
     required String receiptNumber,
     required DateTime date,
     required String cashierName,
@@ -34,7 +38,10 @@ class EscPosHelper {
     required double taxAmount,
     required double total,
     required String paymentMethod,
+    String? footerNote,
+    String? termsNote,
     bool kickCashDrawer = false,
+    int lineWidth = 42,
   }) {
     final bytes = BytesBuilder();
 
@@ -54,6 +61,19 @@ class EscPosHelper {
     bytes.add(cmdNormalSize);
     bytes.add(cmdBoldOff);
 
+    // Optional Subtitle / Slogan
+    if (headerSubtitle != null && headerSubtitle.isNotEmpty) {
+      bytes.add(utf8.encode('$headerSubtitle\n'));
+    }
+
+    // Address & Phone
+    if (address != null && address.isNotEmpty) {
+      bytes.add(utf8.encode('$address\n'));
+    }
+    if (phone != null && phone.isNotEmpty) {
+      bytes.add(utf8.encode('Tel: $phone\n'));
+    }
+
     // CR & VAT Registration
     if (crNumber != null && crNumber.isNotEmpty) {
       bytes.add(utf8.encode('CR: $crNumber\n'));
@@ -61,8 +81,12 @@ class EscPosHelper {
     if (vatNumber != null && vatNumber.isNotEmpty) {
       bytes.add(utf8.encode('VAT: $vatNumber\n'));
     }
-    bytes.add(utf8.encode('SIMPLIFIED TAX INVOICE\n'));
-    bytes.add(utf8.encode('${'-' * 42}\n'));
+
+    final title = (headerTitle != null && headerTitle.isNotEmpty)
+        ? headerTitle.toUpperCase()
+        : 'SIMPLIFIED TAX INVOICE';
+    bytes.add(utf8.encode('$title\n'));
+    bytes.add(utf8.encode('${'-' * lineWidth}\n'));
 
     // 3. Receipt Metadata
     bytes.add(cmdAlignLeft);
@@ -71,38 +95,46 @@ class EscPosHelper {
     bytes.add(utf8.encode('Receipt #: $receiptNumber\n'));
     bytes.add(utf8.encode('Date:      $dateStr\n'));
     bytes.add(utf8.encode('Cashier:   $cashierName\n'));
-    bytes.add(utf8.encode('${'=' * 42}\n'));
+    bytes.add(utf8.encode('${'=' * lineWidth}\n'));
 
     // 4. Line Items Table Header
     bytes.add(cmdBoldOn);
-    bytes.add(utf8.encode(_formatColumns('ITEM', 'QTY', 'BHD', 42)));
+    bytes.add(utf8.encode(_formatColumns('ITEM', 'QTY', 'BHD', lineWidth)));
     bytes.add(cmdBoldOff);
-    bytes.add(utf8.encode('${'-' * 42}\n'));
+    bytes.add(utf8.encode('${'-' * lineWidth}\n'));
 
     // 5. Line Items
+    final maxNameLength = lineWidth > 36 ? 20 : 14;
     for (final it in items) {
-      final name = it.name.length > 20 ? '${it.name.substring(0, 19)}…' : it.name;
+      final name = it.name.length > maxNameLength ? '${it.name.substring(0, maxNameLength - 1)}…' : it.name;
       final qtyStr = '${it.qty}x';
       final totalStr = it.total.toStringAsFixed(3);
-      bytes.add(utf8.encode(_formatColumns(name, qtyStr, totalStr, 42)));
+      bytes.add(utf8.encode(_formatColumns(name, qtyStr, totalStr, lineWidth)));
     }
-    bytes.add(utf8.encode('${'-' * 42}\n'));
+    bytes.add(utf8.encode('${'-' * lineWidth}\n'));
 
     // 6. Totals Breakdown
-    bytes.add(utf8.encode(_formatKeyValue('Subtotal:', '${subtotal.toStringAsFixed(3)} BHD', 42)));
-    bytes.add(utf8.encode(_formatKeyValue('VAT (10%):', '${taxAmount.toStringAsFixed(3)} BHD', 42)));
+    bytes.add(utf8.encode(_formatKeyValue('Subtotal (Excl. VAT):', '${subtotal.toStringAsFixed(3)} BHD', lineWidth)));
+    bytes.add(utf8.encode(_formatKeyValue('VAT (10%):', '${taxAmount.toStringAsFixed(3)} BHD', lineWidth)));
     bytes.add(cmdBoldOn);
-    bytes.add(utf8.encode(_formatKeyValue('TOTAL DUE:', '${total.toStringAsFixed(3)} BHD', 42)));
+    bytes.add(utf8.encode(_formatKeyValue('TOTAL DUE:', '${total.toStringAsFixed(3)} BHD', lineWidth)));
     bytes.add(cmdBoldOff);
-    bytes.add(utf8.encode(_formatKeyValue('Payment:', paymentMethod, 42)));
-    bytes.add(utf8.encode('${'=' * 42}\n'));
+    bytes.add(utf8.encode(_formatKeyValue('Payment:', paymentMethod, lineWidth)));
+    bytes.add(utf8.encode('${'=' * lineWidth}\n'));
 
     // 7. Footer
     bytes.add(cmdAlignCenter);
-    bytes.add(utf8.encode('Thank you for your business!\n'));
-    bytes.add(utf8.encode('Goods returnable within 3 days with receipt.\n\n'));
+    final footer = (footerNote != null && footerNote.isNotEmpty)
+        ? footerNote
+        : 'Thank you for your business!';
+    bytes.add(utf8.encode('$footer\n'));
 
-    // 8. Feed 3 lines and cut paper
+    if (termsNote != null && termsNote.isNotEmpty) {
+      bytes.add(utf8.encode('$termsNote\n'));
+    }
+    bytes.add(utf8.encode('\n\n'));
+
+    // 8. Feed and cut paper
     bytes.add(cmdFeedAndCut);
 
     return bytes.toBytes();
