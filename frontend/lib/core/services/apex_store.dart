@@ -51,14 +51,22 @@ class ApexStore extends ChangeNotifier {
   List<AccountModel> chartOfAccounts = [];
   List<JournalEntryModel> journalEntries = [];
   List<InvoiceModel> invoices = [];
+  List<EstimateModel> estimates = [];
+  List<CreditNoteModel> creditNotes = [];
+  List<DeliveryNoteModel> deliveryNotes = [];
+  List<ReceiptVoucherModel> receiptVouchers = [];
   List<CustomerModel> customers = [];
   List<PurchaseBillModel> purchaseBills = [];
+  List<PurchaseOrderModel> purchaseOrders = [];
+  List<VendorCreditModel> vendorCredits = [];
+  List<PaymentVoucherModel> paymentVouchers = [];
+  List<BankReconciliationModel> bankReconciliations = [];
   List<ExpenseModel> expenses = [];
   List<ExpenseCategoryModel> expenseCategories = [];
   List<RecurringExpenseModel> recurringExpenses = [];
   List<MemberModel> members = [];
   List<RoleModel> roles = [];
-  List<PermissionCategory> permissionCatalog = [];
+  List<PermissionCategory> permissionCatalog = List.from(defaultPermissionCatalog);
   List<ActivityLogModel> activityLogs = [];
   List<Map<String, dynamic>> posSales = [];
 
@@ -157,15 +165,31 @@ class ApexStore extends ChangeNotifier {
       final localAccs = await LocalRepository.loadAccounts(companyId);
       final localJournals = await LocalRepository.loadJournalEntries(companyId);
       final localPurchases = await LocalRepository.loadPurchases(companyId);
+      final localPos = await LocalRepository.loadPurchaseOrders(companyId);
+      final localEstimates = await LocalRepository.loadEstimates(companyId);
+      final localCreditNotes = await LocalRepository.loadCreditNotes(companyId);
+      final localVendorCredits = await LocalRepository.loadVendorCredits(companyId);
+      final localDns = await LocalRepository.loadDeliveryNotes(companyId);
+      final localRvs = await LocalRepository.loadReceiptVouchers(companyId);
+      final localPvs = await LocalRepository.loadPaymentVouchers(companyId);
+      final localRecs = await LocalRepository.loadBankReconciliations(companyId);
 
       if (localProds.isNotEmpty) products = localProds;
       if (localCats.isNotEmpty) productCategories = localCats;
       if (localCusts.isNotEmpty) customers = localCusts;
       if (localInvs.isNotEmpty) invoices = localInvs;
+      if (localEstimates.isNotEmpty) estimates = localEstimates;
+      if (localDns.isNotEmpty) deliveryNotes = localDns;
+      if (localRvs.isNotEmpty) receiptVouchers = localRvs;
       if (localExps.isNotEmpty) expenses = localExps;
       if (localAccs.isNotEmpty) chartOfAccounts = localAccs;
       if (localJournals.isNotEmpty) journalEntries = localJournals;
       if (localPurchases.isNotEmpty) purchaseBills = localPurchases;
+      if (localPos.isNotEmpty) purchaseOrders = localPos;
+      if (localCreditNotes.isNotEmpty) creditNotes = localCreditNotes;
+      if (localVendorCredits.isNotEmpty) vendorCredits = localVendorCredits;
+      if (localPvs.isNotEmpty) paymentVouchers = localPvs;
+      if (localRecs.isNotEmpty) bankReconciliations = localRecs;
 
       notifyListeners();
     } catch (e) {
@@ -216,6 +240,89 @@ class ApexStore extends ChangeNotifier {
     }
   }
 
+  static final List<PermissionCategory> defaultPermissionCatalog = [
+    PermissionCategory(
+      key: 'company',
+      title: 'Company',
+      items: [
+        PermissionItem(key: 'company.view', label: 'View Company Details', description: 'Can view company profile and settings'),
+        PermissionItem(key: 'company.edit', label: 'Edit Company Details', description: 'Can edit company legal information and tax settings'),
+        PermissionItem(key: 'company.settings', label: 'Manage Settings', description: 'Can update general business parameters'),
+        PermissionItem(key: 'company.members', label: 'Manage Employees', description: 'Can invite, edit, or remove staff members'),
+        PermissionItem(key: 'company.roles', label: 'Manage Roles', description: 'Can create and configure custom roles and permissions'),
+      ],
+    ),
+    PermissionCategory(
+      key: 'sales',
+      title: 'Sales & POS',
+      items: [
+        PermissionItem(key: 'sales.view', label: 'View Sales History', description: 'Can review past transactions and receipts'),
+        PermissionItem(key: 'sales.create', label: 'Process Sales', description: 'Can operate POS terminal and checkout customers'),
+        PermissionItem(key: 'sales.cancel', label: 'Void Sales', description: 'Can void incomplete or erroneous sales'),
+        PermissionItem(key: 'sales.refund', label: 'Issue Refunds', description: 'Can process customer returns and refund payments'),
+        PermissionItem(key: 'sales.discount', label: 'Apply Discounts', description: 'Can apply percentage or fixed discounts'),
+        PermissionItem(key: 'sales.price_override', label: 'Price Override', description: 'Can alter unit price at checkout'),
+      ],
+    ),
+    PermissionCategory(
+      key: 'inventory',
+      title: 'Inventory',
+      items: [
+        PermissionItem(key: 'inventory.view', label: 'View Stock', description: 'Can inspect product quantities and costs'),
+        PermissionItem(key: 'inventory.create', label: 'Add Products', description: 'Can register new items and barcodes'),
+        PermissionItem(key: 'inventory.edit', label: 'Edit Products', description: 'Can modify prices, SKUs, and categories'),
+        PermissionItem(key: 'inventory.adjust', label: 'Adjust Stock', description: 'Can record manual count adjustments and waste'),
+        PermissionItem(key: 'inventory.suppliers', label: 'Manage Suppliers', description: 'Can add and update vendor records'),
+      ],
+    ),
+    PermissionCategory(
+      key: 'invoicing',
+      title: 'Invoicing',
+      items: [
+        PermissionItem(key: 'invoicing.view', label: 'View Invoices', description: 'Can view issued tax invoices'),
+        PermissionItem(key: 'invoicing.create', label: 'Create Invoices', description: 'Can issue new tax invoices to customers'),
+        PermissionItem(key: 'invoicing.edit', label: 'Edit Invoices', description: 'Can update unpaid drafts and line specs'),
+        PermissionItem(key: 'invoicing.cancel', label: 'Cancel Invoices', description: 'Can cancel or credit-note customer invoices'),
+        PermissionItem(key: 'invoicing.pay', label: 'Record Payments', description: 'Can record customer invoice receipts'),
+      ],
+    ),
+    PermissionCategory(
+      key: 'purchases',
+      title: 'Purchases & Bills',
+      items: [
+        PermissionItem(key: 'purchases.view', label: 'View Purchases', description: 'Can review supplier bills and purchase invoices'),
+        PermissionItem(key: 'purchases.create', label: 'Record Purchases', description: 'Can record supplier bills and expenses'),
+        PermissionItem(key: 'purchases.edit', label: 'Edit Purchases', description: 'Can modify purchase bills'),
+        PermissionItem(key: 'purchases.pay', label: 'Pay Bills', description: 'Can record payments for supplier bills'),
+      ],
+    ),
+    PermissionCategory(
+      key: 'expenses',
+      title: 'Expenses',
+      items: [
+        PermissionItem(key: 'expenses.view', label: 'View Expenses', description: 'Can view operational expenses'),
+        PermissionItem(key: 'expenses.create', label: 'Record Expenses', description: 'Can record operational expenses'),
+        PermissionItem(key: 'expenses.recurring_manage', label: 'Manage Recurring Expenses', description: 'Can setup, pause, and process recurring expenses'),
+      ],
+    ),
+    PermissionCategory(
+      key: 'accounting',
+      title: 'Accounting',
+      items: [
+        PermissionItem(key: 'accounting.accounts.view', label: 'View Chart of Accounts', description: 'Can review account hierarchy'),
+        PermissionItem(key: 'accounting.accounts.manage', label: 'Manage Accounts', description: 'Can add or edit ledger accounts'),
+        PermissionItem(key: 'accounting.journal.view', label: 'View Journal Entries', description: 'Can view journal transactions'),
+        PermissionItem(key: 'accounting.journal.post', label: 'Post Manual Entries', description: 'Can post manual adjusting journal entries'),
+        PermissionItem(key: 'accounting.journal.edit', label: 'Edit Journal Entries', description: 'Can edit journal entries with audit revision tracking'),
+        PermissionItem(key: 'accounting.journal.reverse', label: 'Reverse Entries', description: 'Can reverse posted journal entries'),
+        PermissionItem(key: 'accounting.audit.view', label: 'View Audit History', description: 'Can view journal revision history and audit details'),
+        PermissionItem(key: 'accounting.transfers', label: 'Liquidity Transfers', description: 'Can execute internal liquidity transfers between cash and bank'),
+        PermissionItem(key: 'accounting.reports.view', label: 'View Financial Reports', description: 'Can access Trial Balance, P&L, Balance Sheet'),
+        PermissionItem(key: 'accounting.reports.export', label: 'Export Reports', description: 'Can export reports to Excel/PDF'),
+      ],
+    ),
+  ];
+
   void clearWorkspace() {
     dashboardSummary = OwnerDashboardSummary();
     products = [];
@@ -225,14 +332,22 @@ class ApexStore extends ChangeNotifier {
     chartOfAccounts = [];
     journalEntries = [];
     invoices = [];
+    estimates = [];
+    creditNotes = [];
+    deliveryNotes = [];
+    receiptVouchers = [];
     customers = [];
     purchaseBills = [];
+    purchaseOrders = [];
+    vendorCredits = [];
+    paymentVouchers = [];
+    bankReconciliations = [];
     expenses = [];
     expenseCategories = [];
     recurringExpenses = [];
     members = [];
     roles = [];
-    permissionCatalog = [];
+    permissionCatalog = List.from(defaultPermissionCatalog);
     activityLogs = [];
     posSales = [];
     activePosSessionId = null;
@@ -312,6 +427,7 @@ class ApexStore extends ChangeNotifier {
     final results = await Future.wait([
       _safeFetch(() => apiClient.getJson('/api/v1/accounting/accounts')),
       _safeFetch(() => apiClient.getJson('/api/v1/accounting/journals')),
+      _safeFetch(() => apiClient.getJson('/api/v1/reconciliations')),
     ]);
 
     bool updated = false;
@@ -338,13 +454,26 @@ class ApexStore extends ChangeNotifier {
       if (compId.isNotEmpty) unawaited(LocalRepository.saveJournalEntries(journalEntries, compId));
       updated = true;
     }
+    if (results[2]?['reconciliations'] is List) {
+      bankReconciliations = (results[2]!['reconciliations'] as List)
+          .whereType<Map<String, dynamic>>()
+          .map(BankReconciliationModel.fromJson)
+          .toList();
+      if (compId.isNotEmpty) unawaited(LocalRepository.saveBankReconciliations(bankReconciliations, compId));
+      updated = true;
+    }
     if (updated) notifyListeners();
   }
 
   Future<void> loadInvoicingAndCustomers() async {
+    final compId = authService.currentCompany?.id ?? '';
     final results = await Future.wait([
       _safeFetch(() => apiClient.getJson('/api/v1/invoices')),
       _safeFetch(() => apiClient.getJson('/api/v1/customers')),
+      _safeFetch(() => apiClient.getJson('/api/v1/credit-notes')),
+      _safeFetch(() => apiClient.getJson('/api/v1/estimates')),
+      _safeFetch(() => apiClient.getJson('/api/v1/delivery-notes')),
+      _safeFetch(() => apiClient.getJson('/api/v1/vouchers')),
     ]);
     if (results[0]?['invoices'] is List) {
       invoices = (results[0]!['invoices'] as List)
@@ -358,10 +487,44 @@ class ApexStore extends ChangeNotifier {
           .map(CustomerModel.fromJson)
           .toList();
     }
-    final compId = authService.currentCompany?.id ?? '';
+    if (results[2]?['creditNotes'] is List) {
+      creditNotes = (results[2]!['creditNotes'] as List)
+          .whereType<Map<String, dynamic>>()
+          .map(CreditNoteModel.fromJson)
+          .toList();
+    }
+    if (results[3]?['estimates'] is List) {
+      estimates = (results[3]!['estimates'] as List)
+          .whereType<Map<String, dynamic>>()
+          .map(EstimateModel.fromJson)
+          .toList();
+    }
+    if (results[4]?['deliveryNotes'] is List) {
+      deliveryNotes = (results[4]!['deliveryNotes'] as List)
+          .whereType<Map<String, dynamic>>()
+          .map(DeliveryNoteModel.fromJson)
+          .toList();
+    }
+    if (results[5]?['receiptVouchers'] is List) {
+      receiptVouchers = (results[5]!['receiptVouchers'] as List)
+          .whereType<Map<String, dynamic>>()
+          .map(ReceiptVoucherModel.fromJson)
+          .toList();
+    }
+    if (results[5]?['paymentVouchers'] is List) {
+      paymentVouchers = (results[5]!['paymentVouchers'] as List)
+          .whereType<Map<String, dynamic>>()
+          .map(PaymentVoucherModel.fromJson)
+          .toList();
+    }
     if (compId.isNotEmpty) {
       if (invoices.isNotEmpty) unawaited(LocalRepository.saveInvoices(invoices, compId));
       if (customers.isNotEmpty) unawaited(LocalRepository.saveCustomers(customers, compId));
+      if (creditNotes.isNotEmpty) unawaited(LocalRepository.saveCreditNotes(creditNotes, compId));
+      if (estimates.isNotEmpty) unawaited(LocalRepository.saveEstimates(estimates, compId));
+      if (deliveryNotes.isNotEmpty) unawaited(LocalRepository.saveDeliveryNotes(deliveryNotes, compId));
+      if (receiptVouchers.isNotEmpty) unawaited(LocalRepository.saveReceiptVouchers(receiptVouchers, compId));
+      if (paymentVouchers.isNotEmpty) unawaited(LocalRepository.savePaymentVouchers(paymentVouchers, compId));
     }
     notifyListeners();
   }
@@ -370,21 +533,58 @@ class ApexStore extends ChangeNotifier {
     final compId = authService.currentCompany?.id ?? '';
     if (compId.isNotEmpty && purchaseBills.isEmpty) {
       final localPurchases = await LocalRepository.loadPurchases(compId);
-      if (localPurchases.isNotEmpty) {
-        purchaseBills = localPurchases;
+      final localPos = await LocalRepository.loadPurchaseOrders(compId);
+      final localCredits = await LocalRepository.loadVendorCredits(compId);
+      final localPvs = await LocalRepository.loadPaymentVouchers(compId);
+      if (localPurchases.isNotEmpty) purchaseBills = localPurchases;
+      if (localPos.isNotEmpty) purchaseOrders = localPos;
+      if (localCredits.isNotEmpty) vendorCredits = localCredits;
+      if (localPvs.isNotEmpty) paymentVouchers = localPvs;
+      if (localPurchases.isNotEmpty || localPos.isNotEmpty || localCredits.isNotEmpty || localPvs.isNotEmpty) {
         notifyListeners();
       }
     }
 
-    final res = await _safeFetch(() => apiClient.getJson('/api/v1/purchases'));
-    if (res?['bills'] is List) {
-      purchaseBills = (res!['bills'] as List)
+    final results = await Future.wait([
+      _safeFetch(() => apiClient.getJson('/api/v1/purchases')),
+      _safeFetch(() => apiClient.getJson('/api/v1/vendor-credits')),
+      _safeFetch(() => apiClient.getJson('/api/v1/purchase-orders')),
+      _safeFetch(() => apiClient.getJson('/api/v1/vouchers')),
+    ]);
+    bool updated = false;
+    if (results[0]?['bills'] is List) {
+      purchaseBills = (results[0]!['bills'] as List)
           .whereType<Map<String, dynamic>>()
           .map(PurchaseBillModel.fromJson)
           .toList();
       if (compId.isNotEmpty) unawaited(LocalRepository.savePurchases(purchaseBills, compId));
-      notifyListeners();
+      updated = true;
     }
+    if (results[1]?['vendorCredits'] is List) {
+      vendorCredits = (results[1]!['vendorCredits'] as List)
+          .whereType<Map<String, dynamic>>()
+          .map(VendorCreditModel.fromJson)
+          .toList();
+      if (compId.isNotEmpty) unawaited(LocalRepository.saveVendorCredits(vendorCredits, compId));
+      updated = true;
+    }
+    if (results[2]?['purchaseOrders'] is List) {
+      purchaseOrders = (results[2]!['purchaseOrders'] as List)
+          .whereType<Map<String, dynamic>>()
+          .map(PurchaseOrderModel.fromJson)
+          .toList();
+      if (compId.isNotEmpty) unawaited(LocalRepository.savePurchaseOrders(purchaseOrders, compId));
+      updated = true;
+    }
+    if (results[3]?['paymentVouchers'] is List) {
+      paymentVouchers = (results[3]!['paymentVouchers'] as List)
+          .whereType<Map<String, dynamic>>()
+          .map(PaymentVoucherModel.fromJson)
+          .toList();
+      if (compId.isNotEmpty) unawaited(LocalRepository.savePaymentVouchers(paymentVouchers, compId));
+      updated = true;
+    }
+    if (updated) notifyListeners();
   }
 
   Future<void> loadExpenses() async {
@@ -453,7 +653,7 @@ class ApexStore extends ChangeNotifier {
           .toList();
     }
 
-    final rawPerms = results[2]?['permissions'] ?? results[2]?['grouped'];
+    final rawPerms = results[2]?['categories'] ?? results[2]?['permissions'] ?? results[2]?['grouped'];
     if (rawPerms is Map) {
       final cats = <PermissionCategory>[];
       rawPerms.forEach((catKey, listVal) {
@@ -470,16 +670,17 @@ class ApexStore extends ChangeNotifier {
           );
         }
       });
-      permissionCatalog = cats;
+      if (cats.isNotEmpty) permissionCatalog = cats;
     } else if (rawPerms is List) {
       final Map<String, List<PermissionItem>> grouped = {};
       for (final p in rawPerms.whereType<Map<String, dynamic>>()) {
         final cat = p['category']?.toString() ?? 'General';
         grouped.putIfAbsent(cat, () => []).add(PermissionItem.fromJson(p));
       }
-      permissionCatalog = grouped.entries
+      final cats = grouped.entries
           .map((e) => PermissionCategory(key: e.key.toLowerCase(), title: e.key, items: e.value))
           .toList();
+      if (cats.isNotEmpty) permissionCatalog = cats;
     }
     notifyListeners();
   }
@@ -1380,6 +1581,585 @@ class ApexStore extends ChangeNotifier {
         loadDashboard(),
       ]);
       return (success: true, message: 'Supplier payment posted.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  // =========================================================================
+  // CREDIT NOTES & VENDOR CREDITS (Phase 2)
+  // =========================================================================
+
+  Future<({bool success, String message})> createCreditNote(Map<String, dynamic> body) async {
+    try {
+      final res = await apiClient.postJson('/api/v1/credit-notes', body);
+      await Future.wait([
+        loadInvoicingAndCustomers(),
+        loadProductsAndInventory(),
+        loadAccounting(),
+        loadDashboard(),
+      ]);
+      dataRefreshNotifier.notify(RefreshDomain.invoices);
+      dataRefreshNotifier.notify(RefreshDomain.accounting);
+      final cn = res['creditNote'] is Map ? res['creditNote'] as Map<String, dynamic> : null;
+      final cnNum = cn?['creditNoteNumber']?.toString() ?? 'Credit Note';
+      return (success: true, message: 'Tax Credit Note $cnNum issued & posted to GL.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> applyCreditNote(
+    String creditNoteId,
+    String invoiceId,
+    double amount,
+  ) async {
+    try {
+      await apiClient.postJson('/api/v1/credit-notes/$creditNoteId/apply', {
+        'invoiceId': invoiceId,
+        'amount': amount,
+      });
+      await Future.wait([loadInvoicingAndCustomers(), loadAccounting(), loadDashboard()]);
+      dataRefreshNotifier.notify(RefreshDomain.invoices);
+      return (success: true, message: 'Credit Note applied to invoice.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> refundCreditNote(
+    String creditNoteId,
+    Map<String, dynamic> body,
+  ) async {
+    try {
+      await apiClient.postJson('/api/v1/credit-notes/$creditNoteId/refund', body);
+      await Future.wait([loadInvoicingAndCustomers(), loadAccounting(), loadDashboard()]);
+      dataRefreshNotifier.notify(RefreshDomain.invoices);
+      dataRefreshNotifier.notify(RefreshDomain.accounting);
+      return (success: true, message: 'Customer refund recorded to Cash/Bank & AR.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> voidCreditNote(String creditNoteId, {String? reason}) async {
+    try {
+      await apiClient.postJson('/api/v1/credit-notes/$creditNoteId/void', {
+        if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+      });
+      await Future.wait([
+        loadInvoicingAndCustomers(),
+        loadProductsAndInventory(),
+        loadAccounting(),
+        loadDashboard(),
+      ]);
+      dataRefreshNotifier.notify(RefreshDomain.invoices);
+      dataRefreshNotifier.notify(RefreshDomain.accounting);
+      return (success: true, message: 'Credit Note voided & reversing journal posted.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> createVendorCredit(Map<String, dynamic> body) async {
+    try {
+      final res = await apiClient.postJson('/api/v1/vendor-credits', body);
+      await Future.wait([
+        loadPurchases(),
+        loadInvoicingAndCustomers(),
+        loadProductsAndInventory(),
+        loadAccounting(),
+        loadDashboard(),
+      ]);
+      dataRefreshNotifier.notify(RefreshDomain.accounting);
+      final vc = res['vendorCredit'] is Map ? res['vendorCredit'] as Map<String, dynamic> : null;
+      final vcNum = vc?['creditNumber']?.toString() ?? 'Vendor Credit';
+      return (success: true, message: 'Vendor Credit $vcNum recorded to GL.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> applyVendorCredit(
+    String vendorCreditId,
+    String billId,
+    double amount,
+  ) async {
+    try {
+      await apiClient.postJson('/api/v1/vendor-credits/$vendorCreditId/apply', {
+        'billId': billId,
+        'amount': amount,
+      });
+      await Future.wait([loadPurchases(), loadAccounting(), loadDashboard()]);
+      return (success: true, message: 'Vendor Credit applied to Purchase Bill.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> refundVendorCredit(
+    String vendorCreditId,
+    Map<String, dynamic> body,
+  ) async {
+    try {
+      await apiClient.postJson('/api/v1/vendor-credits/$vendorCreditId/refund', body);
+      await Future.wait([loadPurchases(), loadAccounting(), loadDashboard()]);
+      dataRefreshNotifier.notify(RefreshDomain.accounting);
+      return (success: true, message: 'Supplier refund recorded to Cash/Bank & AP.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> voidVendorCredit(String vendorCreditId, {String? reason}) async {
+    try {
+      await apiClient.postJson('/api/v1/vendor-credits/$vendorCreditId/void', {
+        if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+      });
+      await Future.wait([
+        loadPurchases(),
+        loadProductsAndInventory(),
+        loadAccounting(),
+        loadDashboard(),
+      ]);
+      dataRefreshNotifier.notify(RefreshDomain.accounting);
+      return (success: true, message: 'Vendor Credit voided & reversing journal posted.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  // ── Estimates / Quotes (Phase 3) ────────────────────────────────────────────
+
+  Future<({bool success, String message, EstimateModel? estimate})> createEstimate(
+    Map<String, dynamic> body,
+  ) async {
+    try {
+      final res = await apiClient.postJson('/api/v1/estimates', body);
+      await loadInvoicingAndCustomers();
+      dataRefreshNotifier.notify(RefreshDomain.invoices);
+      final raw = res['estimate'] is Map ? res['estimate'] as Map<String, dynamic> : null;
+      final est = raw != null ? EstimateModel.fromJson(raw) : null;
+      return (
+        success: true,
+        message: 'Estimate ${est?.estimateNumber ?? ''} saved (non-posting).',
+        estimate: est,
+      );
+    } on ApiException catch (e) {
+      return (success: false, message: e.message, estimate: null);
+    }
+  }
+
+  Future<({bool success, String message})> updateEstimate(
+    String estimateId,
+    Map<String, dynamic> body,
+  ) async {
+    try {
+      await apiClient.patchJson('/api/v1/estimates/$estimateId', body);
+      await loadInvoicingAndCustomers();
+      dataRefreshNotifier.notify(RefreshDomain.invoices);
+      return (success: true, message: 'Estimate updated.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message})> updateEstimateStatus(
+    String estimateId,
+    String status,
+  ) async {
+    try {
+      await apiClient.patchJson('/api/v1/estimates/$estimateId/status', {'status': status});
+      await loadInvoicingAndCustomers();
+      dataRefreshNotifier.notify(RefreshDomain.invoices);
+      return (success: true, message: 'Estimate marked as $status.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message, InvoiceModel? invoice})> convertEstimateToInvoice(
+    String estimateId, {
+    Map<String, dynamic>? options,
+  }) async {
+    try {
+      final res = await apiClient.postJson('/api/v1/estimates/$estimateId/convert', options ?? {});
+      await Future.wait([loadInvoicingAndCustomers(), loadAccounting(), loadDashboard()]);
+      dataRefreshNotifier.notify(RefreshDomain.invoices);
+      dataRefreshNotifier.notify(RefreshDomain.accounting);
+      final rawInv = res['invoice'] is Map ? res['invoice'] as Map<String, dynamic> : null;
+      final inv = rawInv != null ? InvoiceModel.fromJson(rawInv) : null;
+      return (
+        success: true,
+        message: 'Converted to Tax Invoice ${inv?.invoiceNumber ?? ''} & posted to GL.',
+        invoice: inv,
+      );
+    } on ApiException catch (e) {
+      return (success: false, message: e.message, invoice: null);
+    }
+  }
+
+  // ── Purchase Orders (Phase 3) ───────────────────────────────────────────────
+
+  Future<({bool success, String message, PurchaseOrderModel? purchaseOrder})> createPurchaseOrder(
+    Map<String, dynamic> body,
+  ) async {
+    try {
+      final res = await apiClient.postJson('/api/v1/purchase-orders', body);
+      await loadPurchases();
+      final raw = res['purchaseOrder'] is Map ? res['purchaseOrder'] as Map<String, dynamic> : null;
+      final po = raw != null ? PurchaseOrderModel.fromJson(raw) : null;
+      return (
+        success: true,
+        message: 'Purchase Order ${po?.poNumber ?? ''} created (non-posting).',
+        purchaseOrder: po,
+      );
+    } on ApiException catch (e) {
+      return (success: false, message: e.message, purchaseOrder: null);
+    }
+  }
+
+  Future<({bool success, String message})> updatePurchaseOrderStatus(
+    String poId,
+    String status,
+  ) async {
+    try {
+      await apiClient.patchJson('/api/v1/purchase-orders/$poId/status', {'status': status});
+      await loadPurchases();
+      return (success: true, message: 'Purchase Order marked as $status.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message, PurchaseBillModel? bill})> convertPurchaseOrderToBill(
+    String poId, {
+    String paymentSource = 'CREDIT',
+    bool updateStock = true,
+    String? notes,
+  }) async {
+    try {
+      final res = await apiClient.postJson('/api/v1/purchase-orders/$poId/convert', {
+        'paymentSource': paymentSource,
+        'updateStock': updateStock,
+        if (notes != null && notes.trim().isNotEmpty) 'notes': notes.trim(),
+      });
+      await Future.wait([
+        loadPurchases(),
+        loadProductsAndInventory(),
+        loadAccounting(),
+        loadDashboard(),
+      ]);
+      dataRefreshNotifier.notify(RefreshDomain.accounting);
+      final rawBill = res['bill'] is Map ? res['bill'] as Map<String, dynamic> : null;
+      final bill = rawBill != null ? PurchaseBillModel.fromJson(rawBill) : null;
+      return (
+        success: true,
+        message: 'Converted to Bill ${bill?.billNumber ?? ''} & posted to GL.',
+        bill: bill,
+      );
+    } on ApiException catch (e) {
+      return (success: false, message: e.message, bill: null);
+    }
+  }
+
+  // ── Vouchers & Delivery Notes (Phase 4) ────────────────────────────────────
+
+  Future<({bool success, String message, ReceiptVoucherModel? voucher})> createReceiptVoucher(
+    Map<String, dynamic> body,
+  ) async {
+    try {
+      final res = await apiClient.postJson('/api/v1/vouchers/receipt', body);
+      await Future.wait([loadInvoicingAndCustomers(), loadAccounting(), loadDashboard()]);
+      dataRefreshNotifier.notify(RefreshDomain.invoices);
+      dataRefreshNotifier.notify(RefreshDomain.accounting);
+      final raw = res['receiptVoucher'] is Map ? res['receiptVoucher'] as Map<String, dynamic> : null;
+      final rv = raw != null ? ReceiptVoucherModel.fromJson(raw) : null;
+      return (
+        success: true,
+        message: 'Receipt Voucher ${rv?.voucherNumber ?? ''} posted to GL.',
+        voucher: rv,
+      );
+    } on ApiException catch (e) {
+      return (success: false, message: e.message, voucher: null);
+    }
+  }
+
+  Future<({bool success, String message})> voidReceiptVoucher(String id, {String? reason}) async {
+    try {
+      await apiClient.postJson('/api/v1/vouchers/receipt/$id/void', {
+        if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+      });
+      await Future.wait([loadInvoicingAndCustomers(), loadAccounting(), loadDashboard()]);
+      dataRefreshNotifier.notify(RefreshDomain.invoices);
+      dataRefreshNotifier.notify(RefreshDomain.accounting);
+      return (success: true, message: 'Receipt Voucher voided & reversed in GL.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message, PaymentVoucherModel? voucher})> createPaymentVoucher(
+    Map<String, dynamic> body,
+  ) async {
+    try {
+      final res = await apiClient.postJson('/api/v1/vouchers/payment', body);
+      await Future.wait([loadPurchases(), loadAccounting(), loadDashboard()]);
+      dataRefreshNotifier.notify(RefreshDomain.accounting);
+      final raw = res['paymentVoucher'] is Map ? res['paymentVoucher'] as Map<String, dynamic> : null;
+      final pv = raw != null ? PaymentVoucherModel.fromJson(raw) : null;
+      return (
+        success: true,
+        message: 'Payment Voucher ${pv?.voucherNumber ?? ''} posted to GL.',
+        voucher: pv,
+      );
+    } on ApiException catch (e) {
+      return (success: false, message: e.message, voucher: null);
+    }
+  }
+
+  Future<({bool success, String message})> voidPaymentVoucher(String id, {String? reason}) async {
+    try {
+      await apiClient.postJson('/api/v1/vouchers/payment/$id/void', {
+        if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+      });
+      await Future.wait([loadPurchases(), loadAccounting(), loadDashboard()]);
+      dataRefreshNotifier.notify(RefreshDomain.accounting);
+      return (success: true, message: 'Payment Voucher voided & reversed in GL.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  Future<({bool success, String message, DeliveryNoteModel? deliveryNote})> createDeliveryNote(
+    Map<String, dynamic> body,
+  ) async {
+    try {
+      final res = await apiClient.postJson('/api/v1/delivery-notes', body);
+      await loadInvoicingAndCustomers();
+      dataRefreshNotifier.notify(RefreshDomain.invoices);
+      final raw = res['deliveryNote'] is Map ? res['deliveryNote'] as Map<String, dynamic> : null;
+      final dn = raw != null ? DeliveryNoteModel.fromJson(raw) : null;
+      return (
+        success: true,
+        message: 'Delivery Note ${dn?.dnNumber ?? ''} generated (non-posting, zero prices).',
+        deliveryNote: dn,
+      );
+    } on ApiException catch (e) {
+      return (success: false, message: e.message, deliveryNote: null);
+    }
+  }
+
+  Future<({bool success, String message})> updateDeliveryNoteStatus(
+    String id,
+    String status, {
+    String? receivedByName,
+  }) async {
+    try {
+      await apiClient.patchJson('/api/v1/delivery-notes/$id/status', {
+        'status': status,
+        if (receivedByName != null && receivedByName.trim().isNotEmpty) 'receivedByName': receivedByName.trim(),
+      });
+      await loadInvoicingAndCustomers();
+      dataRefreshNotifier.notify(RefreshDomain.invoices);
+      return (success: true, message: 'Delivery Note marked as $status.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  // =========================================================================
+  // PHASE 5: BANK RECONCILIATION ENGINE
+  // =========================================================================
+
+  ({BankReconciliationModel? reconciliation, List<UnmatchedBookLineModel> unmatchedBookLines})
+      _parseReconciliationDetailPayload(Map<String, dynamic> res) {
+    final recRaw = res['reconciliation'] is Map ? res['reconciliation'] as Map<String, dynamic> : null;
+    final rec = recRaw != null ? BankReconciliationModel.fromJson(recRaw) : null;
+    final bookRaw = res['unmatchedBookLines'] is List
+        ? (res['unmatchedBookLines'] as List)
+            .whereType<Map<String, dynamic>>()
+            .map(UnmatchedBookLineModel.fromJson)
+            .toList()
+        : <UnmatchedBookLineModel>[];
+    return (reconciliation: rec, unmatchedBookLines: bookRaw);
+  }
+
+  Future<
+      ({
+        bool success,
+        String message,
+        BankReconciliationModel? reconciliation,
+        List<UnmatchedBookLineModel> unmatchedBookLines,
+      })> getBankReconciliationDetail(String id) async {
+    try {
+      final res = await apiClient.getJson('/api/v1/reconciliations/$id');
+      final parsed = _parseReconciliationDetailPayload(res);
+      return (
+        success: true,
+        message: 'Loaded',
+        reconciliation: parsed.reconciliation,
+        unmatchedBookLines: parsed.unmatchedBookLines,
+      );
+    } on ApiException catch (e) {
+      return (
+        success: false,
+        message: e.message,
+        reconciliation: null,
+        unmatchedBookLines: const <UnmatchedBookLineModel>[],
+      );
+    }
+  }
+
+  Future<
+      ({
+        bool success,
+        String message,
+        BankReconciliationModel? reconciliation,
+        List<UnmatchedBookLineModel> unmatchedBookLines,
+      })> createBankReconciliation(Map<String, dynamic> body) async {
+    try {
+      final res = await apiClient.postJson('/api/v1/reconciliations', body);
+      final parsed = _parseReconciliationDetailPayload(res);
+      await loadAccounting();
+      dataRefreshNotifier.notify(RefreshDomain.accounting);
+      return (
+        success: true,
+        message: 'Reconciliation ${parsed.reconciliation?.reconciliationNumber ?? ''} created.',
+        reconciliation: parsed.reconciliation,
+        unmatchedBookLines: parsed.unmatchedBookLines,
+      );
+    } on ApiException catch (e) {
+      return (
+        success: false,
+        message: e.message,
+        reconciliation: null,
+        unmatchedBookLines: const <UnmatchedBookLineModel>[],
+      );
+    }
+  }
+
+  Future<
+      ({
+        bool success,
+        String message,
+        BankReconciliationModel? reconciliation,
+        List<UnmatchedBookLineModel> unmatchedBookLines,
+      })> importBankStatement(String id, Map<String, dynamic> body) async {
+    try {
+      final res = await apiClient.postJson('/api/v1/reconciliations/$id/import', body);
+      final parsed = _parseReconciliationDetailPayload(res);
+      await loadAccounting();
+      return (
+        success: true,
+        message: 'Statement lines imported.',
+        reconciliation: parsed.reconciliation,
+        unmatchedBookLines: parsed.unmatchedBookLines,
+      );
+    } on ApiException catch (e) {
+      return (
+        success: false,
+        message: e.message,
+        reconciliation: null,
+        unmatchedBookLines: const <UnmatchedBookLineModel>[],
+      );
+    }
+  }
+
+  Future<
+      ({
+        bool success,
+        String message,
+        BankReconciliationModel? reconciliation,
+        List<UnmatchedBookLineModel> unmatchedBookLines,
+      })> autoMatchReconciliation(String id) async {
+    try {
+      final res = await apiClient.postJson('/api/v1/reconciliations/$id/auto-match', {});
+      final parsed = _parseReconciliationDetailPayload(res);
+      final count = (res['matchedCount'] is num) ? (res['matchedCount'] as num).toInt() : 0;
+      await loadAccounting();
+      return (
+        success: true,
+        message: count > 0 ? 'Auto-matched $count transaction(s).' : 'No new exact matches found.',
+        reconciliation: parsed.reconciliation,
+        unmatchedBookLines: parsed.unmatchedBookLines,
+      );
+    } on ApiException catch (e) {
+      return (
+        success: false,
+        message: e.message,
+        reconciliation: null,
+        unmatchedBookLines: const <UnmatchedBookLineModel>[],
+      );
+    }
+  }
+
+  Future<
+      ({
+        bool success,
+        String message,
+        BankReconciliationModel? reconciliation,
+        List<UnmatchedBookLineModel> unmatchedBookLines,
+      })> matchReconciliationLine(String reconciliationId, String lineId, String? journalLineId) async {
+    try {
+      final res = await apiClient.patchJson(
+        '/api/v1/reconciliations/$reconciliationId/lines/$lineId/match',
+        {'journalLineId': journalLineId},
+      );
+      final parsed = _parseReconciliationDetailPayload(res);
+      await loadAccounting();
+      return (
+        success: true,
+        message: journalLineId != null ? 'Statement line matched to GL.' : 'Statement line unmatched.',
+        reconciliation: parsed.reconciliation,
+        unmatchedBookLines: parsed.unmatchedBookLines,
+      );
+    } on ApiException catch (e) {
+      return (
+        success: false,
+        message: e.message,
+        reconciliation: null,
+        unmatchedBookLines: const <UnmatchedBookLineModel>[],
+      );
+    }
+  }
+
+  Future<
+      ({
+        bool success,
+        String message,
+        BankReconciliationModel? reconciliation,
+        List<UnmatchedBookLineModel> unmatchedBookLines,
+      })> completeBankReconciliation(String id, {String? notes}) async {
+    try {
+      final res = await apiClient.postJson('/api/v1/reconciliations/$id/complete', {
+        if (notes != null && notes.trim().isNotEmpty) 'notes': notes.trim(),
+      });
+      final parsed = _parseReconciliationDetailPayload(res);
+      await loadAccounting();
+      dataRefreshNotifier.notify(RefreshDomain.accounting);
+      return (
+        success: true,
+        message: 'Reconciliation ${parsed.reconciliation?.reconciliationNumber ?? ''} completed and locked.',
+        reconciliation: parsed.reconciliation,
+        unmatchedBookLines: parsed.unmatchedBookLines,
+      );
+    } on ApiException catch (e) {
+      return (
+        success: false,
+        message: e.message,
+        reconciliation: null,
+        unmatchedBookLines: const <UnmatchedBookLineModel>[],
+      );
+    }
+  }
+
+  Future<({bool success, String message})> deleteBankReconciliation(String id) async {
+    try {
+      await apiClient.deleteJson('/api/v1/reconciliations/$id');
+      await loadAccounting();
+      dataRefreshNotifier.notify(RefreshDomain.accounting);
+      return (success: true, message: 'Draft reconciliation deleted.');
     } on ApiException catch (e) {
       return (success: false, message: e.message);
     }

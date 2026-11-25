@@ -25,7 +25,9 @@ export type TransactionEventType =
   | 'SALE_CASH'
   | 'SALE_CREDIT'
   | 'SALE_REFUND'
-  | 'EXPENSE_PAYMENT';
+  | 'EXPENSE_PAYMENT'
+  | 'CREDIT_NOTE'
+  | 'VENDOR_CREDIT';
 
 export interface BaseEventPayload {
   companyId: string;
@@ -66,4 +68,20 @@ export interface ExpenseEventPayload extends BaseEventPayload {
   taxAmount?: Decimal; // Input VAT recoverable if applicable
   totalAmount: Decimal;
   paymentAccountCode?: string; // 1010 Cash, 1020 Bank
+}
+
+export interface CreditNoteEventPayload extends BaseEventPayload {
+  subtotal: Decimal;
+  taxAmount: Decimal;
+  totalAmount: Decimal;
+  costOfGoodsSold?: Decimal; // Inventory asset restored when restockItems is enabled
+  customerId?: string;
+}
+
+export interface VendorCreditEventPayload extends BaseEventPayload {
+  subtotal: Decimal;
+  taxAmount: Decimal;
+  totalAmount: Decimal;
+  creditAccountCode?: string; // 1300 Inventory (if reducing stock) or 5010 / 6xxx expense account
+  supplierId: string;
 }

@@ -65,12 +65,13 @@ export class MembersService {
       },
     });
 
+    const publicBaseUrl = (process.env.APP_PUBLIC_URL || 'http://localhost:3000').replace(/\/+$/, '');
     return {
       invitationId: invitation.id,
       email: invitation.email,
       roleName: invitation.role.name,
       token, // Return raw token for sending via email or direct link
-      inviteLink: `http://localhost:3000/api/v1/members/accept-invite?token=${token}`,
+      inviteLink: `${publicBaseUrl}/api/v1/members/accept-invite?token=${token}`,
       expiresAt: invitation.expiresAt,
       jitAccessDays: input.validDays ?? null,
       membershipExpiresAt,

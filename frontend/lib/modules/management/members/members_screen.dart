@@ -149,7 +149,7 @@ class _MembersScreenState extends State<MembersScreen> {
             label: const Text('Copy Invitation Link'),
             onPressed: () async {
               await Clipboard.setData(ClipboardData(text: inviteLink));
-              if (!ctx.mounted) return;
+              if (!ctx.mounted || !mounted) return;
               Navigator.pop(ctx);
               ScaffoldMessenger.of(context).showSnackBar(
                 const SnackBar(

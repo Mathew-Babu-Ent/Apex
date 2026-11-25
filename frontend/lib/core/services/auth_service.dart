@@ -371,6 +371,24 @@ class AuthService extends ChangeNotifier {
     }
   }
 
+  Future<Map<String, dynamic>> acceptTerms() async {
+    final res = await apiClient.postJson('/api/v1/legal/terms/accept', {'version': '1.0.0'});
+    if (res['success'] == true) {
+      if (_currentUser != null) {
+        _currentUser = AuthUserModel(
+          id: _currentUser!.id,
+          email: _currentUser!.email,
+          fullName: _currentUser!.fullName,
+          isMfaEnabled: _currentUser!.isMfaEnabled,
+          tosAcceptedVersion: '1.0.0',
+        );
+        await _persistSessionSnapshot();
+      }
+      notifyListeners();
+    }
+    return res;
+  }
+
   Future<void> _persistSessionSnapshot() async {
     if (_currentUser == null || _currentCompany == null) return;
     await tokenStore.saveSessionJson(

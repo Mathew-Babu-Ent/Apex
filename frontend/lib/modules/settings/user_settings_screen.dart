@@ -8,6 +8,7 @@ import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_typography.dart';
 import '../../core/widgets/app_card.dart';
 import '../../core/widgets/status_badge.dart';
+import '../../core/widgets/terms_acceptance_modal.dart';
 import 'virtual_hardware_simulator.dart';
 
 /// User Settings Screen organized into dedicated subpages/tabs:
@@ -187,6 +188,18 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
   final _ibanCtrl = TextEditingController(text: 'BH00APEX00001234567890');
   final _accountNumberCtrl = TextEditingController(text: '1234567890');
   final _swiftCtrl = TextEditingController(text: 'APEXBHBM');
+
+  // POS & Print Customization State
+  final _receiptTaglineCtrl = TextEditingController(text: 'High Performance Systems & Warranty Center');
+  final _receiptPhoneCtrl = TextEditingController(text: '+973 17 000 000');
+  final _receiptSocialCtrl = TextEditingController(text: 'www.apexerp.bh • @apex.bh');
+  final _receiptReturnPolicyCtrl = TextEditingController(text: 'Goods returnable within 3 days with original invoice & tags.');
+  final _receiptFooterNoteCtrl = TextEditingController(text: 'Thank you for choosing Apex! Visit us again.');
+  bool _showCrOnReceipt = true;
+  bool _showVatOnReceipt = true;
+  bool _showBarcodeOnReceipt = true;
+  bool _showCashierOnReceipt = true;
+  String _receiptPaperWidth = '80mm';
 
   // Manual Search Query
   String _manualSearchQuery = '';
@@ -1161,6 +1174,119 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
                         ],
                       ),
                     ),
+
+                    const SizedBox(height: 16),
+
+                    // POS Receipt & Document Print Customization Card
+                    AppCard(
+                      title: 'POS Thermal Receipt & Print Customization',
+                      subtitle: 'Customize branding, policy text, and tax disclosures on thermal receipts and printouts.',
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  controller: _receiptTaglineCtrl,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Header Tagline / Subtitle',
+                                    hintText: 'e.g. High Performance Systems & Warranty Center',
+                                  ),
+                                  onChanged: (_) => setState(() {}),
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: TextField(
+                                  controller: _receiptPhoneCtrl,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Receipt Contact Phone',
+                                    hintText: '+973 17 000 000',
+                                  ),
+                                  onChanged: (_) => setState(() {}),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  controller: _receiptSocialCtrl,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Website / Instagram Handle',
+                                    hintText: 'www.apexerp.bh • @apex.bh',
+                                  ),
+                                  onChanged: (_) => setState(() {}),
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: DropdownButtonFormField<String>(
+                                  value: _receiptPaperWidth,
+                                  decoration: const InputDecoration(labelText: 'Thermal Paper Width *'),
+                                  items: const [
+                                    DropdownMenuItem(value: '80mm', child: Text('80mm Standard (Desktop Thermal)')),
+                                    DropdownMenuItem(value: '58mm', child: Text('58mm Condensed (Portable Mini)')),
+                                  ],
+                                  onChanged: (val) {
+                                    if (val != null) setState(() => _receiptPaperWidth = val);
+                                  },
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 14),
+                          Wrap(
+                            spacing: 16,
+                            runSpacing: 8,
+                            children: [
+                              FilterChip(
+                                label: const Text('Show CR Number'),
+                                selected: _showCrOnReceipt,
+                                onSelected: (v) => setState(() => _showCrOnReceipt = v),
+                              ),
+                              FilterChip(
+                                label: const Text('Show TRN / VAT Number'),
+                                selected: _showVatOnReceipt,
+                                onSelected: (v) => setState(() => _showVatOnReceipt = v),
+                              ),
+                              FilterChip(
+                                label: const Text('Print Receipt Barcode'),
+                                selected: _showBarcodeOnReceipt,
+                                onSelected: (v) => setState(() => _showBarcodeOnReceipt = v),
+                              ),
+                              FilterChip(
+                                label: const Text('Show Cashier Name'),
+                                selected: _showCashierOnReceipt,
+                                onSelected: (v) => setState(() => _showCashierOnReceipt = v),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 14),
+                          TextField(
+                            controller: _receiptReturnPolicyCtrl,
+                            maxLines: 2,
+                            decoration: const InputDecoration(
+                              labelText: 'Return & Exchange Policy Notice',
+                              hintText: 'e.g. Goods returnable within 3 days with original invoice and tags.',
+                            ),
+                            onChanged: (_) => setState(() {}),
+                          ),
+                          const SizedBox(height: 12),
+                          TextField(
+                            controller: _receiptFooterNoteCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Receipt Footer Thank You Message',
+                              hintText: 'e.g. Thank you for choosing Apex! Visit us again.',
+                            ),
+                            onChanged: (_) => setState(() {}),
+                          ),
+                        ],
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -1936,19 +2062,25 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
           'Step 4. Use Google-search style pagination at the bottom to navigate pages and adjust records per page.',
           'Step 5. Settle invoices via "Record Payment / Update Status" with support for Cash, Bank wire, or Split payment tender.',
           'Step 6. Charge invoices directly to an approved Customer Tab for corporate client deferred credit.',
+          'Step 7. Switch between all 5 commercial document template families (Apex Modern, Classic Executive, Minimalist Studio, Industrial Compact, Emerald Commercial) and attach itemized hardware specifications.',
+          'Step 8. Tax Credit Notes (CN-YYYY-XXXX): Open any Tax Invoice and click "Issue Credit Note" (or switch the Smart View header to Credit Notes) to reverse revenue & Output VAT, optionally restock goods, apply credits to open invoices, or refund Cash/Bank.',
+          'Step 9. Estimates & Quotations (EST-YYYY-XXXX): Switch the Smart View header to Estimates to draft commercial quotes with expiry dates, technical specs, and 1-click Convert to Tax Invoice.',
+          'Step 10. Delivery Notes & Receipt Vouchers (DN-* / RV-*): Generate price-redacted warehouse Delivery Notes from any Tax Invoice, and issue official Receipt Vouchers with triple signature blocks to record Cash/Bank customer collections.',
         ],
       },
       {
         'perm': 'acc.view_coa',
         'chapterNum': '4',
-        'title': 'Purchases, Operating Expenses & Recurring Commitments',
+        'title': 'Purchases, Vendor Credits & Operating Expenses',
         'icon': Icons.shopping_bag_outlined,
         'steps': [
           'Step 1. Record incoming supplier bills on Purchases with item-level VAT treatment (Standard 10%, Zero 0%, Exempt).',
           'Step 2. Enter supplier discounts on purchase bills to maintain strict BHD 3-decimal double-entry balance.',
           'Step 3. Record direct operating expenses by category (Rent, Utilities, Software, Logistics, Marketing, Payroll) without confusing ledger codes.',
           'Step 4. Schedule recurring commitments (e.g. monthly rent, telecom) under Recurring Expenses for automated tracking.',
-          'Step 5. Edit or delete purchase bills and operating expenses within the 3-day governance window with full audit trails.',
+          'Step 5. Vendor Credits (VC-YYYY-XXXX): Switch to the Vendor Credits tab or click "Issue Vendor Credit" on any Purchase Bill to reduce Accounts Payable (2010), reverse recoverable Input VAT (2110), return stock if needed, or record supplier refunds.',
+          'Step 6. Purchase Orders (PO-YYYY-XXXX): Issue non-posting Purchase Orders under the Purchase Orders tab and 1-click Convert to Bill when goods arrive (auto-posting AP and receiving inventory stock).',
+          'Step 7. Official Payment Vouchers (PV-YYYY-XXXX): Issue Payment Vouchers from the Payment Vouchers tab to discharge supplier bills or expenses via Cash/Bank with authorized signature PDFs and full void reversal support.',
         ],
       },
       {
@@ -1971,9 +2103,10 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
         'steps': [
           'Step 1. Track core executive metrics: Total Revenue, Operating Expenses, Net Operating Profit, and Total Assets.',
           'Step 2. Inspect real-time liquid fund balances for Cash drawers (1010) and Bank deposits (1020).',
-          'Step 3. Browse the official Chart of Accounts and open individual T-accounts to inspect debit/credit postings.',
+          'Step 3. Browse the official Chart of Accounts and click any account row to expand into the Full-Page Account Ledger Hub with running balances and clickable invoice deep-links.',
           'Step 4. Drill down into any ledger line to inspect and review the atomic balanced journal entry.',
-          'Step 5. Export comprehensive offline JSON ledger backups at any time from User Settings.',
+          'Step 5. Bank Reconciliation (BR-YYYY-XXXX): Open Banking & Liquid Funds > Bank Reconciliation to upload CSV/OFX bank statements, auto-match statement rows against Bank Ledger (1020), resolve discrepancies to BHD 0.000, lock sessions, and export A4 Audit PDFs.',
+          'Step 6. Export comprehensive offline JSON ledger backups at any time from User Settings.',
         ],
       },
       {
@@ -2019,6 +2152,18 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
                     variant: BadgeVariant.information,
                   ),
                 ],
+              ),
+              OutlinedButton.icon(
+                onPressed: () => showDialog(
+                  context: context,
+                  builder: (ctx) => const Dialog(
+                    backgroundColor: Colors.transparent,
+                    insetPadding: EdgeInsets.all(24),
+                    child: TermsAcceptanceModal(),
+                  ),
+                ),
+                icon: const Icon(Icons.gavel_outlined, size: 16),
+                label: const Text('Terms & Legal Compliance'),
               ),
             ],
           ),

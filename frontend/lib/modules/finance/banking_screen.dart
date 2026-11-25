@@ -10,6 +10,7 @@ import '../../core/utils/currency_formatter.dart';
 import '../../core/widgets/app_card.dart';
 import '../../core/widgets/stat_card.dart';
 import '../../core/widgets/status_badge.dart';
+import 'bank_reconciliation_tab.dart';
 
 /// Banking & Cash Management Page.
 /// Features a live Banking Overview dashboard and filterable Cash/Bank statement
@@ -31,7 +32,7 @@ class _BankingScreenState extends State<BankingScreen> with SingleTickerProvider
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 2, vsync: this);
+    _tabController = TabController(length: 3, vsync: this);
     _tabController.addListener(() {
       if (_tabController.index != _activeTabIndex && mounted) {
         setState(() => _activeTabIndex = _tabController.index);
@@ -244,6 +245,7 @@ class _BankingScreenState extends State<BankingScreen> with SingleTickerProvider
               tabs: const [
                 Tab(icon: Icon(Icons.dashboard_outlined, size: 18), text: 'Banking Overview'),
                 Tab(icon: Icon(Icons.receipt_long_outlined, size: 18), text: 'Bank Transactions & Statements'),
+                Tab(icon: Icon(Icons.fact_check_outlined, size: 18), text: 'Bank Reconciliation'),
               ],
             ),
           ),
@@ -435,7 +437,7 @@ class _BankingScreenState extends State<BankingScreen> with SingleTickerProvider
                 }).toList(),
               ),
             ),
-          ] else ...[
+          ] else if (_activeTabIndex == 1) ...[
             AppCard(
               title: 'Liquid Cash & Bank Transactions (${transactions.length})',
               action: OutlinedButton.icon(
@@ -531,6 +533,8 @@ class _BankingScreenState extends State<BankingScreen> with SingleTickerProvider
                       ),
                     ),
             ),
+          ] else ...[
+            BankReconciliationTab(liquidAccounts: liquidAccounts),
           ],
         ],
       ),

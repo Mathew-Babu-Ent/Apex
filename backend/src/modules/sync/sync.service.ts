@@ -1,16 +1,44 @@
 import { rawPrisma } from '../../core/database/prisma.client.js';
+import { ForbiddenError } from '../../core/errors/app.error.js';
 import { PosService } from '../pos/pos.service.js';
 import { ExpensesService } from '../expenses/expenses.service.js';
 import { InvoicingService } from '../invoicing/invoicing.service.js';
 import { InventoryService } from '../inventory/inventory.service.js';
 import { PushSyncInput, SyncMutation } from './sync.schemas.js';
 
+const SYNC_ENTITY_PERMISSION_MAP: Record<SyncMutation['entityType'], string> = {
+  SALE: 'sales.create',
+  EXPENSE: 'expenses.create',
+  INVOICE: 'invoicing.create',
+  CUSTOMER: 'invoicing.create',
+  STOCK_MOVEMENT: 'inventory.adjust',
+  PRODUCT: 'inventory.create',
+};
+
 export class SyncService {
   /**
    * High-throughput atomic sync push endpoint for offline desktop registers.
-   * Processes batched mutations idempotently with full double-entry accounting guarantees.
+   * Validates per-entity RBAC permissions up front (STRIDE: Elevation of Privilege)
+   * before processing batched mutations idempotently.
    */
-  static async push(companyId: string, userId: string, input: PushSyncInput) {
+  static async push(
+    companyId: string,
+    userId: string,
+    input: PushSyncInput,
+    callerPermissions?: string[]
+  ) {
+    if (callerPermissions !== undefined) {
+      const granted = new Set(callerPermissions);
+      for (const mutation of input.mutations) {
+        const requiredPerm = SYNC_ENTITY_PERMISSION_MAP[mutation.entityType];
+        if (!requiredPerm || !granted.has(requiredPerm)) {
+          throw new ForbiddenError(
+            `Sync denied: you lack permission '${requiredPerm ?? mutation.entityType}' required to push ${mutation.entityType} mutations.`
+          );
+        }
+      }
+    }
+
     const processed: string[] = [];
     const failed: { id: string; error: string }[] = [];
 

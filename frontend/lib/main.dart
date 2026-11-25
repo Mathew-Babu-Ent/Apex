@@ -11,6 +11,7 @@ import 'core/shell/app_shell.dart';
 import 'core/database/local_database.dart';
 import 'core/theme/app_theme.dart';
 import 'core/widgets/apex_splash_screen.dart';
+import 'core/widgets/terms_acceptance_modal.dart';
 import 'core/widgets/update_lock_overlay.dart';
 import 'modules/auth/auth_screen.dart';
 
@@ -137,6 +138,10 @@ class _ApexAppState extends State<ApexApp> {
             }
 
             if (_authService.isAuthenticated) {
+              final user = _authService.currentUser;
+              if (user != null && !user.hasAcceptedCurrentTerms) {
+                return const TermsAcceptanceModal();
+              }
               final compId = _authService.currentCompany?.id;
               if (compId != null && compId != _loadedCompanyId && !_apexStore.isLoading) {
                 WidgetsBinding.instance.addPostFrameCallback((_) => _syncWorkspaceIfNeeded());

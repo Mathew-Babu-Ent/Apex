@@ -62,6 +62,22 @@ class LocalDatabase {
         },
         onOpen: (db) async {
           await _createSchemaTables(db);
+          // Safe non-destructive column migrations for existing databases
+          for (final col in ['description', 'specifications']) {
+            try {
+              await db.execute('ALTER TABLE local_products ADD COLUMN $col TEXT;');
+            } catch (_) {}
+          }
+          for (final col in ['order_number', 'subject', 'payment_terms', 'template_family']) {
+            try {
+              await db.execute('ALTER TABLE local_invoices ADD COLUMN $col TEXT;');
+            } catch (_) {}
+          }
+          for (final tbl in ['local_invoices', 'local_purchases']) {
+            try {
+              await db.execute('ALTER TABLE $tbl ADD COLUMN credited_amount REAL NOT NULL DEFAULT 0.0;');
+            } catch (_) {}
+          }
         },
       ),
     );
@@ -181,6 +197,7 @@ class LocalDatabase {
         tax_amount REAL NOT NULL,
         total_amount REAL NOT NULL,
         paid_amount REAL NOT NULL DEFAULT 0.0,
+        credited_amount REAL NOT NULL DEFAULT 0.0,
         status TEXT NOT NULL,
         notes TEXT,
         is_read_only INTEGER NOT NULL DEFAULT 0,
@@ -234,8 +251,128 @@ class LocalDatabase {
         tax_amount REAL NOT NULL,
         total_amount REAL NOT NULL,
         paid_amount REAL NOT NULL DEFAULT 0.0,
+        credited_amount REAL NOT NULL DEFAULT 0.0,
         status TEXT NOT NULL,
         notes TEXT,
+        created_at TEXT NOT NULL
+      );
+    ''');
+
+    // 8d. Local Credit Notes (Phase 2)
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS local_credit_notes (
+        id TEXT PRIMARY KEY,
+        company_id TEXT NOT NULL,
+        credit_note_number TEXT NOT NULL,
+        invoice_id TEXT,
+        invoice_number TEXT,
+        customer_id TEXT,
+        customer_name TEXT NOT NULL,
+        issue_date TEXT NOT NULL,
+        reason TEXT,
+        notes TEXT,
+        template_family TEXT NOT NULL DEFAULT 'APEX_MODERN',
+        subtotal REAL NOT NULL,
+        tax_amount REAL NOT NULL,
+        total_amount REAL NOT NULL,
+        applied_amount REAL NOT NULL DEFAULT 0.0,
+        restock_items INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'ISSUED',
+        items_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL
+      );
+    ''');
+
+    // 8e. Local Vendor Credits (Phase 2)
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS local_vendor_credits (
+        id TEXT PRIMARY KEY,
+        company_id TEXT NOT NULL,
+        credit_number TEXT NOT NULL,
+        bill_id TEXT,
+        bill_number TEXT,
+        supplier_id TEXT,
+        supplier_name TEXT NOT NULL,
+        issue_date TEXT NOT NULL,
+        reason TEXT,
+        notes TEXT,
+        subtotal REAL NOT NULL,
+        tax_amount REAL NOT NULL,
+        total_amount REAL NOT NULL,
+        applied_amount REAL NOT NULL DEFAULT 0.0,
+        reduce_stock INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'OPEN',
+        items_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL
+      );
+    ''');
+
+    // 8f. Local Estimates & Purchase Orders (Phase 3)
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS local_estimates (
+        id TEXT PRIMARY KEY,
+        company_id TEXT NOT NULL,
+        estimate_number TEXT NOT NULL,
+        customer_id TEXT,
+        customer_name TEXT NOT NULL,
+        status TEXT NOT NULL,
+        json_data TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+    ''');
+
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS local_purchase_orders (
+        id TEXT PRIMARY KEY,
+        company_id TEXT NOT NULL,
+        po_number TEXT NOT NULL,
+        supplier_id TEXT NOT NULL,
+        supplier_name TEXT NOT NULL,
+        status TEXT NOT NULL,
+        json_data TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+    ''');
+
+    // 8g. Local Vouchers & Delivery Notes (Phase 4)
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS local_receipt_vouchers (
+        id TEXT PRIMARY KEY,
+        company_id TEXT NOT NULL,
+        voucher_number TEXT NOT NULL,
+        json_data TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+    ''');
+
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS local_payment_vouchers (
+        id TEXT PRIMARY KEY,
+        company_id TEXT NOT NULL,
+        voucher_number TEXT NOT NULL,
+        json_data TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+    ''');
+
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS local_delivery_notes (
+        id TEXT PRIMARY KEY,
+        company_id TEXT NOT NULL,
+        dn_number TEXT NOT NULL,
+        json_data TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+    ''');
+
+    // 8h. Local Bank Reconciliations snapshot (Phase 5)
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS local_bank_reconciliations (
+        id TEXT PRIMARY KEY,
+        company_id TEXT NOT NULL,
+        reconciliation_number TEXT NOT NULL,
+        status TEXT NOT NULL,
+        json_data TEXT NOT NULL,
         created_at TEXT NOT NULL
       );
     ''');

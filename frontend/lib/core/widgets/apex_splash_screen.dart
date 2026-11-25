@@ -1,250 +1,164 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
 import '../config/app_config.dart';
+import '../theme/app_colors.dart';
 
-/// Ultra-modern, professional animated splash & loading screen for Apex Financial OS.
-/// Features a glowing geometric emblem, animated status ticker, and explicit version indicator.
-class ApexSplashScreen extends StatefulWidget {
+/// Minimalist, high-precision desktop bootstrap screen for Apex Financial OS.
+/// Features a razor-sharp geometric delta emblem, authentic micro-loader, and clean typography.
+class ApexSplashScreen extends StatelessWidget {
   final String statusText;
 
   const ApexSplashScreen({
     super.key,
-    this.statusText = 'Initializing Apex Workspace...',
+    this.statusText = 'Loading workspace...',
   });
-
-  @override
-  State<ApexSplashScreen> createState() => _ApexSplashScreenState();
-}
-
-class _ApexSplashScreenState extends State<ApexSplashScreen>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _pulseController;
-  late final Animation<double> _glowAnimation;
-  late final Animation<double> _scaleAnimation;
-
-  final List<String> _loadingSteps = [
-    'Securing Financial Enclave...',
-    'Connecting Lakebase Ledger...',
-    'Verifying Bahrain VAT Parameters (10%)...',
-    'Loading Moving Average Engine (AVCO)...',
-    'Initializing Multi-Register Terminal...',
-  ];
-  int _currentStepIdx = 0;
-  Timer? _tickerTimer;
-
-  @override
-  void initState() {
-    super.initState();
-    _pulseController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1800),
-    )..repeat(reverse: true);
-
-    _glowAnimation = Tween<double>(begin: 0.35, end: 0.95).animate(
-      CurvedAnimation(parent: _pulseController, curve: Curves.easeInOut),
-    );
-
-    _scaleAnimation = Tween<double>(begin: 0.97, end: 1.03).animate(
-      CurvedAnimation(parent: _pulseController, curve: Curves.easeInOut),
-    );
-
-    _tickerTimer = Timer.periodic(const Duration(milliseconds: 700), (t) {
-      if (mounted) {
-        setState(() {
-          _currentStepIdx = (_currentStepIdx + 1) % _loadingSteps.length;
-        });
-      }
-    });
-  }
-
-  @override
-  void dispose() {
-    _tickerTimer?.cancel();
-    _pulseController.dispose();
-    super.dispose();
-  }
 
   @override
   Widget build(BuildContext context) {
     final version = AppConfig.defaultAppVersion;
 
     return Scaffold(
-      body: Container(
-        width: double.infinity,
-        height: double.infinity,
-        decoration: const BoxDecoration(
-          gradient: RadialGradient(
-            center: Alignment(0.0, -0.15),
-            radius: 1.1,
-            colors: [
-              Color(0xFF1E293B), // Slate 800
-              Color(0xFF0F172A), // Slate 900
-              Color(0xFF070B14), // Deep Void Navy
+      backgroundColor: const Color(0xFF0F172A), // Clean deep slate
+      body: Stack(
+        alignment: Alignment.center,
+        children: [
+          // Center clean brand core
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              // Geometric Architectural Apex Delta Mark
+              Container(
+                width: 64,
+                height: 64,
+                decoration: BoxDecoration(
+                  color: const Color(0xFF1E293B),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: const Color(0xFF334155), width: 1.2),
+                ),
+                child: Center(
+                  child: CustomPaint(
+                    size: const Size(28, 28),
+                    painter: _ApexDeltaPainter(),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 24),
+
+              // Razor-sharp Typography: "A P E X"
+              Text(
+                'A P E X',
+                style: GoogleFonts.plusJakartaSans(
+                  fontSize: 24,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 6.0,
+                  color: Colors.white,
+                ),
+              ),
+              const SizedBox(height: 6),
+
+              // Architectural Subtitle
+              Text(
+                'COMMERCIAL FINANCIAL OS',
+                style: GoogleFonts.plusJakartaSans(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 2.0,
+                  color: const Color(0xFF64748B),
+                ),
+              ),
+              const SizedBox(height: 32),
+
+              // Minimalist 2px Micro Progress Bar
+              SizedBox(
+                width: 180,
+                height: 2.5,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(2),
+                  child: const LinearProgressIndicator(
+                    backgroundColor: Color(0xFF1E293B),
+                    valueColor: AlwaysStoppedAnimation<Color>(AppColors.primaryAccent),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+
+              // Genuine Authentic Status
+              Text(
+                statusText,
+                style: GoogleFonts.plusJakartaSans(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w500,
+                  letterSpacing: 0.2,
+                  color: const Color(0xFF94A3B8),
+                ),
+              ),
             ],
-            stops: [0.0, 0.55, 1.0],
           ),
-        ),
-        child: Stack(
-          alignment: Alignment.center,
-          children: [
-            // Center animated brand core
-            Column(
+
+          // Bottom Version Tag
+          Positioned(
+            bottom: 24,
+            child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                AnimatedBuilder(
-                  animation: _pulseController,
-                  builder: (context, child) {
-                    return Transform.scale(
-                      scale: _scaleAnimation.value,
-                      child: Container(
-                        width: 96,
-                        height: 96,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: const Color(0xFF0F172A),
-                          border: Border.all(
-                            color: const Color(0xFF6366F1).withValues(alpha: _glowAnimation.value),
-                            width: 2.2,
-                          ),
-                          boxShadow: [
-                            BoxShadow(
-                              color: const Color(0xFF6366F1).withValues(alpha: _glowAnimation.value * 0.45),
-                              blurRadius: 36,
-                              spreadRadius: 8,
-                            ),
-                            BoxShadow(
-                              color: const Color(0xFF06B6D4).withValues(alpha: _glowAnimation.value * 0.25),
-                              blurRadius: 20,
-                              spreadRadius: 2,
-                            ),
-                          ],
-                        ),
-                        child: const Center(
-                          child: Icon(
-                            Icons.auto_awesome,
-                            size: 44,
-                            color: Colors.white,
-                          ),
-                        ),
-                      ),
-                    );
-                  },
-                ),
-                const SizedBox(height: 28),
-
-                // Stylized Typography: "A P E X"
-                ShaderMask(
-                  shaderCallback: (bounds) => const LinearGradient(
-                    colors: [Colors.white, Color(0xFFE2E8F0), Color(0xFF94A3B8)],
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                  ).createShader(bounds),
-                  child: const Text(
-                    'A P E X',
-                    style: TextStyle(
-                      fontFamily: 'sans-serif',
-                      fontSize: 32,
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: 8.0,
-                      color: Colors.white,
-                    ),
+                Container(
+                  width: 6,
+                  height: 6,
+                  decoration: const BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: Color(0xFF10B981),
                   ),
                 ),
-                const SizedBox(height: 8),
-
-                // Enterprise Bahrain Subtitle
-                const Text(
-                  'BAHRAIN FINANCIAL & INVENTORY SUITE',
-                  style: TextStyle(
-                    fontFamily: 'sans-serif',
+                const SizedBox(width: 8),
+                Text(
+                  'v$version • Bahrain Commercial Suite',
+                  style: GoogleFonts.plusJakartaSans(
                     fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 2.5,
-                    color: Color(0xFF94A3B8),
-                  ),
-                ),
-                const SizedBox(height: 36),
-
-                // Sleek Gradient Progress Indicator
-                SizedBox(
-                  width: 220,
-                  height: 3.5,
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(2),
-                    child: const LinearProgressIndicator(
-                      backgroundColor: Color(0xFF1E293B),
-                      valueColor: AlwaysStoppedAnimation<Color>(Color(0xFF6366F1)),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 18),
-
-                // Cycling Animated Security/Ledger Status Ticker
-                AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 300),
-                  child: Text(
-                    _loadingSteps[_currentStepIdx],
-                    key: ValueKey<int>(_currentStepIdx),
-                    style: const TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 12,
-                      fontWeight: FontWeight.w500,
-                      letterSpacing: 0.5,
-                      color: Color(0xFFCBD5E1),
-                    ),
+                    fontWeight: FontWeight.w500,
+                    letterSpacing: 0.3,
+                    color: const Color(0xFF64748B),
                   ),
                 ),
               ],
             ),
-
-            // Bottom Version & Compliance Badge
-            Positioned(
-              bottom: 24,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF1E293B).withValues(alpha: 0.65),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(
-                    color: const Color(0xFF334155).withValues(alpha: 0.6),
-                  ),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 7,
-                      height: 7,
-                      decoration: const BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: Color(0xFF10B981), // Emerald pulse dot
-                        boxShadow: [
-                          BoxShadow(
-                            color: Color(0xFF10B981),
-                            blurRadius: 6,
-                            spreadRadius: 1,
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      'v$version • Bahrain Enterprise Edition',
-                      style: const TextStyle(
-                        fontFamily: 'sans-serif',
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        letterSpacing: 0.4,
-                        color: Color(0xFF94A3B8),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
+}
+
+/// Razor-sharp geometric Delta (Apex) vector mark
+class _ApexDeltaPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = AppColors.primaryAccent
+      ..style = PaintingStyle.fill;
+
+    final path = Path()
+      ..moveTo(size.width * 0.5, 2.0)
+      ..lineTo(size.width - 2.0, size.height - 2.0)
+      ..lineTo(size.width * 0.5, size.height * 0.72)
+      ..lineTo(2.0, size.height - 2.0)
+      ..close();
+
+    canvas.drawPath(path, paint);
+
+    // Inner geometric facet
+    final facetPaint = Paint()
+      ..color = Colors.white.withValues(alpha: 0.28)
+      ..style = PaintingStyle.fill;
+
+    final facetPath = Path()
+      ..moveTo(size.width * 0.5, 2.0)
+      ..lineTo(size.width - 2.0, size.height - 2.0)
+      ..lineTo(size.width * 0.5, size.height * 0.72)
+      ..close();
+
+    canvas.drawPath(facetPath, facetPaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }

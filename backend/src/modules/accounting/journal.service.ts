@@ -170,93 +170,101 @@ export class JournalService {
     entryId: string,
     reason: string
   ) {
-    return rawPrisma.$transaction(async (tx) => {
-      const original = await tx.journalEntry.findFirst({
-        where: { id: entryId, companyId },
-        include: {
-          lines: {
-            include: {
-              account: true,
-            },
+    return rawPrisma.$transaction((tx) =>
+      JournalService.reverseEntryInTx(tx, companyId, userId, entryId, reason)
+    );
+  }
+
+  /**
+   * Transaction-scoped compensating journal reversal for atomic integration with Voucher voids.
+   */
+  static async reverseEntryInTx(
+    tx: Prisma.TransactionClient,
+    companyId: string,
+    userId: string,
+    entryId: string,
+    reason: string
+  ) {
+    const original = await tx.journalEntry.findFirst({
+      where: { id: entryId, companyId },
+      include: {
+        lines: {
+          include: {
+            account: true,
           },
         },
-      });
-
-      if (!original) {
-        throw new NotFoundError('Journal Entry', entryId);
-      }
-
-      if (original.status !== 'POSTED') {
-        throw new BadRequestError(`Cannot reverse entry '${original.entryNumber}' with status ${original.status}.`);
-      }
-
-      if (original.reversalPairId) {
-        throw new BadRequestError(`Journal entry '${original.entryNumber}' has already been reversed.`);
-      }
-
-      // Generate reversing lines (Swap debits and credits)
-      const reversingLines: JournalLineDraft[] = original.lines.map((line) => ({
-        accountCode: line.account.code,
-        debit: new Decimal(line.credit.toString()), // Credit becomes Debit
-        credit: new Decimal(line.debit.toString()), // Debit becomes Credit
-        description: `Reversal of ${original.entryNumber}: ${line.description || original.description}`,
-      }));
-
-      // Post the reversing entry
-      const reversalEntry = await this.postEntry(
-        {
-          companyId,
-          userId,
-          description: `REVERSAL of ${original.entryNumber} - Reason: ${reason}`,
-          referenceType: 'REVERSAL',
-          referenceId: original.id,
-          lines: reversingLines,
-        },
-        tx
-      );
-
-      // Update original entry with reversal references
-      await tx.journalEntry.update({
-        where: { id: original.id },
-        data: {
-          status: 'REVERSED',
-          reversedById: userId,
-          reversalPairId: reversalEntry.id,
-        },
-      });
-
-      // Update the reversal entry with cross-reference
-      await tx.journalEntry.update({
-        where: { id: reversalEntry.id },
-        data: {
-          reversalPairId: original.id,
-        },
-      });
-
-      // Audit Log
-      await tx.auditLog.create({
-        data: {
-          companyId,
-          userId,
-          action: 'JOURNAL_ENTRY_REVERSED',
-          entityType: 'JournalEntry',
-          entityId: original.id,
-          previousState: { entryNumber: original.entryNumber, status: 'POSTED' },
-          newState: {
-            status: 'REVERSED',
-            reversalEntryNumber: reversalEntry.entryNumber,
-            reason,
-          },
-        },
-      });
-
-      return {
-        originalEntryNumber: original.entryNumber,
-        reversalEntryNumber: reversalEntry.entryNumber,
-        status: 'REVERSED',
-        reversalEntry,
-      };
+      },
     });
+
+    if (!original) {
+      throw new NotFoundError('Journal Entry', entryId);
+    }
+
+    if (original.status !== 'POSTED') {
+      throw new BadRequestError(`Cannot reverse entry '${original.entryNumber}' with status ${original.status}.`);
+    }
+
+    if (original.reversalPairId) {
+      throw new BadRequestError(`Journal entry '${original.entryNumber}' has already been reversed.`);
+    }
+
+    const reversingLines: JournalLineDraft[] = original.lines.map((line) => ({
+      accountCode: line.account.code,
+      debit: new Decimal(line.credit.toString()),
+      credit: new Decimal(line.debit.toString()),
+      description: `Reversal of ${original.entryNumber}: ${line.description || original.description}`,
+    }));
+
+    const reversalEntry = await JournalService.postEntry(
+      {
+        companyId,
+        userId,
+        description: `REVERSAL of ${original.entryNumber} - Reason: ${reason}`,
+        referenceType: 'REVERSAL',
+        referenceId: original.id,
+        lines: reversingLines,
+      },
+      tx
+    );
+
+    await tx.journalEntry.update({
+      where: { id: original.id },
+      data: {
+        status: 'REVERSED',
+        reversedById: userId,
+        reversalPairId: reversalEntry.id,
+      },
+    });
+
+    await tx.journalEntry.update({
+      where: { id: reversalEntry.id },
+      data: {
+        reversalPairId: original.id,
+      },
+    });
+
+    await tx.auditLog.create({
+      data: {
+        companyId,
+        userId,
+        action: 'JOURNAL_ENTRY_REVERSED',
+        entityType: 'JournalEntry',
+        entityId: original.id,
+        previousState: { entryNumber: original.entryNumber, status: 'POSTED' },
+        newState: {
+          status: 'REVERSED',
+          reversalEntryNumber: reversalEntry.entryNumber,
+          reason,
+        },
+      },
+    });
+
+    return {
+      originalEntryNumber: original.entryNumber,
+      reversalEntryNumber: reversalEntry.entryNumber,
+      status: 'REVERSED',
+      reversalEntry,
+    };
   }
 
   /**

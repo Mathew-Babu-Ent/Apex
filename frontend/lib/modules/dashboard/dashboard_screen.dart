@@ -7,6 +7,7 @@ import '../../core/utils/currency_formatter.dart';
 import '../../core/widgets/app_card.dart';
 import '../../core/widgets/stat_card.dart';
 import '../../core/widgets/status_badge.dart';
+import 'widgets/dashboard_onboarding_card.dart';
 
 /// Owner Dashboard adhering to Section 6 of the Frontend Design Blueprint.
 /// Executive-level simplicity without overwhelming accounting jargon.
@@ -113,6 +114,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
           ),
 
           const SizedBox(height: 24),
+
+          // Onboarding Setup Guide Placeholder (Zoho Books pattern with Instagram-style segmented progress)
+          DashboardOnboardingCard(onNavigate: widget.onNavigate),
 
           // 5 Live Financial Summary KPI Cards
           LayoutBuilder(

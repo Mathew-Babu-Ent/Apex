@@ -53,7 +53,8 @@ class SyncEngine extends ChangeNotifier {
 
   void _startPeriodicSync() {
     _syncTimer?.cancel();
-    _syncTimer = Timer.periodic(const Duration(seconds: 15), (_) => syncNow());
+    // Non-blocking hourly background cloud backup replication (default: 1 hour)
+    _syncTimer = Timer.periodic(const Duration(hours: 1), (_) => syncNow());
   }
 
   /// Triggers an immediate 2-way sync cycle.

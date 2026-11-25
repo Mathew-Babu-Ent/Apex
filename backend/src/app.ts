@@ -26,6 +26,14 @@ import { expensesRoutes } from './modules/expenses/expenses.controller.js';
 import { adminRoutes } from './modules/admin/admin.controller.js';
 import { releasesRoutes } from './modules/releases/releases.controller.js';
 import { syncRoutes } from './modules/sync/sync.controller.js';
+import { legalRoutes } from './modules/legal/legal.controller.js';
+import { creditNotesRoutes } from './modules/credit-notes/credit-notes.controller.js';
+import { vendorCreditsRoutes } from './modules/vendor-credits/vendor-credits.controller.js';
+import { estimatesRoutes } from './modules/estimates/estimates.controller.js';
+import { purchaseOrdersRoutes } from './modules/purchase-orders/purchase-orders.controller.js';
+import { vouchersRoutes } from './modules/vouchers/vouchers.controller.js';
+import { deliveryNotesRoutes } from './modules/delivery-notes/delivery-notes.controller.js';
+import { reconciliationRoutes } from './modules/reconciliation/reconciliation.controller.js';
 
 export async function buildApp(): Promise<FastifyInstance> {
   const app = fastify({
@@ -74,39 +82,42 @@ export async function buildApp(): Promise<FastifyInstance> {
     secret: resolveJwtSecret(),
   });
 
-  // Interactive Swagger/OpenAPI Documentation
-  await app.register(swagger, {
-    openapi: {
-      info: {
-        title: 'Apex Financial OS & POS API',
-        description: 'Comprehensive REST API documentation for Apex POS, Accounting, Inventory & Financial Engine',
-        version: '1.0.3',
-      },
-      servers: [
-        {
-          url: 'http://localhost:3000',
-          description: 'Local Development Server',
+  // Interactive Swagger/OpenAPI Documentation (disabled in production unless explicitly opted in)
+  const exposeApiDocs = process.env.NODE_ENV !== 'production' || process.env.ENABLE_API_DOCS === 'true';
+  if (exposeApiDocs) {
+    await app.register(swagger, {
+      openapi: {
+        info: {
+          title: 'Apex Financial OS & POS API',
+          description: 'Comprehensive REST API documentation for Apex POS, Accounting, Inventory & Financial Engine',
+          version: '1.2.0',
         },
-      ],
-      components: {
-        securitySchemes: {
-          bearerAuth: {
-            type: 'http',
-            scheme: 'bearer',
-            bearerFormat: 'JWT',
+        servers: [
+          {
+            url: 'http://localhost:3000',
+            description: 'Local Development Server',
+          },
+        ],
+        components: {
+          securitySchemes: {
+            bearerAuth: {
+              type: 'http',
+              scheme: 'bearer',
+              bearerFormat: 'JWT',
+            },
           },
         },
       },
-    },
-  });
+    });
 
-  await app.register(swaggerUi, {
-    routePrefix: '/docs',
-    uiConfig: {
-      docExpansion: 'list',
-      deepLinking: true,
-    },
-  });
+    await app.register(swaggerUi, {
+      routePrefix: '/docs',
+      uiConfig: {
+        docExpansion: 'list',
+        deepLinking: true,
+      },
+    });
+  }
 
   // Global Error Handler (RFC 7807 compliant JSON)
   app.setErrorHandler((error: any, request, reply) => {
@@ -155,7 +166,14 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(inventoryRoutes, { prefix: '/api/v1' });
   await app.register(posRoutes, { prefix: '/api/v1/pos' });
   await app.register(invoicingRoutes, { prefix: '/api/v1' });
+  await app.register(estimatesRoutes, { prefix: '/api/v1' });
+  await app.register(deliveryNotesRoutes, { prefix: '/api/v1' });
+  await app.register(creditNotesRoutes, { prefix: '/api/v1' });
   await app.register(purchasesRoutes, { prefix: '/api/v1' });
+  await app.register(purchaseOrdersRoutes, { prefix: '/api/v1' });
+  await app.register(vendorCreditsRoutes, { prefix: '/api/v1' });
+  await app.register(vouchersRoutes, { prefix: '/api/v1' });
+  await app.register(reconciliationRoutes, { prefix: '/api/v1' });
   await app.register(expensesRoutes, { prefix: '/api/v1' });
   await app.register(reportsRoutes, { prefix: '/api/v1/accounting/reports' });
   await app.register(analyticsRoutes, { prefix: '/api/v1/analytics' });
@@ -163,6 +181,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(adminRoutes, { prefix: '/api/v1/admin' });
   await app.register(releasesRoutes, { prefix: '/api/v1/releases' });
   await app.register(syncRoutes, { prefix: '/api/v1/sync' });
+  await app.register(legalRoutes, { prefix: '/api/v1/legal' });
 
   // Healthcheck Route with Live DB Probe
   app.get(

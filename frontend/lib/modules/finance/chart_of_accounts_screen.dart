@@ -1,4 +1,6 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import '../../core/models/apex_models.dart';
 import '../../core/services/apex_scope.dart';
 import '../../core/theme/app_colors.dart';
@@ -18,9 +20,29 @@ class ChartOfAccountsScreen extends StatefulWidget {
 }
 
 class _ChartOfAccountsScreenState extends State<ChartOfAccountsScreen> {
+  AccountModel? _selectedAccount;
+  String _currentSmartView = 'All Accounts';
+  String _dateRangePreset = 'This Month';
+  String _reportBasis = 'Accrual';
+  final Set<String> _watchlistAccounts = {'1010', '1020', '1200', '2010', '4010', '5000'};
   String _selectedCategory = 'All';
   String _searchQuery = '';
   bool _refreshing = false;
+
+  (DateTime, DateTime) _getDateRange() {
+    final now = DateTime.now();
+    return switch (_dateRangePreset) {
+      'Today' => (DateTime(now.year, now.month, now.day), DateTime(now.year, now.month, now.day, 23, 59, 59)),
+      'This Week' => (now.subtract(Duration(days: now.weekday - 1)), DateTime(now.year, now.month, now.day, 23, 59, 59)),
+      'This Quarter' => (
+          DateTime(now.year, ((now.month - 1) ~/ 3) * 3 + 1, 1),
+          DateTime(now.year, ((now.month - 1) ~/ 3) * 3 + 3, 28, 23, 59, 59)
+        ),
+      'This Year' => (DateTime(now.year, 1, 1), DateTime(now.year, 12, 31, 23, 59, 59)),
+      'All Time' => (DateTime(2020, 1, 1), DateTime(2035, 12, 31, 23, 59, 59)),
+      _ => (DateTime(now.year, now.month, 1), DateTime(now.year, now.month + 1, 0, 23, 59, 59)),
+    };
+  }
 
   Future<void> _refresh() async {
     if (_refreshing) return;
@@ -114,18 +136,629 @@ class _ChartOfAccountsScreenState extends State<ChartOfAccountsScreen> {
     );
   }
 
+  Widget _buildAccountLedgerHub(AccountModel acc) {
+    final store = ApexScope.of(context).apexStore;
+    final (startDate, endDate) = _getDateRange();
+    final isWatchlisted = _watchlistAccounts.contains(acc.code);
+
+    // Extract all journal entry lines affecting this account
+    final matchingLines = <({JournalEntryModel entry, JournalLineModel line})>[];
+    for (final je in store.journalEntries) {
+      for (final l in je.lines) {
+        if (l.accountCode == acc.code) {
+          matchingLines.add((entry: je, line: l));
+        }
+      }
+    }
+
+    matchingLines.sort((a, b) => a.entry.date.compareTo(b.entry.date));
+
+    double openingBal = 0.0;
+    final periodLines = <({JournalEntryModel entry, JournalLineModel line})>[];
+
+    for (final item in matchingLines) {
+      if (item.entry.date.isBefore(startDate)) {
+        if (acc.normalBalance.toLowerCase() == 'debit') {
+          openingBal += (item.line.debit - item.line.credit);
+        } else {
+          openingBal += (item.line.credit - item.line.debit);
+        }
+      } else if (!item.entry.date.isAfter(endDate)) {
+        periodLines.add(item);
+      }
+    }
+
+    double runningBal = openingBal;
+    double periodDebits = 0.0;
+    double periodCredits = 0.0;
+
+    final computedRows = periodLines.map((item) {
+      periodDebits += item.line.debit;
+      periodCredits += item.line.credit;
+      if (acc.normalBalance.toLowerCase() == 'debit') {
+        runningBal += (item.line.debit - item.line.credit);
+      } else {
+        runningBal += (item.line.credit - item.line.debit);
+      }
+      return (
+        entry: item.entry,
+        line: item.line,
+        runningBalance: runningBal,
+      );
+    }).toList();
+
+    final closingBal = runningBal;
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // 1. Navigation & Filters Bar
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Row(
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: () => setState(() => _selectedAccount = null),
+                    icon: const Icon(Icons.arrow_back, size: 16),
+                    label: const Text('Back to Accounts'),
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    ),
+                  ),
+                  const SizedBox(width: 16),
+                  Text(
+                    '${acc.code} - ${acc.name}',
+                    style: AppTypography.pageHeading.copyWith(fontSize: 22),
+                  ),
+                  const SizedBox(width: 12),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: _getCategoryColor(acc.category).withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Text(
+                      acc.category,
+                      style: AppTypography.metadata.copyWith(
+                        color: _getCategoryColor(acc.category),
+                        fontWeight: FontWeight.w600,
+                        fontSize: 11,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: AppColors.surface,
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: AppColors.border),
+                    ),
+                    child: DropdownButton<String>(
+                      value: _dateRangePreset,
+                      underline: const SizedBox(),
+                      items: const [
+                        DropdownMenuItem(value: 'This Month', child: Text('Date: This Month')),
+                        DropdownMenuItem(value: 'This Quarter', child: Text('Date: This Quarter')),
+                        DropdownMenuItem(value: 'This Year', child: Text('Date: This Year')),
+                        DropdownMenuItem(value: 'All Time', child: Text('Date: All Time')),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) setState(() => _dateRangePreset = v);
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: AppColors.surface,
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: AppColors.border),
+                    ),
+                    child: DropdownButton<String>(
+                      value: _reportBasis,
+                      underline: const SizedBox(),
+                      items: const [
+                        DropdownMenuItem(value: 'Accrual', child: Text('Basis: Accrual')),
+                        DropdownMenuItem(value: 'Cash', child: Text('Basis: Cash')),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) setState(() => _reportBasis = v);
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  OutlinedButton.icon(
+                    onPressed: () => _openEditAccountDialog(acc),
+                    icon: const Icon(Icons.edit_outlined, size: 16),
+                    label: const Text('Edit Account'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 20),
+
+          // 2. Linear / Stripe Split View (68% Running Ledger Sheet, 32% Control Rail)
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                flex: 68,
+                child: _buildLedgerReportSheet(
+                  acc: acc,
+                  startDate: startDate,
+                  endDate: endDate,
+                  openingBal: openingBal,
+                  computedRows: computedRows,
+                  periodDebits: periodDebits,
+                  periodCredits: periodCredits,
+                  closingBal: closingBal,
+                ),
+              ),
+              const SizedBox(width: 24),
+              Expanded(
+                flex: 32,
+                child: _buildAccountControlRail(
+                  acc: acc,
+                  closingBal: closingBal,
+                  isWatchlisted: isWatchlisted,
+                  transactionsCount: matchingLines.length,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLedgerReportSheet({
+    required AccountModel acc,
+    required DateTime startDate,
+    required DateTime endDate,
+    required double openingBal,
+    required List<({JournalEntryModel entry, JournalLineModel line, double runningBalance})> computedRows,
+    required double periodDebits,
+    required double periodCredits,
+    required double closingBal,
+  }) {
+    final company = ApexScope.of(context).authService.currentCompany;
+    final isDebitNormal = acc.normalBalance.toLowerCase() == 'debit';
+
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(8),
+        boxShadow: const [
+          BoxShadow(color: Colors.black12, blurRadius: 16, offset: Offset(0, 4)),
+        ],
+        border: Border.all(color: const Color(0xFFE2E8F0)),
+      ),
+      padding: const EdgeInsets.all(32),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Text(company?.name ?? 'Apex Business', style: const TextStyle(fontSize: 14, color: Color(0xFF64748B))),
+          const SizedBox(height: 4),
+          const Text('Account Transactions', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Color(0xFF0F172A))),
+          const SizedBox(height: 4),
+          Text('Basis : $_reportBasis', style: const TextStyle(fontSize: 12, color: Color(0xFF64748B))),
+          const SizedBox(height: 6),
+          Text(acc.name, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Color(0xFF0F172A))),
+          const SizedBox(height: 4),
+          Text(
+            'From ${DateFormat('dd MMM yyyy').format(startDate)} To ${DateFormat('dd MMM yyyy').format(endDate)}',
+            style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+          ),
+          const SizedBox(height: 24),
+
+          // Ledger Table
+          Container(
+            decoration: BoxDecoration(
+              border: Border.all(color: const Color(0xFFE2E8F0)),
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Column(
+              children: [
+                // Table Header
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  decoration: const BoxDecoration(
+                    color: Color(0xFFF8FAFC),
+                    borderRadius: BorderRadius.vertical(top: Radius.circular(6)),
+                    border: Border(bottom: BorderSide(color: Color(0xFFE2E8F0))),
+                  ),
+                  child: const Row(
+                    children: [
+                      SizedBox(width: 85, child: Text('DATE', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Color(0xFF475569)))),
+                      SizedBox(width: 8),
+                      Expanded(flex: 3, child: Text('ACCOUNT', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Color(0xFF475569)))),
+                      SizedBox(width: 8),
+                      Expanded(flex: 4, child: Text('TRANSACTION DETAILS', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Color(0xFF475569)))),
+                      SizedBox(width: 8),
+                      SizedBox(width: 70, child: Text('TYPE', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Color(0xFF475569)))),
+                      SizedBox(width: 8),
+                      SizedBox(width: 95, child: Text('TRANSACTION #', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Color(0xFF475569)))),
+                      SizedBox(width: 8),
+                      SizedBox(width: 75, child: Text('DEBIT', textAlign: TextAlign.right, style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Color(0xFF475569)))),
+                      SizedBox(width: 8),
+                      SizedBox(width: 75, child: Text('CREDIT', textAlign: TextAlign.right, style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Color(0xFF475569)))),
+                      SizedBox(width: 8),
+                      SizedBox(width: 95, child: Text('AMOUNT (BHD)', textAlign: TextAlign.right, style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Color(0xFF475569)))),
+                    ],
+                  ),
+                ),
+
+                // 1. Opening Balance Row
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                  decoration: const BoxDecoration(
+                    color: Color(0xFFFAFAFA),
+                    border: Border(bottom: BorderSide(color: Color(0xFFE2E8F0))),
+                  ),
+                  child: Row(
+                    children: [
+                      SizedBox(width: 85, child: Text('As On ${DateFormat('dd MMM').format(startDate)}', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFF334155)))),
+                      const SizedBox(width: 8),
+                      const Expanded(flex: 3, child: Text('Opening Balance', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFF334155)))),
+                      const SizedBox(width: 8),
+                      const Expanded(flex: 4, child: Text('')),
+                      const SizedBox(width: 8),
+                      const SizedBox(width: 70, child: Text('')),
+                      const SizedBox(width: 8),
+                      const SizedBox(width: 95, child: Text('')),
+                      const SizedBox(width: 8),
+                      const SizedBox(width: 75, child: Text('')),
+                      const SizedBox(width: 8),
+                      const SizedBox(width: 75, child: Text('')),
+                      const SizedBox(width: 8),
+                      SizedBox(
+                        width: 95,
+                        child: Text(
+                          CurrencyFormatter.formatBHD(openingBal, includeSymbol: false),
+                          textAlign: TextAlign.right,
+                          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFF334155)),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+                // 2. Transaction Rows
+                if (computedRows.isEmpty)
+                  Container(
+                    padding: const EdgeInsets.symmetric(vertical: 24),
+                    child: const Center(
+                      child: Text('No journal transactions recorded for this account in this period.', style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8))),
+                    ),
+                  )
+                else
+                  ...computedRows.map((r) {
+                    final ref = r.entry.referenceNumber;
+                    final displayType = r.entry.sourceTransaction.isNotEmpty ? r.entry.sourceTransaction : 'Journal';
+                    final details = r.line.description.isNotEmpty ? r.line.description : r.entry.description;
+
+                    return Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                      decoration: const BoxDecoration(
+                        border: Border(bottom: BorderSide(color: Color(0xFFF1F5F9))),
+                      ),
+                      child: Row(
+                        children: [
+                          SizedBox(width: 85, child: Text(DateFormat('dd MMM yyyy').format(r.entry.date), style: const TextStyle(fontSize: 11, color: Color(0xFF334155)))),
+                          const SizedBox(width: 8),
+                          Expanded(flex: 3, child: Text(acc.name, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11, color: Color(0xFF334155)))),
+                          const SizedBox(width: 8),
+                          Expanded(flex: 4, child: Text(details, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11, color: Color(0xFF475569)))),
+                          const SizedBox(width: 8),
+                          SizedBox(width: 70, child: Text(displayType, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)))),
+                          const SizedBox(width: 8),
+                          // Blue Clickable Deep-Link
+                          SizedBox(
+                            width: 95,
+                            child: InkWell(
+                              onTap: () {
+                                if (ref.startsWith('INV-') && widget.onNavigate != null) {
+                                  widget.onNavigate!('invoicing');
+                                } else if ((ref.startsWith('EXP-') || ref.contains('EXP')) && widget.onNavigate != null) {
+                                  widget.onNavigate!('expenses');
+                                } else if ((ref.startsWith('BILL-') || ref.startsWith('PUR-')) && widget.onNavigate != null) {
+                                  widget.onNavigate!('purchases');
+                                } else if (widget.onNavigate != null) {
+                                  widget.onNavigate!('accounting');
+                                }
+                              },
+                              child: Text(
+                                ref,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Color(0xFF2563EB),
+                                  fontWeight: FontWeight.w600,
+                                  decoration: TextDecoration.underline,
+                                  fontFamily: 'monospace',
+                                  fontSize: 11,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          SizedBox(
+                            width: 75,
+                            child: Text(
+                              r.line.debit > 0 ? CurrencyFormatter.formatBHD(r.line.debit, includeSymbol: false) : '',
+                              textAlign: TextAlign.right,
+                              style: const TextStyle(fontSize: 11, color: Color(0xFF0F172A)),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          SizedBox(
+                            width: 75,
+                            child: Text(
+                              r.line.credit > 0 ? CurrencyFormatter.formatBHD(r.line.credit, includeSymbol: false) : '',
+                              textAlign: TextAlign.right,
+                              style: const TextStyle(fontSize: 11, color: Color(0xFF0F172A)),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          SizedBox(
+                            width: 95,
+                            child: Text(
+                              '${CurrencyFormatter.formatBHD(r.runningBalance.abs(), includeSymbol: false)} ${r.runningBalance >= 0 ? (isDebitNormal ? "Dr" : "Cr") : (isDebitNormal ? "Cr" : "Dr")}',
+                              textAlign: TextAlign.right,
+                              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFF0F172A)),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  }),
+
+                // 3. Total Debits and Credits Row
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  decoration: const BoxDecoration(
+                    color: Color(0xFFF8FAFC),
+                    border: Border(bottom: BorderSide(color: Color(0xFFE2E8F0))),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Total Debits and Credits (${DateFormat('dd MMM').format(startDate)} - ${DateFormat('dd MMM').format(endDate)})',
+                          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF334155)),
+                        ),
+                      ),
+                      SizedBox(
+                        width: 75,
+                        child: Text(
+                          CurrencyFormatter.formatBHD(periodDebits, includeSymbol: false),
+                          textAlign: TextAlign.right,
+                          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      SizedBox(
+                        width: 75,
+                        child: Text(
+                          CurrencyFormatter.formatBHD(periodCredits, includeSymbol: false),
+                          textAlign: TextAlign.right,
+                          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
+                        ),
+                      ),
+                      const SizedBox(width: 103),
+                    ],
+                  ),
+                ),
+
+                // 4. Closing Balance Row
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                  decoration: const BoxDecoration(
+                    color: Color(0xFFF1F5F9),
+                    borderRadius: BorderRadius.vertical(bottom: Radius.circular(6)),
+                  ),
+                  child: Row(
+                    children: [
+                      SizedBox(width: 85, child: Text('As On ${DateFormat('dd MMM').format(endDate)}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)))),
+                      const SizedBox(width: 8),
+                      const Expanded(flex: 3, child: Text('Closing Balance', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)))),
+                      const SizedBox(width: 8),
+                      const Expanded(flex: 4, child: Text('')),
+                      const SizedBox(width: 8),
+                      const SizedBox(width: 70, child: Text('')),
+                      const SizedBox(width: 8),
+                      const SizedBox(width: 95, child: Text('')),
+                      const SizedBox(width: 8),
+                      const SizedBox(width: 75, child: Text('')),
+                      const SizedBox(width: 8),
+                      const SizedBox(width: 75, child: Text('')),
+                      const SizedBox(width: 8),
+                      SizedBox(
+                        width: 120,
+                        child: Text(
+                          '${CurrencyFormatter.formatBHD(closingBal.abs())} ${closingBal >= 0 ? (isDebitNormal ? "Dr" : "Cr") : (isDebitNormal ? "Cr" : "Dr")}',
+                          textAlign: TextAlign.right,
+                          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Color(0xFF1E40AF)),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAccountControlRail({
+    required AccountModel acc,
+    required double closingBal,
+    required bool isWatchlisted,
+    required int transactionsCount,
+  }) {
+    final isDebitNormal = acc.normalBalance.toLowerCase() == 'debit';
+    final signLabel = closingBal >= 0 ? (isDebitNormal ? 'Dr' : 'Cr') : (isDebitNormal ? 'Cr' : 'Dr');
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // 1. Closing Balance Card
+        AppCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('CLOSING BALANCE', style: AppTypography.metadata.copyWith(letterSpacing: 1.2, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 8),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.baseline,
+                textBaseline: TextBaseline.alphabetic,
+                children: [
+                  Text(
+                    CurrencyFormatter.formatBHD(closingBal.abs()),
+                    style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w900, color: Color(0xFF2563EB)),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    '($signLabel)',
+                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFF64748B)),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'Description : An account which tracks the financial balance of ${acc.name.toLowerCase()} in compliance with Bahrain commercial accounting rules.',
+                style: const TextStyle(fontSize: 11, fontStyle: FontStyle.italic, color: Color(0xFF475569), height: 1.4),
+              ),
+            ],
+          ),
+        ),
+
+        const SizedBox(height: 16),
+
+        // 2. Watchlist Toggle Card (Zoho Books Style)
+        AppCard(
+          child: CheckboxListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Add to the watchlist on my dashboard', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+            value: isWatchlisted,
+            activeColor: AppColors.primaryAccent,
+            onChanged: (val) {
+              setState(() {
+                if (val == true) {
+                  _watchlistAccounts.add(acc.code);
+                } else {
+                  _watchlistAccounts.remove(acc.code);
+                }
+              });
+            },
+          ),
+        ),
+
+        const SizedBox(height: 16),
+
+        // 3. Quick Actions Card
+        AppCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Account Actions', style: AppTypography.cardHeading),
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                onPressed: () => _openEditAccountDialog(acc),
+                icon: const Icon(Icons.edit_outlined, size: 16),
+                label: const Text('Edit Account Details'),
+                style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(40)),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: () {
+                  if (widget.onNavigate != null) widget.onNavigate!('accounting');
+                },
+                icon: const Icon(Icons.add, size: 16),
+                label: const Text('+ Manual Journal Entry'),
+                style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(40)),
+              ),
+            ],
+          ),
+        ),
+
+        const SizedBox(height: 16),
+
+        // 4. Account Parameters & Security Attributes
+        AppCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Account Specifications', style: AppTypography.cardHeading),
+              const SizedBox(height: 10),
+              _buildCoaSpecRow('Account Code', acc.code),
+              _buildCoaSpecRow('Category', acc.category),
+              _buildCoaSpecRow('Normal Balance', acc.normalBalance),
+              _buildCoaSpecRow('Core Control', acc.isSystem ? 'System Protected' : 'Custom Ledger'),
+              _buildCoaSpecRow('Status', acc.isActive ? 'Active' : 'Inactive'),
+              _buildCoaSpecRow('Total Journal Lines', transactionsCount.toString()),
+              const Divider(height: 16, color: AppColors.borderSubtle),
+              const Text(
+                'Audit logging enforced: all mutations attributed to request.tenantContext.userId under STRIDE.',
+                style: TextStyle(fontSize: 10, color: Color(0xFF94A3B8)),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildCoaSpecRow(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(label, style: const TextStyle(fontSize: 11, color: Color(0xFF64748B))),
+          Text(value, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFF0F172A))),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (_selectedAccount != null) {
+      return _buildAccountLedgerHub(_selectedAccount!);
+    }
+
     final store = ApexScope.of(context).apexStore;
     final auth = ApexScope.of(context).authService;
     final canManage = auth.hasPermission('accounting.accounts.manage');
 
     final filteredAccounts = store.chartOfAccounts.where((a) {
+      final matchesSmart = switch (_currentSmartView) {
+        'Active Accounts' => a.isActive,
+        'Inactive Accounts' => !a.isActive,
+        'Asset Accounts' => a.category.toLowerCase() == 'asset',
+        'Liability Accounts' => a.category.toLowerCase() == 'liability',
+        'Equity Accounts' => a.category.toLowerCase() == 'equity',
+        'Income Accounts' => a.category.toLowerCase() == 'revenue',
+        'Expense Accounts' => a.category.toLowerCase() == 'expense',
+        _ => true,
+      };
       final matchesCat = _selectedCategory == 'All' ||
           a.category.toLowerCase() == _selectedCategory.toLowerCase();
       final matchesSearch = a.name.toLowerCase().contains(_searchQuery.toLowerCase()) ||
           a.code.toLowerCase().contains(_searchQuery.toLowerCase());
-      return matchesCat && matchesSearch;
+      return matchesSmart && matchesCat && matchesSearch;
     }).toList();
 
     return SingleChildScrollView(
@@ -142,7 +775,54 @@ class _ChartOfAccountsScreenState extends State<ChartOfAccountsScreen> {
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('Chart of Accounts (COA)', style: AppTypography.pageHeading),
+                  Listener(
+                    onPointerSignal: (pointerSignal) {
+                      if (pointerSignal is PointerScrollEvent) {
+                        const views = [
+                          'All Accounts',
+                          'Active Accounts',
+                          'Inactive Accounts',
+                          'Asset Accounts',
+                          'Liability Accounts',
+                          'Equity Accounts',
+                          'Income Accounts',
+                          'Expense Accounts',
+                        ];
+                        final currIdx = views.indexOf(_currentSmartView);
+                        if (pointerSignal.scrollDelta.dy > 0) {
+                          setState(() => _currentSmartView = views[(currIdx + 1) % views.length]);
+                        } else if (pointerSignal.scrollDelta.dy < 0) {
+                          setState(() => _currentSmartView = views[(currIdx - 1 + views.length) % views.length]);
+                        }
+                      }
+                    },
+                    child: PopupMenuButton<String>(
+                      initialValue: _currentSmartView,
+                      tooltip: 'Scroll mouse wheel or click to switch view',
+                      onSelected: (v) => setState(() => _currentSmartView = v),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(_currentSmartView, style: AppTypography.pageHeading),
+                          const SizedBox(width: 6),
+                          const Icon(Icons.keyboard_arrow_down, size: 24, color: AppColors.primaryAccent),
+                        ],
+                      ),
+                      itemBuilder: (ctx) => [
+                        for (final v in [
+                          'All Accounts',
+                          'Active Accounts',
+                          'Inactive Accounts',
+                          'Asset Accounts',
+                          'Liability Accounts',
+                          'Equity Accounts',
+                          'Income Accounts',
+                          'Expense Accounts',
+                        ])
+                          PopupMenuItem(value: v, child: Text(v, style: AppTypography.bodyMedium)),
+                      ],
+                    ),
+                  ),
                   const SizedBox(height: 4),
                   Text('Official general ledger accounts hierarchy, normal balances, and live PostgreSQL totals.', style: AppTypography.bodySecondary),
                 ],
@@ -259,26 +939,48 @@ class _ChartOfAccountsScreenState extends State<ChartOfAccountsScreen> {
                               children: [
                                 Padding(
                                   padding: const EdgeInsets.all(12),
-                                  child: Text(acc.code, style: AppTypography.bodyMedium.copyWith(fontFamily: 'monospace', fontWeight: FontWeight.bold, color: AppColors.primaryAccent)),
+                                  child: InkWell(
+                                    onTap: () => setState(() => _selectedAccount = acc),
+                                    borderRadius: BorderRadius.circular(4),
+                                    child: Text(
+                                      acc.code,
+                                      style: AppTypography.bodyMedium.copyWith(
+                                        fontFamily: 'monospace',
+                                        fontWeight: FontWeight.bold,
+                                        color: AppColors.primaryAccent,
+                                        decoration: TextDecoration.underline,
+                                      ),
+                                    ),
+                                  ),
                                 ),
                                 Padding(
                                   padding: const EdgeInsets.all(12),
-                                  child: Row(
-                                    children: [
-                                      Icon(
-                                        acc.category == 'Asset'
-                                            ? Icons.account_balance_outlined
-                                            : (acc.category == 'Liability'
-                                                ? Icons.credit_card_outlined
-                                                : (acc.category == 'Equity'
-                                                    ? Icons.pie_chart_outline
-                                                    : (acc.category == 'Revenue' ? Icons.trending_up : Icons.trending_down))),
-                                        size: 16,
-                                        color: AppColors.secondaryText,
-                                      ),
-                                      const SizedBox(width: 8),
-                                      Expanded(child: Text(acc.name, style: AppTypography.bodyMedium)),
-                                    ],
+                                  child: InkWell(
+                                    onTap: () => setState(() => _selectedAccount = acc),
+                                    child: Row(
+                                      children: [
+                                        Icon(
+                                          acc.category == 'Asset'
+                                              ? Icons.account_balance_outlined
+                                              : (acc.category == 'Liability'
+                                                  ? Icons.credit_card_outlined
+                                                  : (acc.category == 'Equity'
+                                                      ? Icons.pie_chart_outline
+                                                      : (acc.category == 'Revenue' ? Icons.trending_up : Icons.trending_down))),
+                                          size: 16,
+                                          color: AppColors.secondaryText,
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Text(
+                                            acc.name,
+                                            style: AppTypography.bodyMedium.copyWith(
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                                   ),
                                 ),
                                 Padding(
@@ -324,6 +1026,13 @@ class _ChartOfAccountsScreenState extends State<ChartOfAccountsScreen> {
                                     mainAxisAlignment: MainAxisAlignment.center,
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
+                                      IconButton(
+                                        tooltip: 'View Running Ledger',
+                                        constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                                        padding: EdgeInsets.zero,
+                                        icon: const Icon(Icons.menu_book_outlined, size: 17, color: AppColors.primaryAccent),
+                                        onPressed: () => setState(() => _selectedAccount = acc),
+                                      ),
                                       if (canManage) ...[
                                         IconButton(
                                           tooltip: 'Edit Account',
@@ -367,7 +1076,8 @@ class _ChartOfAccountsScreenState extends State<ChartOfAccountsScreen> {
     );
   }
 
-  Color _getCategoryColor(String cat) {
+
+    Color _getCategoryColor(String cat) {
     switch (cat.toLowerCase()) {
       case 'asset':
         return AppColors.primaryAccent;

@@ -4,6 +4,7 @@ import '../sync/sync_engine.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import '../widgets/update_lock_overlay.dart';
+import '../widgets/terms_of_service_modal.dart';
 import '../../modules/dashboard/dashboard_screen.dart';
 import '../../modules/pos/pos_screen.dart';
 import '../../modules/invoicing/invoicing_screen.dart';
@@ -277,22 +278,26 @@ class _AppShellState extends State<AppShell> {
   Widget build(BuildContext context) {
     final scope = ApexScope.of(context);
     final auth = scope.authService;
+    final needsTermsAcceptance = auth.currentUser != null && !auth.currentUser!.hasAcceptedCurrentTerms;
+
     return Scaffold(
       backgroundColor: AppColors.primaryBackground,
-      body: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+      body: Stack(
         children: [
-          // Fixed Collapsible Left Sidebar (No top bar; bottom dock)
-          AnimatedContainer(
-            duration: const Duration(milliseconds: 200),
-            width: _isSidebarCollapsed ? 72 : 240,
-            decoration: BoxDecoration(
-              color: AppColors.sidebarBackground,
-              border: Border(right: BorderSide(color: AppColors.border, width: 1)),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // Fixed Collapsible Left Sidebar (No top bar; bottom dock)
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 200),
+                width: _isSidebarCollapsed ? 72 : 240,
+                decoration: BoxDecoration(
+                  color: AppColors.sidebarBackground,
+                  border: Border(right: BorderSide(color: AppColors.border, width: 1)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
                 // 1. Sidebar Header with Notification & Collapse Buttons (No branch box)
                 _buildSidebarHeader(),
 
@@ -372,7 +377,19 @@ class _AppShellState extends State<AppShell> {
           ),
         ],
       ),
-    );
+      if (needsTermsAcceptance)
+        Container(
+          color: Colors.black.withValues(alpha: 0.65),
+          alignment: Alignment.center,
+          child: TermsOfServiceModal(
+            onAccepted: () {
+              setState(() {});
+            },
+          ),
+        ),
+    ],
+  ),
+);
   }
 
   // Sidebar Header: Logo, Notification Bell & Collapse Action (Branch box deleted)
@@ -390,7 +407,7 @@ class _AppShellState extends State<AppShell> {
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: const Center(
-                    child: Text('A', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 18)),
+                    child: Icon(Icons.change_history_rounded, size: 20, color: Colors.white),
                   ),
                 ),
                 const SizedBox(height: 10),
@@ -413,19 +430,19 @@ class _AppShellState extends State<AppShell> {
                   height: 28,
                   decoration: BoxDecoration(
                     color: AppColors.primaryAccent,
-                    borderRadius: BorderRadius.circular(6),
+                    borderRadius: BorderRadius.circular(7),
                   ),
-                  child: const Center(
-                    child: Text('A', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15)),
+                  child: Center(
+                    child: Icon(Icons.change_history_rounded, size: 17, color: Colors.white),
                   ),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 9),
                 Text(
                   'APEX',
-                  style: AppTypography.sectionHeading.copyWith(
-                    letterSpacing: 1.2,
+                  style: AppTypography.brandLogo.copyWith(
+                    fontSize: 15.5,
+                    letterSpacing: 2.5,
                     fontWeight: FontWeight.w800,
-                    fontSize: 16,
                   ),
                 ),
                 const Spacer(),

@@ -247,6 +247,7 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
       text: _suggestNextSku(store.products, company.skuPrefix),
     );
     final nameCtrl = TextEditingController();
+    final descriptionCtrl = TextEditingController();
     final unitCtrl = TextEditingController(text: 'pcs');
     final thresholdCtrl = TextEditingController();
     final discountCtrl = TextEditingController();
@@ -429,6 +430,16 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                                   ),
                                 ),
                               ],
+                            ),
+                            const SizedBox(height: 12),
+                            TextField(
+                              controller: descriptionCtrl,
+                              maxLines: 2,
+                              decoration: const InputDecoration(
+                                labelText: 'Technical Specifications / Details',
+                                hintText: 'e.g. AMD Ryzen 5 7535HS | 16GB DDR5 | 512GB NVMe SSD | RTX 2050 4GB | 15.6" FHD 144Hz',
+                                helperText: 'Specs auto-populate onto invoice lines when this item is selected.',
+                              ),
                             ),
                             const SizedBox(height: 12),
                             Row(
@@ -1070,6 +1081,8 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                                       ? <String, dynamic>{
                                           'mode': 'NEW_PRODUCT',
                                           'name': nameCtrl.text.trim(),
+                                          if (descriptionCtrl.text.trim().isNotEmpty)
+                                            'description': descriptionCtrl.text.trim(),
                                           'sku': normalizedSku,
                                           if (selectedCategoryId != null)
                                             'categoryId': selectedCategoryId,
@@ -1171,6 +1184,7 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
     final scope = ApexScope.of(context);
     final store = scope.apexStore;
     final nameCtrl = TextEditingController(text: p.name);
+    final descriptionCtrl = TextEditingController(text: p.description ?? '');
     final priceCtrl = TextEditingController(text: p.sellingPrice.toStringAsFixed(3));
     final thresholdCtrl = TextEditingController(text: p.reorderThreshold.toString());
     final unitCtrl = TextEditingController(text: p.unit);
@@ -1191,6 +1205,15 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                 TextField(
                   controller: nameCtrl,
                   decoration: const InputDecoration(labelText: 'Product Name'),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: descriptionCtrl,
+                  maxLines: 2,
+                  decoration: const InputDecoration(
+                    labelText: 'Technical Specifications / Details',
+                    hintText: 'e.g. AMD Ryzen 5 7535HS | 16GB DDR5 | 512GB NVMe SSD | RTX 2050 4GB | 15.6" FHD 144Hz',
+                  ),
                 ),
                 const SizedBox(height: 12),
                 DropdownButtonFormField<String?>(
@@ -1281,6 +1304,9 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                       setModalState(() => isSaving = true);
                       final res = await store.updateProduct(p.id, {
                         'name': nameCtrl.text.trim(),
+                        'description': descriptionCtrl.text.trim().isEmpty
+                            ? null
+                            : descriptionCtrl.text.trim(),
                         'categoryId': selectedCategoryId,
                         'sellingPrice': double.tryParse(priceCtrl.text) ?? p.sellingPrice,
                         'reorderThreshold':

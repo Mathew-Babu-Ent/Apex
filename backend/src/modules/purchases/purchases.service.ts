@@ -43,8 +43,23 @@ export class PurchasesService {
    * Create a supplier purchase bill with double-entry expense ledger recording.
    */
   static async createBill(companyId: string, userId: string, input: CreatePurchaseBillInput) {
+    return rawPrisma.$transaction((tx) => PurchasesService.createBillInTx(tx, companyId, userId, input));
+  }
+
+  /**
+   * Transaction-scoped supplier bill creation shared between direct bill recording and PO conversion.
+   */
+  static async createBillInTx(
+    tx: Prisma.TransactionClient,
+    companyId: string,
+    userId: string,
+    input: CreatePurchaseBillInput,
+    options: { updateStock?: boolean } = {}
+  ) {
+    const updateStock = options.updateStock ?? true;
+
     // 1. Verify Supplier exists
-    const supplier = await rawPrisma.supplier.findFirst({
+    const supplier = await tx.supplier.findFirst({
       where: { id: input.supplierId, companyId },
     });
 
@@ -55,7 +70,7 @@ export class PurchasesService {
     // 2. Resolve expense account code (fail explicitly if foreign or nonexistent account ID supplied)
     let expenseAccountCode = '5010'; // Default: Cost of Goods Sold
     if (input.expenseAccountId) {
-      const customAcc = await rawPrisma.account.findFirst({
+      const customAcc = await tx.account.findFirst({
         where: { id: input.expenseAccountId, companyId },
       });
       if (!customAcc) {
@@ -69,7 +84,7 @@ export class PurchasesService {
       new Set(input.items.map((i) => i.productId).filter((id): id is string => Boolean(id)))
     );
     if (billProductIds.length > 0) {
-      const tenantProducts = await rawPrisma.product.findMany({
+      const tenantProducts = await tx.product.findMany({
         where: { id: { in: billProductIds }, companyId },
         select: { id: true },
       });
@@ -116,88 +131,85 @@ export class PurchasesService {
     const initialStatus = isPaidUpfront ? 'PAID' : 'PENDING';
     const paidAmount = isPaidUpfront ? totalAmountDec.toNumber() : 0;
 
-    return rawPrisma.$transaction(async (tx) => {
-      const billNumber = await this.getNextBillNumber(companyId, tx);
+    const billNumber = await PurchasesService.getNextBillNumber(companyId, tx);
 
-      // 4. Construct Journal Lines for Double-Entry Posting
-      // Debit Expense / Inventory: subtotalDec
-      // Debit VAT Input Tax (2110): taxTotalDec
-      // Credit Cash (1010), Bank (1020), or Accounts Payable (2010): totalAmountDec
-      const journalLines = [
-        {
-          accountCode: expenseAccountCode,
-          debit: subtotalDec,
-          credit: new Decimal(0),
-          description: `Bill ${billNumber} items - ${supplier.name}`,
-        },
-      ];
+    // 4. Construct Journal Lines for Double-Entry Posting
+    const journalLines = [
+      {
+        accountCode: expenseAccountCode,
+        debit: subtotalDec,
+        credit: new Decimal(0),
+        description: `Bill ${billNumber} items - ${supplier.name}`,
+      },
+    ];
 
-      if (taxTotalDec.gt(0)) {
-        journalLines.push({
-          accountCode: '2110', // VAT Input Tax (Recoverable)
-          debit: taxTotalDec,
-          credit: new Decimal(0),
-          description: `VAT 10% recoverable for ${billNumber}`,
-        });
-      }
-
-      let creditAccountCode = '2010'; // Accounts Payable
-      if (input.paymentSource === 'CASH') {
-        creditAccountCode = '1010'; // Cash on Hand
-      } else if (input.paymentSource === 'BANK') {
-        creditAccountCode = '1020'; // Bank Account
-      }
-
+    if (taxTotalDec.gt(0)) {
       journalLines.push({
-        accountCode: creditAccountCode,
-        debit: new Decimal(0),
-        credit: totalAmountDec,
-        description: `Settlement for ${billNumber} to ${supplier.name}`,
+        accountCode: '2110', // VAT Input Tax (Recoverable)
+        debit: taxTotalDec,
+        credit: new Decimal(0),
+        description: `VAT 10% recoverable for ${billNumber}`,
       });
+    }
 
-      // Post Journal Entry
-      const journalEntry = await JournalService.postEntry(
-        {
-          companyId,
-          userId,
-          description: `Supplier Bill ${billNumber}: ${supplier.name}`,
-          referenceType: 'PURCHASE',
-          transactionDate: billDate,
-          lines: journalLines,
-        },
-        tx
-      );
+    let creditAccountCode = '2010'; // Accounts Payable
+    if (input.paymentSource === 'CASH') {
+      creditAccountCode = '1010'; // Cash on Hand
+    } else if (input.paymentSource === 'BANK') {
+      creditAccountCode = '1020'; // Bank Account
+    }
 
-      // 5. Create Purchase Bill Record
-      const bill = await tx.purchaseBill.create({
-        data: {
-          companyId,
-          billNumber,
-          supplierId: supplier.id,
-          billDate,
-          dueDate,
-          subtotal: subtotalDec.toNumber(),
-          taxAmount: taxTotalDec.toNumber(),
-          totalAmount: totalAmountDec.toNumber(),
-          paidAmount,
-          status: initialStatus,
-          paymentSource: input.paymentSource,
-          expenseAccountId: input.expenseAccountId,
-          journalEntryId: journalEntry.id,
-          createdById: userId,
-          notes: input.notes,
-          items: {
-            create: calculatedItems,
-          },
-        },
-        include: {
-          supplier: true,
-          items: true,
-          journalEntry: true,
-        },
-      });
+    journalLines.push({
+      accountCode: creditAccountCode,
+      debit: new Decimal(0),
+      credit: totalAmountDec,
+      description: `Settlement for ${billNumber} to ${supplier.name}`,
+    });
 
-      // 6. Update product stock levels & moving AVCO for any linked products
+    // Post Journal Entry
+    const journalEntry = await JournalService.postEntry(
+      {
+        companyId,
+        userId,
+        description: `Supplier Bill ${billNumber}: ${supplier.name}`,
+        referenceType: 'PURCHASE',
+        transactionDate: billDate,
+        lines: journalLines,
+      },
+      tx
+    );
+
+    // 5. Create Purchase Bill Record
+    const bill = await tx.purchaseBill.create({
+      data: {
+        companyId,
+        billNumber,
+        supplierId: supplier.id,
+        billDate,
+        dueDate,
+        subtotal: subtotalDec.toNumber(),
+        taxAmount: taxTotalDec.toNumber(),
+        totalAmount: totalAmountDec.toNumber(),
+        paidAmount,
+        status: initialStatus,
+        paymentSource: input.paymentSource,
+        expenseAccountId: input.expenseAccountId,
+        journalEntryId: journalEntry.id,
+        createdById: userId,
+        notes: input.notes,
+        items: {
+          create: calculatedItems,
+        },
+      },
+      include: {
+        supplier: true,
+        items: true,
+        journalEntry: true,
+      },
+    });
+
+    // 6. Update product stock levels & moving AVCO for any linked products
+    if (updateStock) {
       for (const item of input.items) {
         if (item.productId) {
           const product = await tx.product.findFirst({
@@ -210,7 +222,6 @@ export class PurchasesService {
             const incomingQty = new Decimal(item.quantity);
             const incomingCost = new Decimal(item.unitCost);
 
-            // AVCO Formula: ( (Q_cur * C_cur) + (Q_in * C_in) ) / (Q_cur + Q_in)
             const currentVal = currentStock.mul(currentAvco);
             const incomingVal = incomingQty.mul(incomingCost);
             const newTotalQty = currentStock.add(incomingQty);
@@ -226,7 +237,6 @@ export class PurchasesService {
               },
             });
 
-            // Record Stock Movement with linked supplier!
             await tx.stockMovement.create({
               data: {
                 companyId,
@@ -243,26 +253,26 @@ export class PurchasesService {
           }
         }
       }
+    }
 
-      // 7. Audit Log
-      await tx.auditLog.create({
-        data: {
-          companyId,
-          userId,
-          action: 'PURCHASE_BILL_CREATED',
-          entityType: 'PurchaseBill',
-          entityId: bill.id,
-          newState: {
-            billNumber: bill.billNumber,
-            supplierName: supplier.name,
-            totalAmount: bill.totalAmount,
-            status: bill.status,
-          },
+    // 7. Audit Log
+    await tx.auditLog.create({
+      data: {
+        companyId,
+        userId,
+        action: 'PURCHASE_BILL_CREATED',
+        entityType: 'PurchaseBill',
+        entityId: bill.id,
+        newState: {
+          billNumber: bill.billNumber,
+          supplierName: supplier.name,
+          totalAmount: bill.totalAmount,
+          status: bill.status,
         },
-      });
-
-      return bill;
+      },
     });
+
+    return bill;
   }
 
   /**
@@ -294,8 +304,9 @@ export class PurchasesService {
 
       const paymentDec = BHDDecimal.roundBHD(new Decimal(input.amount));
       const currentPaidDec = new Decimal(bill.paidAmount.toString());
+      const currentCreditedDec = new Decimal(bill.creditedAmount.toString());
       const totalAmountDec = new Decimal(bill.totalAmount.toString());
-      const remainingBalance = totalAmountDec.sub(currentPaidDec);
+      const remainingBalance = BHDDecimal.roundBHD(totalAmountDec.sub(currentPaidDec).sub(currentCreditedDec));
 
       if (paymentDec.gt(remainingBalance)) {
         throw new BadRequestError(
@@ -304,7 +315,7 @@ export class PurchasesService {
       }
 
       const newPaidDec = currentPaidDec.add(paymentDec);
-      const isFullyPaid = newPaidDec.gte(totalAmountDec);
+      const isFullyPaid = newPaidDec.add(currentCreditedDec).gte(totalAmountDec);
       const newStatus = isFullyPaid ? 'PAID' : 'PENDING';
 
       const paymentLines: any[] = [

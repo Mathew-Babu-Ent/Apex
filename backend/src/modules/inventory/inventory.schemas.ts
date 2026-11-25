@@ -29,6 +29,7 @@ const receiptFileDataSchema = z
 
 export const createProductSchema = z.object({
   name: z.string().trim().min(2, 'Product name is required'),
+  description: z.string().trim().max(4000).optional().nullable(),
   sku: z.string().trim().min(3, 'SKU is required').max(40),
   barcode: z.string().trim().max(64).optional(),
   categoryId: z.string().uuid().optional().nullable(),
@@ -56,6 +57,7 @@ export type CreateProductInput = z.infer<typeof createProductSchema>;
 
 export const updateProductSchema = z.object({
   name: z.string().trim().min(2).optional(),
+  description: z.string().trim().max(4000).optional().nullable(),
   sku: z.string().trim().min(3).max(40).optional(),
   barcode: z.string().trim().max(64).optional().nullable(),
   categoryId: z.string().uuid().optional().nullable(),
@@ -110,6 +112,7 @@ export const unifiedStockLogSchema = z.discriminatedUnion('mode', [
   z.object({
     mode: z.literal('NEW_PRODUCT'),
     name: z.string().trim().min(2, 'Product name is required'),
+    description: z.string().trim().max(4000).optional().nullable(),
     sku: z.string().trim().min(3, 'SKU is required').max(40),
     barcode: z.string().trim().max(64).optional(),
     categoryId: z.string().uuid().optional().nullable(),

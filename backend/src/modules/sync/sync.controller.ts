@@ -1,14 +1,18 @@
 import { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { SyncService } from './sync.service.js';
 import { pushSyncSchema, pullSyncQuerySchema } from './sync.schemas.js';
-import { authenticate } from '../rbac/rbac.guard.js';
+import { authenticate, requireAnyPermission } from '../rbac/rbac.guard.js';
+import { createRateLimiter } from '../../core/security/security.middleware.js';
+
+const syncPushLimiter = createRateLimiter({ keyPrefix: 'sync-push', maxRequests: 60, windowMs: 60_000 });
+const syncPullLimiter = createRateLimiter({ keyPrefix: 'sync-pull', maxRequests: 120, windowMs: 60_000 });
 
 export const syncRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
-  // 1. Push Offline Mutations to Cloud
+  // 1. Push Offline Mutations to Cloud (RBAC checked per mutation entityType inside SyncService)
   app.post(
     '/push',
     {
-      preHandler: [authenticate],
+      preHandler: [syncPushLimiter, authenticate],
       schema: {
         description: 'Synchronize offline desktop mutations with cloud backend',
         tags: ['Offline Sync'],
@@ -18,8 +22,9 @@ export const syncRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
     async (request, reply) => {
       const companyId = request.tenantContext!.companyId;
       const userId = request.tenantContext!.userId;
+      const permissions = request.tenantContext!.permissions;
       const validated = pushSyncSchema.parse(request.body);
-      const result = await SyncService.push(companyId, userId, validated);
+      const result = await SyncService.push(companyId, userId, validated, permissions);
       return reply.status(200).send(result);
     }
   );
@@ -28,7 +33,11 @@ export const syncRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
   app.get(
     '/pull',
     {
-      preHandler: [authenticate],
+      preHandler: [
+        syncPullLimiter,
+        authenticate,
+        requireAnyPermission('sales.view', 'sales.create', 'inventory.view', 'invoicing.view', 'accounting.accounts.view'),
+      ],
       schema: {
         description: 'Pull incremental changes from cloud to local desktop register',
         tags: ['Offline Sync'],

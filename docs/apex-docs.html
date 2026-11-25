@@ -1146,7 +1146,35 @@
           <div class="walkthrough-body">
             <ul>
               <li><strong>Lines 70–96:</strong> Reload button and timeframe dropdown invoke <code>store.refreshAll(...)</code> / <code>store.loadDashboard(...)</code> with PostgreSQL aggregation queries.</li>
-              <li><strong>Lines 109–138:</strong> <code>LayoutBuilder</code> switches cleanly at <code>1100px</code> width and binds <code>summary.grossRevenue</code>, <code>totalExpensesAndCogs</code>, and <code>summary.netProfit</code> directly from <code>ApexStore.dashboardSummary</code>.</li>
+              <li><strong>Lines 116–118:</strong> Embeds <code>DashboardOnboardingCard(onNavigate: widget.onNavigate)</code> above KPI cards, guiding new owners through company setup and first transactions.</li>
+              <li><strong>Lines 119–172:</strong> <code>LayoutBuilder</code> switches cleanly at <code>1100px</code> width and binds <code>summary.grossRevenue</code>, <code>totalExpensesAndCogs</code>, and <code>summary.netProfit</code> directly from <code>ApexStore.dashboardSummary</code>.</li>
+            </ul>
+          </div>
+        </details>
+
+        <h3>Dashboard Onboarding &amp; Setup Guide Placeholder (Zoho Books Pattern)</h3>
+        <div class="screen-meta"><span class="badge ok">Interactive Onboarding</span> <code>DashboardOnboardingCard</code> &bull; <code>InstagramProgressBar</code></div>
+        <p>Positioned prominently at the top of the Executive Dashboard, the Onboarding placeholder accelerates workspace setup by guiding owners through five vital foundation milestones: <strong>Organisation Details</strong>, <strong>Inventory Items</strong>, <strong>Invoices</strong>, <strong>Bills &amp; Expenses</strong>, and <strong>Banking / Chart of Accounts</strong>. It features an Instagram-style segmented progress bar, automated PostgreSQL readiness checks, manual step overrides, and direct module navigation hooks.</p>
+
+        <pre><code>// Instagram-Style Segmented Progress Indicator
+InstagramProgressBar(
+  totalSegments: 5,
+  completedSegments: completedCount,
+  activeSegment: _activeStepIndex,
+  activeColor: isAllFinished ? AppColors.success : AppColors.primaryAccent,
+  height: 6,
+  gap: 4,
+)</code></pre>
+
+        <details class="walkthrough">
+          <summary>Line-by-line explanation of Dashboard Onboarding Architecture</summary>
+          <div class="walkthrough-body">
+            <ul>
+              <li><strong>Instagram-Style Segmented Progress:</strong> <code>InstagramProgressBar</code> divides completion across 5 discrete rounded capsule segments with uniform spacing. Completed steps render in high-contrast solid accent (or emerald green on 100%), active steps render with soft alpha tint, and pending steps remain subtle slate borders.</li>
+              <li><strong>Split 2-Column Experience:</strong> On desktop resolutions (&gt;820px), the left column lists all 5 onboarding steps with completion badges, while the right column displays active step guidance, live PostgreSQL database status callouts, and primary/secondary launch action buttons.</li>
+              <li><strong>Zero-Guesswork Live Detection:</strong> Automatically evaluates <code>currentCompany</code> CR/VAT/address fields, <code>products.length</code>, <code>invoices.length</code>, <code>expenses.length</code>, and <code>chartOfAccounts.length</code> to dynamically report completion status without requiring manual input.</li>
+              <li><strong>Manual Override &amp; Persistence:</strong> Owners can click <em>Mark as Completed</em> or toggle individual steps via <em>Mark as Done / Pending</em>. Dismissal, completion, and manual steps are persisted locally in <code>TokenStore</code> (DPAPI/Keychain encrypted).</li>
+              <li><strong>Overview Modal:</strong> The <em>Overview of Apex</em> header action opens an interactive feature walkthrough highlighting executive metrics, Bahrain VAT, POS register, and balanced ledger architecture with a direct link to the Operating Manual.</li>
             </ul>
           </div>
         </details>
@@ -1211,15 +1239,15 @@
             <tbody>
               <tr>
                 <td data-label="Screen"><code>InvoicingScreen</code><br/><code>modules/invoicing/invoicing_screen.dart</code></td>
-                <td data-label="Lines">1,740+</td>
-                <td data-label="State">Unified <code>All | Sales | Purchases | Expenses</code> filters, <code>_CreateInvoiceModal</code>, A4 Tax Invoice PDF export</td>
-                <td data-label="Features">Unifies Sales (POS &amp; B2B Tax Invoices), Purchases, and categorized Expenses (e.g. <code>Expenses/Other</code>). Supports Walk-in and inline customer creation without pre-existing customer records, collects Cash/Bank settlement against <code>1200</code> AR, and exports PDF receipts/invoices.</td>
+                <td data-label="Lines">3,490+</td>
+                <td data-label="State">Smart View Header (Mouse-Wheel Scroll Cycle), <code>_selectedInvoice</code> Full-Page View Switch (Option 1: 65% A4 Canvas + 35% Action &amp; Financial Rail), 5 Document Template Families, Pre-Posting GL Allocation Tray</td>
+                <td data-label="Features">Full Linear/Stripe-style invoice workspace. Implements 5 visual document template families (Apex Modern, Classic Executive, Minimalist Studio, Industrial Compact, Emerald Commercial) with live interactive template switching and zero-dependency PDF 1.4 generation. Features Item Technical Specifications (HP Victus specs: RAM, CPU, GPU, Display, S/N) with auto-population from product master and editable line trays. Embeds live double-entry GL audit breakdown (Dr 1200 AR, Cr 4010 Revenue, Cr 2100 VAT), multi-tender settlement tracking, Phase 2 <strong>Tax Credit Notes</strong> (<code>credit_notes_widgets.dart</code>: Smart View tab, <code>CreateCreditNoteModal</code>, Option 1 <code>CreditNoteHubView</code>, restock, Apply, Refund, Void), and Phase 3 <strong>Sales Estimates / Quotations</strong> (<code>estimates_widgets.dart</code>: non-posting quote builder, Option 1 <code>EstimateHubView</code>, 1-click Convert to Tax Invoice).</td>
               </tr>
               <tr>
-                <td data-label="Screen"><code>PurchasesScreen</code><br/><code>modules/purchases/purchases_screen.dart</code></td>
-                <td data-label="Lines">1,087</td>
-                <td data-label="State"><code>_searchQuery</code>, <code>_selectedStatus</code>, <code>_selectedPaymentSource</code>, <code>_CreatePurchaseBillModal</code></td>
-                <td data-label="Features">Creates suppliers automatically via <code>store.createSupplier</code> if new, posts vendor bills (<code>5010</code> / <code>2110</code> VAT Input / <code>2010</code> AP) through <code>store.createPurchaseBill</code>, and records payments.</td>
+                <td data-label="Screen"><code>PurchasesScreen</code> + <code>vendor_credits_widgets.dart</code> + <code>purchase_orders_widgets.dart</code><br/><code>modules/purchases/purchases_screen.dart</code></td>
+                <td data-label="Lines">1,550+ &amp; 520+ &amp; 630+</td>
+                <td data-label="State"><code>_activeTab</code> (<code>BILLS</code> | <code>PURCHASE_ORDERS</code> | <code>VENDOR_CREDITS</code>), <code>_CreatePurchaseBillModal</code>, <code>CreatePurchaseOrderModal</code>, <code>CreateVendorCreditModal</code></td>
+                <td data-label="Features">Manages incoming supplier bills (<code>5010</code> / <code>2110</code> VAT Input / <code>2010</code> AP), Phase 3 <strong>Purchase Orders</strong> (<code>PO-YYYY-XXXX</code>, expected delivery dates, non-posting procurement commitments, 1-click Convert to Purchase Bill with optional Inventory stock receipt &amp; AVCO update), and Phase 2 <strong>Vendor Credits</strong> (<code>VC-YYYY-XXXX</code>, stock return, apply to bill, supplier refund, void).</td>
               </tr>
               <tr>
                 <td data-label="Screen"><code>ExpensesScreen</code><br/><code>modules/expenses/expenses_screen.dart</code></td>
@@ -1314,8 +1342,8 @@ void _openUnifiedStockLogModal({ProductModel? preselectedProduct}) {
               </tr>
               <tr>
                 <td data-label="Screen"><code>ChartOfAccountsScreen</code><br/><code>modules/finance/chart_of_accounts_screen.dart</code></td>
-                <td data-label="Lines">460+</td>
-                <td data-label="Mechanics">Category-filterable Chart of Accounts viewer with Create (including atomic Opening Balance journal), Edit/Deactivate (<code>PATCH /accounting/accounts/:id</code>), and safe Delete (<code>DELETE /accounting/accounts/:id</code>).</td>
+                <td data-label="Lines">1,340+</td>
+                <td data-label="Mechanics">Full-Page View Switch (Option 1: 68% Running Ledger Report Sheet + 32% Account Control Rail). Row click expands into full-page running ledger with chronological transactions, running balance calculations, and clickable blue deep-links navigating directly to source Invoices and Bills (e.g. <code>INV-XXXX</code>). Features Date Range presets (This Month, Quarter, Year, All Time), Accrual/Cash report basis, and watchlist pinning.</td>
               </tr>
               <tr>
                 <td data-label="Screen"><code>JournalEntriesScreen</code><br/><code>modules/finance/journal_entries_screen.dart</code></td>
@@ -1642,7 +1670,30 @@ void _openUnifiedStockLogModal({ProductModel? preselectedProduct}) {
 80:      throw new BadRequestError('A journal entry must contain at least two lines (double-entry).');
 81:    }</code></pre>
         <p>Using PostgreSQL's atomic <code>INSERT ... ON CONFLICT DO UPDATE (increment: 1)</code> via Prisma <code>upsert</code> prevents duplicate or skipped journal numbers (<code>JE-2026-0001</code>) under concurrent POS checkouts, and enforces &ge;2 lines per entry before summing decimal debits and credits.</p>
-      </section>
+      
+        <h2>4. Phase 2 Credit Notes &amp; Vendor Credits Rules — <code>credit-note.rule.ts</code> &amp; <code>vendor-credit.rule.ts</code></h2>
+        <div class="table-wrapper" tabindex="0">
+          <table>
+            <thead>
+              <tr><th>Transaction Rule</th><th>Debit Entries (BHD 3d)</th><th>Credit Entries (BHD 3d)</th><th>Inventory &amp; Integrity Guarantees</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>CREDIT_NOTE</code> (v1)<br/><code>CN-YYYY-XXXX</code></td>
+                <td><code>4010</code> Sales Revenue (Subtotal)<br/><code>2100</code> Output VAT (10%)<br/><em>If restocked:</em> <code>1300</code> Inventory</td>
+                <td><code>1200</code> Accounts Receivable (Total)<br/><em>If restocked:</em> <code>5010</code> COGS</td>
+                <td>Prevents over-crediting past original Tax Invoice total; rejects voiding if already applied or refunded; tracks <code>invoice.creditedAmount</code> distinctly from cash <code>amountPaid</code> and updates Customer SOA.</td>
+              </tr>
+              <tr>
+                <td><code>VENDOR_CREDIT</code> (v1)<br/><code>VC-YYYY-XXXX</code></td>
+                <td><code>2010</code> Accounts Payable (Total)</td>
+                <td><code>5010</code> COGS / <code>1300</code> Inv / Expense (Subtotal)<br/><code>2110</code> Recoverable Input VAT (10%)</td>
+                <td>Verifies supplier &amp; cross-supplier bill ownership; enforces sufficient physical stock when <code>reduceStock</code> logs <code>PURCHASE_RETURN</code>; blocks over-paying bills past remaining balance after credits.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+</section>
 
       <!-- ========================================================= -->
       <!-- PAGE 12: REST API ROUTE REFERENCE -->
@@ -1706,12 +1757,49 @@ void _openUnifiedStockLogModal({ProductModel? preselectedProduct}) {
                 <td data-label="Endpoints"><code>GET /api/v1/analytics/owner-dashboard</code>, <code>GET /api/v1/audit/logs</code>, <code>GET /api/v1/admin/overview</code>, <code>GET /api/v1/admin/tenants</code>, <code>PATCH /api/v1/admin/tenants/:id/status</code>, <code>POST /api/v1/admin/system/purge-demo-data</code></td>
                 <td data-label="Guards">Tenant routes check <code>analytics.*</code> / <code>company.view</code> + tenant product filter; <code>/api/v1/admin/*</code> requires fail-closed <code>ADMIN_API_KEY</code> via timing-safe comparison.</td>
               </tr>
+              <tr>
+                <td data-label="Module"><strong>Tax Credit Notes</strong><br/><code>/api/v1/credit-notes</code></td>
+                <td data-label="Endpoints"><code>POST /</code>, <code>GET /</code>, <code>GET /:id</code>, <code>POST /:id/apply</code>, <code>POST /:id/refund</code>, <code>POST /:id/void</code></td>
+                <td data-label="Guards"><code>invoicing.view</code> (reads) &amp; <code>invoicing.edit</code> (issue, apply, refund, void); cross-tenant &amp; cross-customer FK validation; over-credit guard.</td>
+              </tr>
+              <tr>
+                <td data-label="Module"><strong>Vendor Credits</strong><br/><code>/api/v1/vendor-credits</code></td>
+                <td data-label="Endpoints"><code>POST /</code>, <code>GET /</code>, <code>GET /:id</code>, <code>POST /:id/apply</code>, <code>POST /:id/refund</code>, <code>POST /:id/void</code></td>
+                <td data-label="Guards"><code>purchases.view</code> (reads), <code>purchases.create|edit</code> (create), <code>purchases.edit</code> (apply/void), <code>purchases.pay|edit</code> (refund); supplier/bill isolation &amp; stock check.</td>
+              </tr>
+              <tr>
+                <td data-label="Module"><strong>Estimates / Quotations</strong><br/><code>/api/v1/estimates</code></td>
+                <td data-label="Endpoints"><code>POST /</code>, <code>GET /</code>, <code>GET /:id</code>, <code>PATCH /:id</code>, <code>PATCH /:id/status</code>, <code>POST /:id/convert</code></td>
+                <td data-label="Guards"><code>invoicing.view</code> (reads), <code>invoicing.create|edit</code> (create), <code>invoicing.edit</code> (edit, status transitions, atomic 1-click Invoice conversion); locks converted quotes from modification.</td>
+              </tr>
+              <tr>
+                <td data-label="Module"><strong>Purchase Orders</strong><br/><code>/api/v1/purchase-orders</code></td>
+                <td data-label="Endpoints"><code>POST /</code>, <code>GET /</code>, <code>GET /:id</code>, <code>PATCH /:id</code>, <code>PATCH /:id/status</code>, <code>POST /:id/convert</code></td>
+                <td data-label="Guards"><code>purchases.view</code> (reads), <code>purchases.create|edit</code> (create), <code>purchases.edit</code> (edit, status, atomic 1-click Bill &amp; AVCO Stock conversion); tenant FK checks on supplier/account/products.</td>
+              </tr>
+              <tr>
+                <td data-label="Module"><strong>Receipt &amp; Payment Vouchers</strong><br/><code>/api/v1/vouchers</code></td>
+                <td data-label="Endpoints"><code>GET /</code>, <code>GET /receipt/:id</code>, <code>GET /payment/:id</code>, <code>POST /receipt</code>, <code>POST /payment</code>, <code>POST /receipt/:id/void</code>, <code>POST /payment/:id/void</code></td>
+                <td data-label="Guards"><code>invoicing.edit</code> (receipts), <code>purchases.pay|edit</code> (payments); settles invoices/bills atomically inside GL posting transactions and reverses balances on void.</td>
+              </tr>
+              <tr>
+                <td data-label="Module"><strong>Delivery Notes</strong><br/><code>/api/v1/delivery-notes</code></td>
+                <td data-label="Endpoints"><code>POST /</code>, <code>GET /</code>, <code>GET /:id</code>, <code>PATCH /:id/status</code></td>
+                <td data-label="Guards"><code>invoicing.view</code> (reads), <code>invoicing.create|edit</code> (dispatch generation), <code>invoicing.edit</code> (status transitions); explicitly redacts unit prices, taxes, costs, and margins.</td>
+              </tr>
+              <tr>
+                <td data-label="Module"><strong>Bank Reconciliation</strong><br/><code>/api/v1/reconciliations</code></td>
+                <td data-label="Endpoints"><code>GET /</code>, <code>GET /:id</code>, <code>POST /</code>, <code>POST /:id/import</code>, <code>POST /:id/auto-match</code>, <code>PATCH /:id/lines/:lineId/match</code>, <code>POST /:id/complete</code>, <code>DELETE /:id</code></td>
+                <td data-label="Guards"><code>accounting.accounts.view</code> (reads), <code>accounting.journal.post|accounts.manage</code> (mutations); CSV/OFX parser capped at 1,000 rows; enforces 1-to-1 Bank GL (<code>1020</code>) amount equality and <code>difference == BHD 0.000</code> completion lock.</td>
+              </tr>
             </tbody>
           </table>
         </div>
         <div class="callout info" style="margin-top:16px;">
           <strong>New V1 Governance &amp; Security Endpoints Added:</strong>
           <ul>
+            <li><strong>v1.2.0 Commercial ERP &amp; Double-Entry Document Suite:</strong> Added Item Master Technical Specifications (`description`/`specifications` on Products and Invoice Lines), 5 universal Document Template Families (`APEX_MODERN`, `CLASSIC_EXECUTIVE`, `MINIMALIST_STUDIO`, `INDUSTRIAL_COMPACT`, `EMERALD_COMMERCIAL`), Pre-Posting GL Allocation tray, Full-Page Invoice Hub &amp; Account Ledger Hub, Clickwrap Terms of Service enforcement (`403 TERMS_ACCEPTANCE_REQUIRED` + `terms_acceptance_logs`), POS Print &amp; Receipt Customization Settings, **Credit Notes** (`CN-*`) &amp; **Vendor Credits** (`VC-*`), **Estimates** (`EST-*`) &amp; **Purchase Orders** (`PO-*`), **Receipt/Payment Vouchers** (`RV-*` / `PV-*`) &amp; Price-Redacted **Delivery Notes** (`DN-*`), and the **Bank Reconciliation Engine** (`BR-*`, CSV/OFX statement parser, deterministic <code>1020</code> GL matching, and BHD 0.000 completion locks).</li>
+            <li><strong>v1.2.0 Security Hardening &amp; Compliance Remediation:</strong> Enforced per-mutation RBAC inside <code>SyncService.push()</code> (<code>sales.create</code>, <code>expenses.create</code>, <code>invoicing.create</code>, <code>inventory.create</code>, <code>inventory.adjust</code>) with rate limiting on <code>/sync/*</code>; persisted tenant workspace suspension on <code>Company.status</code> blocking both logins and active JWTs (<code>403 COMPANY_SUSPENDED</code>); enforced backend Terms of Service gating in <code>authenticate()</code> for production &amp; <code>ENFORCE_TOS_GUARD=true</code> (<code>403 TERMS_ACCEPTANCE_REQUIRED</code>); disabled public Swagger UI <code>/docs</code> when <code>NODE_ENV=production</code> unless <code>ENABLE_API_DOCS=true</code>; added AuditLog telemetry for failed logins, invalid MFA challenges, and company fiscal settings changes; and upgraded <code>@fastify/jwt</code> (v10) &amp; <code>@fastify/swagger-ui</code> (v6).</li>
             <li><strong>v1.1.2 POS Hardware Integration, Epson TM-T20 &amp; Virtual Simulator:</strong> Windows raw print spooling via Win32 <code>winspool.drv</code> (RAW data type) transmitting ESC/POS binary streams directly to USB receipt printers without GDI driver degradation; 1-click diagnostic test receipt printing with 80mm BHD Simplified Tax Invoice formatting, 10% VAT table, and auto-cut command (<code>0x1D 0x56 0x41 0x03</code>); hardware cash drawer pulse (<code>0x1B 0x70 0x00 0x19 0xFA</code>) energized through the printer DK (RJ11) port with auto-kick on cash checkout; automated print-on-checkout preferences persisted in <code>SecureTokenStore</code>; global USB barcode scanner listener (intercepting rapid HID keystroke bursts ending in Return without requiring input focus); and a built-in interactive <code>VirtualHardwareSimulator</code> featuring an authentic 80mm monospace thermal paper roll viewer, animated spring-loaded cash till with Bahraini Dinar banknote/coin trays, laser scan simulator, and printable Code-128 sticker labels.</li>
             <li><strong>v1.1.1 Session Resilience, 90-Day Lifecycle &amp; Accounting Seeding:</strong> Extended desktop JWT lifetime to 90 days (configurable via <code>JWT_EXPIRES_IN</code>) preventing premature 7-day session cutoffs; <code>POST /api/v1/auth/refresh</code> session renewal endpoint; frontend HTTP 401 interception via <code>apiClient.onUnauthorized</code> cleanly resetting zombie sessions and guiding users to re-authenticate with a clear banner; local SQLite offline auto-seeding of the 20 standard Bahrain Chart of Accounts (1010 Cash on Hand, 1020 Bank, 1200 AR, 2100 VAT Payable, etc.) so Ledgers are never blank; direct invoice drill-down indicator and 1-click navigation from T-Account ledger lines; and full date filtering (ALL/Today/Month/Year) across all accounting and journal entry tables.</li>
             <li><strong>v1.1.0 Invoicing Lifecycle &amp; Customer 360 Statement of Accounts:</strong> <code>PUT /api/v1/invoices/:id</code> for in-place invoice editing with dynamic line item adjustments and optional prior-payment reversal; <code>POST /api/v1/invoices/:id/cancel</code> for audit-compliant cancellation preserving gapless sequential numbering (<code>INV-YYYY-XXXX</code>) with atomic AR/Revenue journal reversals and inventory stock restoration; <code>GET /api/v1/customers/:id/statement</code> generating chronological Statement of Accounts (SOA) with opening balance, debit/credit entries, running balance, and closing balance; slide-over <code>Customer360Drawer</code> with 1-click native PDF 1.4 and Excel (.csv) export; universal <code>ClickableEntityLink</code> across all tables; configurable bank wire details in Company Settings and per-invoice; removal of customer-facing Payment Due Date on invoice previews and receipts; cross-screen reactive <code>dataRefreshNotifier</code> event bus eliminating manual page refreshes; and local SQLite persistence for financial records (Chart of Accounts, Journal Entries, Purchases, Expenses) preventing empty states on token expiration.</li>
@@ -1793,6 +1881,45 @@ function buildAdminHeaders(extra: Record&lt;string, string&gt; = {}): Record&lt;
             <p>Standard 0.0–10.0 Base Score (AV/AC/PR/UI/S/C/I/A). Separates <strong>Critical</strong> (9.0+), <strong>High</strong> (7.0–8.9), and <strong>Medium</strong> (4.0–6.9) issues objectively.</p>
           </article>
         </div>
+        <div class="card" style="margin-top: 24px;">
+          <h2>14. Commercial Legal &amp; Statutory Compliance (Bahrain Decree 54/2018 &amp; PDPL)</h2>
+          <p>Apex V1.2.0 establishes an audit-grade legal compliance engine tailored for enterprises operating in the Kingdom of Bahrain, enforcing electronic transaction validity, data protection, and tax retention rules:</p>
+          <div class="table-wrapper" tabindex="0">
+            <table>
+              <thead>
+                <tr><th>Statutory Requirement</th><th>Governing Law</th><th>Apex Architectural Enforcement</th></tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>Electronic Agreement &amp; Clickwrap Validity</strong></td>
+                  <td>Bahrain Decree-Law No. 54 of 2018 (Electronic Communications &amp; Transactions)</td>
+                  <td>Non-dismissible <code>TermsAcceptanceModal</code> in Flutter blocking unaccepted users from workspace access. Authenticated endpoint <code>POST /api/v1/legal/terms/accept</code> captures user ID, ToS version (<code>1.0.0</code>), client IP address, device user-agent, and ISO-8601 UTC timestamp in <code>terms_acceptance_logs</code> and immutable <code>audit_logs</code>.</td>
+                </tr>
+                <tr>
+                  <td><strong>Personal Data Protection &amp; Roles</strong></td>
+                  <td>Bahrain Law No. 30 of 2018 (PDPL)</td>
+                  <td>Customer acts as <strong>Data Controller</strong> for their retail/B2B clients and staff. Apex acts strictly as <strong>Data Processor</strong> with logical database isolation (<code>companyId</code> multi-tenant indexing), TLS 1.3 encryption in transit, and encrypted local storage at rest.</td>
+                </tr>
+                <tr>
+                  <td><strong>Statutory 10-Year Record Retention</strong></td>
+                  <td>Bahrain National Bureau for Revenue (NBR) VAT Regulations</td>
+                  <td>Posted Tax Invoices, Credit Notes, and General Ledger journal entries are strictly immutable. Deletions are forbidden by database foreign key constraints; corrections require formal Tax Credit Notes referencing original invoice TRNs or reversing journal adjustments.</td>
+                </tr>
+                <tr>
+                  <td><strong>Role-Based Access &amp; Fallback Perms</strong></td>
+                  <td>NIST CSF 2.0 (PROTECT)</td>
+                  <td>50+ discrete permissions auto-seeded across Company, Sales, Inventory, Invoicing, Purchases, and Accounting. <code>ApexStore</code> bundles <code>defaultPermissionCatalog</code> ensuring role configuration screens never render empty during offline operations.</td>
+                </tr>
+                <tr>
+                  <td><strong>Local-First Guarantee &amp; Hourly Replication</strong></td>
+                  <td>NIST CSF 2.0 (RECOVER)</td>
+                  <td>0ms latency local SQLite reads/writes for all operational cashiering and catalog lookups. <code>SyncEngine</code> runs background cloud backup replication on an automated 1-hour schedule with manual "Sync Now" triggers.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
 
         <div class="mermaid-box">
           <div class="mermaid-caption">Diagram: Defense-in-Depth Multi-Tenant &amp; Update Integrity Architecture</div>

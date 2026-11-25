@@ -3,6 +3,8 @@ import { SaleCashRuleV1 } from './rules/sale-cash.rule.js';
 import { SaleCreditRuleV1 } from './rules/sale-credit.rule.js';
 import { SaleRefundRuleV1 } from './rules/sale-refund.rule.js';
 import { ExpenseRuleV1 } from './rules/expense.rule.js';
+import { CreditNoteRuleV1 } from './rules/credit-note.rule.js';
+import { VendorCreditRuleV1 } from './rules/vendor-credit.rule.js';
 import { TransactionEventType } from './transaction.types.js';
 import { NotFoundError } from '../../core/errors/app.error.js';
 
@@ -15,6 +17,8 @@ export class TransactionRulesRegistry {
     this.register(new SaleCreditRuleV1());
     this.register(new SaleRefundRuleV1());
     this.register(new ExpenseRuleV1());
+    this.register(new CreditNoteRuleV1());
+    this.register(new VendorCreditRuleV1());
   }
 
   static register<T>(rule: ITransactionRule<T>) {

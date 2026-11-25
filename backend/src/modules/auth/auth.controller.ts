@@ -17,6 +17,7 @@ import {
 const loginRateLimiter = createRateLimiter({ keyPrefix: 'auth-login', maxRequests: 30, windowMs: 60_000 });
 const registerRateLimiter = createRateLimiter({ keyPrefix: 'auth-register', maxRequests: 15, windowMs: 60_000 });
 const mfaRateLimiter = createRateLimiter({ keyPrefix: 'auth-mfa', maxRequests: 15, windowMs: 60_000 });
+const refreshRateLimiter = createRateLimiter({ keyPrefix: 'auth-refresh', maxRequests: 30, windowMs: 60_000 });
 
 const TOKEN_EXPIRY = process.env.JWT_EXPIRES_IN || '90d';
 
@@ -115,7 +116,7 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
   app.post(
     '/refresh',
     {
-      preHandler: [authenticate],
+      preHandler: [refreshRateLimiter, authenticate],
       schema: {
         description: 'Refresh and issue a new JWT session token for active user and company',
         tags: ['Authentication'],

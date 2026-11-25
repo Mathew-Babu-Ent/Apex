@@ -54,9 +54,21 @@ export class InvoicingService {
    * Works with an existing customerId, inline customer creation, or walk-in customer (no prior customer required).
    */
   static async createInvoice(companyId: string, userId: string, input: CreateInvoiceInput) {
+    return rawPrisma.$transaction((tx) => InvoicingService.createInvoiceInTx(tx, companyId, userId, input));
+  }
+
+  /**
+   * Transaction-scoped invoice creation shared between direct invoice entry and Estimate conversion.
+   */
+  static async createInvoiceInTx(
+    tx: Prisma.TransactionClient,
+    companyId: string,
+    userId: string,
+    input: CreateInvoiceInput
+  ) {
     if (input.saleId) {
       await assertTenantOwned(
-        rawPrisma.sale.findFirst({ where: { id: input.saleId, companyId } }),
+        tx.sale.findFirst({ where: { id: input.saleId, companyId } }),
         'Sale',
         input.saleId
       );
@@ -66,7 +78,7 @@ export class InvoicingService {
       new Set(input.lines.map((l) => l.productId).filter((id): id is string => Boolean(id)))
     );
     if (lineProductIds.length > 0) {
-      const tenantProducts = await rawPrisma.product.findMany({
+      const tenantProducts = await tx.product.findMany({
         where: { id: { in: lineProductIds }, companyId },
         select: { id: true },
       });
@@ -77,118 +89,124 @@ export class InvoicingService {
       }
     }
 
-    return rawPrisma.$transaction(async (tx) => {
-      let customer = input.customerId
-        ? await tx.customer.findFirst({ where: { id: input.customerId, companyId } })
-        : null;
+    let customer = input.customerId
+      ? await tx.customer.findFirst({ where: { id: input.customerId, companyId } })
+      : null;
 
-      if (input.customerId && !customer) {
-        throw new NotFoundError('Customer', input.customerId);
-      }
+    if (input.customerId && !customer) {
+      throw new NotFoundError('Customer', input.customerId);
+    }
 
-      if (!customer && input.inlineCustomer) {
-        customer = await tx.customer.create({
-          data: {
-            companyId,
-            name: input.inlineCustomer.name,
-            category: input.inlineCustomer.category ?? 'CUSTOMER',
-            email: input.inlineCustomer.email || undefined,
-            phone: input.inlineCustomer.phone || undefined,
-            crNumber: input.inlineCustomer.crNumber || undefined,
-            vatNumber: input.inlineCustomer.vatNumber || undefined,
-            address: input.inlineCustomer.address || undefined,
-          },
-        });
-      }
-
-      const customerLabel = customer?.name || 'Walk-in Customer';
-
-      let subtotal = new Decimal(0);
-      let taxTotal = new Decimal(0);
-      const computedLines = [];
-
-      for (const line of input.lines) {
-        const qty = new Decimal(line.quantity);
-        const unitPrice = BHDDecimal.roundBHD(line.unitPrice);
-        const taxRate = new Decimal(line.taxRate);
-
-        const lineNet = BHDDecimal.roundBHD(unitPrice.mul(qty));
-        const lineTax = BHDDecimal.roundBHD(lineNet.mul(taxRate));
-        const lineTotal = lineNet.add(lineTax);
-
-        subtotal = subtotal.add(lineNet);
-        taxTotal = taxTotal.add(lineTax);
-
-        computedLines.push({
-          productId: line.productId,
-          description: line.description,
-          quantity: qty.toNumber(),
-          unitPrice: unitPrice.toNumber(),
-          taxRate: taxRate.toNumber(),
-          taxAmount: lineTax.toNumber(),
-          lineTotal: lineTotal.toNumber(),
-        });
-      }
-
-      const grandTotal = subtotal.add(taxTotal);
-      const invoiceNumber = await this.getNextInvoiceNumber(companyId, tx);
-
-      const invoice = await tx.invoice.create({
+    if (!customer && input.inlineCustomer) {
+      customer = await tx.customer.create({
         data: {
           companyId,
-          saleId: input.saleId,
-          customerId: customer?.id ?? undefined,
-          invoiceNumber,
-          invoiceType: 'SALES',
-          issueDate: new Date(),
-          dueDate: new Date(input.dueDate),
-          subtotal: subtotal.toNumber(),
-          taxTotal: taxTotal.toNumber(),
-          total: grandTotal.toNumber(),
-          amountPaid: 0,
-          status: 'ISSUED',
-          notes: input.notes,
-          lines: {
-            create: computedLines,
-          },
-        },
-        include: {
-          customer: true,
-          lines: true,
-          company: {
-            select: {
-              name: true,
-              legalName: true,
-              crNumber: true,
-              vatNumber: true,
-              currency: true,
-            },
-          },
+          name: input.inlineCustomer.name,
+          category: input.inlineCustomer.category ?? 'CUSTOMER',
+          email: input.inlineCustomer.email || undefined,
+          phone: input.inlineCustomer.phone || undefined,
+          crNumber: input.inlineCustomer.crNumber || undefined,
+          vatNumber: input.inlineCustomer.vatNumber || undefined,
+          address: input.inlineCustomer.address || undefined,
         },
       });
+    }
 
-      const journalEntry = await TransactionEngine.executeTransaction(
-        'SALE_CREDIT',
-        {
-          companyId,
-          userId,
-          referenceId: invoice.id,
-          referenceNumber: invoiceNumber,
-          description: `Tax Invoice ${invoiceNumber} issued to ${customerLabel}`,
-          subtotal,
-          taxAmount: taxTotal,
-          totalAmount: grandTotal,
-          customerId: customer?.id ?? 'walk-in',
+    const customerLabel = customer?.name || 'Walk-in Customer';
+
+    let subtotal = new Decimal(0);
+    let taxTotal = new Decimal(0);
+    const computedLines = [];
+
+    for (const line of input.lines) {
+      const qty = new Decimal(line.quantity);
+      const unitPrice = BHDDecimal.roundBHD(line.unitPrice);
+      const taxRate = new Decimal(line.taxRate);
+
+      const lineNet = BHDDecimal.roundBHD(unitPrice.mul(qty));
+      const lineTax = BHDDecimal.roundBHD(lineNet.mul(taxRate));
+      const lineTotal = lineNet.add(lineTax);
+
+      subtotal = subtotal.add(lineNet);
+      taxTotal = taxTotal.add(lineTax);
+
+      computedLines.push({
+        productId: line.productId,
+        description: line.description,
+        specifications: line.specifications || undefined,
+        quantity: qty.toNumber(),
+        unitPrice: unitPrice.toNumber(),
+        taxRate: taxRate.toNumber(),
+        taxAmount: lineTax.toNumber(),
+        lineTotal: lineTotal.toNumber(),
+      });
+    }
+
+    const grandTotal = subtotal.add(taxTotal);
+    const invoiceNumber = await InvoicingService.getNextInvoiceNumber(companyId, tx);
+
+    const invoice = await tx.invoice.create({
+      data: {
+        companyId,
+        saleId: input.saleId,
+        customerId: customer?.id ?? undefined,
+        invoiceNumber,
+        invoiceType: 'SALES',
+        issueDate: new Date(),
+        dueDate: new Date(input.dueDate),
+        subtotal: subtotal.toNumber(),
+        taxTotal: taxTotal.toNumber(),
+        total: grandTotal.toNumber(),
+        amountPaid: 0,
+        status: 'ISSUED',
+        notes: input.notes,
+        orderNumber: input.orderNumber || undefined,
+        subject: input.subject || undefined,
+        paymentTerms: input.paymentTerms || 'Due on Receipt',
+        templateFamily: input.templateFamily || 'APEX_MODERN',
+        isTaxInclusive: input.isTaxInclusive ?? false,
+        customerNotes: input.customerNotes || undefined,
+        termsAndConditions: input.termsAndConditions || undefined,
+        lines: {
+          create: computedLines,
         },
-        1,
-        tx
-      );
-
-      return {
-        ...invoice,
-        journalEntryNumber: journalEntry.entryNumber,
-      };
+      },
+      include: {
+        customer: true,
+        lines: true,
+        company: {
+          select: {
+            name: true,
+            legalName: true,
+            crNumber: true,
+            vatNumber: true,
+            currency: true,
+          },
+        },
+      },
     });
+
+    const journalEntry = await TransactionEngine.executeTransaction(
+      'SALE_CREDIT',
+      {
+        companyId,
+        userId,
+        referenceId: invoice.id,
+        referenceNumber: invoiceNumber,
+        description: `Tax Invoice ${invoiceNumber} issued to ${customerLabel}`,
+        subtotal,
+        taxAmount: taxTotal,
+        totalAmount: grandTotal,
+        customerId: customer?.id ?? 'walk-in',
+      },
+      1,
+      tx
+    );
+
+    return {
+      ...invoice,
+      journalEntryNumber: journalEntry.entryNumber,
+    };
   }
 
   /**
@@ -225,7 +243,8 @@ export class InvoicingService {
 
     const total = new Decimal(invoice.total.toString());
     const paid = new Decimal(invoice.amountPaid.toString());
-    const balanceDue = total.sub(paid);
+    const credited = new Decimal(invoice.creditedAmount.toString());
+    const balanceDue = BHDDecimal.roundBHD(total.sub(paid).sub(credited));
 
     return {
       ...invoice,
@@ -259,28 +278,30 @@ export class InvoicingService {
 
       const total = new Decimal(invoice.total.toString());
       const prevPaid = new Decimal(invoice.amountPaid.toString());
+      const credited = new Decimal((invoice.creditedAmount ?? 0).toString());
+      const maxCollectable = BHDDecimal.roundBHD(total.sub(credited));
       const amountPaid =
         input.amountPaid !== undefined
           ? BHDDecimal.roundBHD(input.amountPaid)
           : input.status === 'PAID'
-            ? total
+            ? maxCollectable
             : prevPaid;
 
       if (amountPaid.lessThan(0)) {
         throw new BadRequestError('Paid amount cannot be negative.');
       }
 
-      if (amountPaid.greaterThan(total)) {
+      if (amountPaid.greaterThan(maxCollectable)) {
         throw new BadRequestError(
-          `Paid amount (${amountPaid.toFixed(3)} BHD) cannot exceed invoice total (${total.toFixed(3)} BHD).`
+          `Paid amount (${amountPaid.toFixed(3)} BHD) exceeds remaining collectible balance after credit notes (${maxCollectable.toFixed(3)} BHD).`
         );
       }
 
       let computedStatus = input.status;
       if (input.status !== 'CANCELLED') {
-        if (amountPaid.greaterThanOrEqualTo(total)) {
+        if (amountPaid.add(credited).greaterThanOrEqualTo(total)) {
           computedStatus = 'PAID';
-        } else if (amountPaid.greaterThan(0)) {
+        } else if (amountPaid.add(credited).greaterThan(0)) {
           computedStatus = 'PARTIALLY_PAID';
         }
       }
@@ -512,6 +533,7 @@ export class InvoicingService {
         taxTotal: bill.taxAmount,
         total: bill.totalAmount,
         amountPaid: bill.paidAmount,
+        creditedAmount: bill.creditedAmount,
         status: bill.status === 'PENDING' ? 'ISSUED' : bill.status,
         notes: bill.notes,
         lines: bill.items.map((it) => ({
@@ -647,7 +669,7 @@ export class InvoicingService {
   }
 
   static async listCustomers(companyId: string, search?: string, category?: string) {
-    const [customers, openInvoices] = await Promise.all([
+    const [customers, openInvoices, unappliedCreditNotes] = await Promise.all([
       rawPrisma.customer.findMany({
         where: {
           companyId,
@@ -677,18 +699,40 @@ export class InvoicingService {
           customerId: { not: null },
           status: { in: ['ISSUED', 'PARTIALLY_PAID', 'OVERDUE'] },
         },
-        select: { customerId: true, total: true, amountPaid: true },
+        select: { customerId: true, total: true, amountPaid: true, creditedAmount: true },
+      }),
+      rawPrisma.creditNote.findMany({
+        where: {
+          companyId,
+          customerId: { not: null },
+          status: { in: ['ISSUED', 'PARTIALLY_APPLIED'] },
+        },
+        select: { customerId: true, totalAmount: true, appliedAmount: true },
       }),
     ]);
 
     const receivablesMap = new Map<string, Decimal>();
     for (const inv of openInvoices) {
       if (!inv.customerId) continue;
-      const due = new Decimal(inv.total.toString()).sub(new Decimal(inv.amountPaid.toString()));
+      const due = new Decimal(inv.total.toString())
+        .sub(new Decimal(inv.amountPaid.toString()))
+        .sub(new Decimal(inv.creditedAmount.toString()));
       if (due.gt(0)) {
         receivablesMap.set(
           inv.customerId,
           (receivablesMap.get(inv.customerId) ?? new Decimal(0)).add(due)
+        );
+      }
+    }
+    for (const cn of unappliedCreditNotes) {
+      if (!cn.customerId) continue;
+      const unapplied = new Decimal(cn.totalAmount.toString()).sub(
+        new Decimal(cn.appliedAmount.toString())
+      );
+      if (unapplied.gt(0)) {
+        receivablesMap.set(
+          cn.customerId,
+          (receivablesMap.get(cn.customerId) ?? new Decimal(0)).sub(unapplied)
         );
       }
     }
@@ -724,7 +768,9 @@ export class InvoicingService {
     let receivables = new Decimal(0);
     for (const inv of customer.invoices) {
       if (['ISSUED', 'PARTIALLY_PAID', 'OVERDUE'].includes(inv.status)) {
-        const due = new Decimal(inv.total.toString()).sub(new Decimal(inv.amountPaid.toString()));
+        const due = new Decimal(inv.total.toString())
+          .sub(new Decimal(inv.amountPaid.toString()))
+          .sub(new Decimal(inv.creditedAmount.toString()));
         if (due.gt(0)) receivables = receivables.add(due);
       }
     }
@@ -940,6 +986,15 @@ export class InvoicingService {
         throw new BadRequestError(`Invoice ${invoice.invoiceNumber} is already cancelled.`);
       }
 
+      const activeCreditsCount = await tx.creditNote.count({
+        where: { companyId, invoiceId, status: { not: 'VOID' } },
+      });
+      if (activeCreditsCount > 0) {
+        throw new BadRequestError(
+          `Invoice ${invoice.invoiceNumber} has active Tax Credit Notes attached and cannot be cancelled directly.`
+        );
+      }
+
       const subtotal = new Decimal(invoice.subtotal.toString());
       const taxTotal = new Decimal(invoice.taxTotal.toString());
       const total = new Decimal(invoice.total.toString());
@@ -1146,11 +1201,12 @@ export class InvoicingService {
             invoiceId,
             productId: l.productId,
             description: l.description,
+            specifications: l.specifications || undefined,
             quantity: l.quantity,
             unitPrice: l.unitPrice,
             taxRate: l.taxRate ?? 0.10,
             taxAmount: lineTax.toNumber(),
-            total: lineTot.toNumber(),
+            lineTotal: lineTot.toNumber(),
           });
 
           // Deduct stock for new product line
@@ -1203,11 +1259,18 @@ export class InvoicingService {
         }
       }
 
-      // Recompute status based on amountPaid vs grandTotal
+      const prevCredited = new Decimal(existing.creditedAmount.toString());
+      if (grandTotal.lt(prevCredited)) {
+        throw new BadRequestError(
+          `Edited invoice total (${grandTotal.toFixed(3)} BHD) cannot be less than already credited amount (${prevCredited.toFixed(3)} BHD).`
+        );
+      }
+
+      // Recompute status based on amountPaid + creditedAmount vs grandTotal
       let nextStatus = existing.status;
-      if (amountPaid.greaterThanOrEqualTo(grandTotal) && grandTotal.gt(0)) {
+      if (amountPaid.add(prevCredited).greaterThanOrEqualTo(grandTotal) && grandTotal.gt(0)) {
         nextStatus = 'PAID';
-      } else if (amountPaid.gt(0)) {
+      } else if (amountPaid.add(prevCredited).gt(0)) {
         nextStatus = 'PARTIALLY_PAID';
       } else {
         nextStatus = 'ISSUED';
@@ -1224,6 +1287,13 @@ export class InvoicingService {
           amountPaid: amountPaid.toNumber(),
           status: nextStatus,
           notes: input.notes !== undefined ? input.notes : existing.notes,
+          orderNumber: input.orderNumber !== undefined ? (input.orderNumber || null) : undefined,
+          subject: input.subject !== undefined ? (input.subject || null) : undefined,
+          paymentTerms: input.paymentTerms !== undefined ? (input.paymentTerms || 'Due on Receipt') : undefined,
+          templateFamily: input.templateFamily !== undefined ? (input.templateFamily || 'APEX_MODERN') : undefined,
+          isTaxInclusive: input.isTaxInclusive !== undefined ? input.isTaxInclusive : undefined,
+          customerNotes: input.customerNotes !== undefined ? (input.customerNotes || null) : undefined,
+          termsAndConditions: input.termsAndConditions !== undefined ? (input.termsAndConditions || null) : undefined,
         },
         include: {
           customer: true,
@@ -1257,16 +1327,27 @@ export class InvoicingService {
     const start = startDate ? new Date(startDate) : new Date(0);
     const end = endDate ? new Date(endDate) : new Date('2099-12-31');
 
-    // 1. Prior invoices and payments before start date to calculate opening balance
-    const priorInvoices = await rawPrisma.invoice.findMany({
-      where: {
-        companyId,
-        customerId,
-        status: { not: 'CANCELLED' },
-        issueDate: { lt: start },
-      },
-      select: { total: true, amountPaid: true },
-    });
+    // 1. Prior invoices, payments, and credit notes before startDate to calculate opening balance
+    const [priorInvoices, priorCredits] = await Promise.all([
+      rawPrisma.invoice.findMany({
+        where: {
+          companyId,
+          customerId,
+          status: { not: 'CANCELLED' },
+          issueDate: { lt: start },
+        },
+        select: { total: true, amountPaid: true },
+      }),
+      rawPrisma.creditNote.findMany({
+        where: {
+          companyId,
+          customerId,
+          status: { not: 'VOID' },
+          issueDate: { lt: start },
+        },
+        select: { totalAmount: true },
+      }),
+    ]);
 
     let openingBalance = new Decimal(0);
     for (const inv of priorInvoices) {
@@ -1274,69 +1355,145 @@ export class InvoicingService {
       const paid = new Decimal(inv.amountPaid.toString());
       openingBalance = openingBalance.add(tot.sub(paid));
     }
+    for (const cn of priorCredits) {
+      openingBalance = openingBalance.sub(new Decimal(cn.totalAmount.toString()));
+    }
 
-    // 2. Fetch period invoices
-    const periodInvoices = await rawPrisma.invoice.findMany({
-      where: {
-        companyId,
-        customerId,
-        issueDate: { gte: start, lte: end },
-      },
-      include: { lines: true },
-      orderBy: { issueDate: 'asc' },
-    });
+    // 2. Fetch period invoices and credit notes
+    const [periodInvoices, periodCredits] = await Promise.all([
+      rawPrisma.invoice.findMany({
+        where: {
+          companyId,
+          customerId,
+          issueDate: { gte: start, lte: end },
+        },
+        include: { lines: true },
+        orderBy: { issueDate: 'asc' },
+      }),
+      rawPrisma.creditNote.findMany({
+        where: {
+          companyId,
+          customerId,
+          issueDate: { gte: start, lte: end },
+        },
+        orderBy: { issueDate: 'asc' },
+      }),
+    ]);
 
     let runningBalance = openingBalance;
     let totalInvoiced = new Decimal(0);
     let totalPaid = new Decimal(0);
 
-    const transactions: any[] = [];
+    const rawEvents: Array<{
+      sortTime: number;
+      date: string;
+      type: string;
+      reference: string;
+      description: string;
+      debit: number;
+      credit: number;
+      delta: Decimal;
+      status: string;
+      isPayment?: boolean;
+      isInvoiced?: boolean;
+    }> = [];
 
     for (const inv of periodInvoices) {
       const invTotal = new Decimal(inv.total.toString());
       const invPaid = new Decimal(inv.amountPaid.toString());
+      const ts = inv.issueDate.getTime();
 
       if (inv.status === 'CANCELLED') {
-        transactions.push({
+        rawEvents.push({
+          sortTime: ts,
           date: inv.issueDate.toISOString(),
           type: 'INVOICE_CANCELLED',
           reference: inv.invoiceNumber,
           description: `Invoice ${inv.invoiceNumber} (Cancelled)`,
           debit: 0,
           credit: 0,
-          runningBalance: BHDDecimal.roundBHD(runningBalance).toNumber(),
+          delta: new Decimal(0),
           status: 'CANCELLED',
         });
       } else {
-        runningBalance = runningBalance.add(invTotal);
-        totalInvoiced = totalInvoiced.add(invTotal);
-        transactions.push({
+        rawEvents.push({
+          sortTime: ts,
           date: inv.issueDate.toISOString(),
           type: 'INVOICE',
           reference: inv.invoiceNumber,
           description: `Tax Invoice ${inv.invoiceNumber}`,
           debit: BHDDecimal.roundBHD(invTotal).toNumber(),
           credit: 0,
-          runningBalance: BHDDecimal.roundBHD(runningBalance).toNumber(),
+          delta: invTotal,
           status: inv.status,
+          isInvoiced: true,
         });
 
         if (invPaid.gt(0)) {
-          runningBalance = runningBalance.sub(invPaid);
-          totalPaid = totalPaid.add(invPaid);
-          transactions.push({
+          rawEvents.push({
+            sortTime: ts + 1,
             date: inv.issueDate.toISOString(),
             type: 'PAYMENT',
             reference: `PAY-${inv.invoiceNumber}`,
             description: `Payment received for ${inv.invoiceNumber}`,
             debit: 0,
             credit: BHDDecimal.roundBHD(invPaid).toNumber(),
-            runningBalance: BHDDecimal.roundBHD(runningBalance).toNumber(),
+            delta: invPaid.neg(),
             status: 'COMPLETED',
+            isPayment: true,
           });
         }
       }
     }
+
+    for (const cn of periodCredits) {
+      const cnTotal = new Decimal(cn.totalAmount.toString());
+      const ts = cn.issueDate.getTime() + 2;
+      if (cn.status === 'VOID') {
+        rawEvents.push({
+          sortTime: ts,
+          date: cn.issueDate.toISOString(),
+          type: 'CREDIT_NOTE_VOID',
+          reference: cn.creditNoteNumber,
+          description: `Credit Note ${cn.creditNoteNumber} (Void)`,
+          debit: 0,
+          credit: 0,
+          delta: new Decimal(0),
+          status: 'VOID',
+        });
+      } else {
+        rawEvents.push({
+          sortTime: ts,
+          date: cn.issueDate.toISOString(),
+          type: 'CREDIT_NOTE',
+          reference: cn.creditNoteNumber,
+          description: `Tax Credit Note ${cn.creditNoteNumber}${cn.reason ? ` (${cn.reason})` : ''}`,
+          debit: 0,
+          credit: BHDDecimal.roundBHD(cnTotal).toNumber(),
+          delta: cnTotal.neg(),
+          status: cn.status,
+          isPayment: true,
+        });
+      }
+    }
+
+    rawEvents.sort((a, b) => a.sortTime - b.sortTime);
+
+    const transactions = rawEvents.map((ev) => {
+      runningBalance = runningBalance.add(ev.delta);
+      if (ev.isInvoiced) totalInvoiced = totalInvoiced.add(ev.debit);
+      if (ev.isPayment) totalPaid = totalPaid.add(ev.credit);
+      return {
+        date: ev.date,
+        type: ev.type,
+        reference: ev.reference,
+        description: ev.description,
+        debit: ev.debit,
+        credit: ev.credit,
+        runningBalance: BHDDecimal.roundBHD(runningBalance).toNumber(),
+        status: ev.status,
+      };
+    });
 
     return {
       customer: {

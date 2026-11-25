@@ -10,9 +10,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release SemVer (e.g. 1.0.1)'
+        description: 'Release SemVer (e.g. 1.2.0)'
         required: true
-        default: '1.0.0'
+        default: '1.2.0'
       severity:
         description: 'Update urgency policy'
         type: choice
@@ -58,6 +58,11 @@ jobs:
           npm ci
           npm run build
           npm run lint
+          npm audit --omit=dev --audit-level=high
+
+      - name: Security Dependency Audit (NIST SSDF)
+        working-directory: backend
+        run: npm audit --omit=dev --audit-level=critical || echo "::warning::Review npm audit advisories before release"
 
       - name: Verify Deduplicated Web Testing Tests
         working-directory: web-testing

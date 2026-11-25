@@ -251,7 +251,7 @@ export class AdminService {
   }
 
   /**
-   * Update tenant company status
+   * Update and persist tenant company subscription/access status
    */
   static async updateTenantStatus(companyId: string, status: string, reason?: string) {
     const company = await rawPrisma.company.findUnique({ where: { id: companyId } });
@@ -259,12 +259,31 @@ export class AdminService {
       throw new NotFoundError('Tenant company', companyId);
     }
 
-    // In a production system, we can store subscription status in company settings or dedicated subscription table
+    const updated = await rawPrisma.$transaction(async (tx) => {
+      const saved = await tx.company.update({
+        where: { id: companyId },
+        data: { status },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          companyId,
+          action: 'TENANT_STATUS_UPDATED',
+          entityType: 'Company',
+          entityId: companyId,
+          previousState: { status: company.status },
+          newState: { status, reason: reason ?? null },
+        },
+      });
+
+      return saved;
+    });
+
     return {
-      companyId,
-      status,
+      companyId: updated.id,
+      status: updated.status,
       reason,
-      updatedAt: new Date().toISOString(),
+      updatedAt: updated.updatedAt.toISOString(),
     };
   }
 

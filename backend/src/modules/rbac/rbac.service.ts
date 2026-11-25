@@ -1,15 +1,26 @@
 import { rawPrisma } from '../../core/database/prisma.client.js';
+import { SYSTEM_PERMISSIONS } from '../../core/constants/bahrain-accounts.constant.js';
 import { BadRequestError, ForbiddenError, NotFoundError } from '../../core/errors/app.error.js';
 import { CreateRoleInput, UpdateRoleInput } from './rbac.schemas.js';
 
 export class RbacService {
   /**
-   * List all system permissions.
+   * List all system permissions, auto-seeding default permissions if empty.
    */
   static async listPermissions() {
-    const permissions = await rawPrisma.permission.findMany({
+    let permissions = await rawPrisma.permission.findMany({
       orderBy: [{ category: 'asc' }, { label: 'asc' }],
     });
+
+    if (permissions.length < SYSTEM_PERMISSIONS.length) {
+      await rawPrisma.permission.createMany({
+        data: [...SYSTEM_PERMISSIONS],
+        skipDuplicates: true,
+      });
+      permissions = await rawPrisma.permission.findMany({
+        orderBy: [{ category: 'asc' }, { label: 'asc' }],
+      });
+    }
 
     // Group permissions by category for clean UI consumption
     const grouped = permissions.reduce((acc, perm) => {

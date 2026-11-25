@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 /// Persistence contract for JWT tokens, session metadata, and verified update policy cache.
@@ -36,6 +37,15 @@ abstract class TokenStore {
   Future<void> saveAutoPrintOnCheckout(bool autoPrint);
   Future<bool> readAutoPrintOnCheckout();
 
+  Future<void> saveOnboardingDismissed(bool dismissed);
+  Future<bool> readOnboardingDismissed();
+
+  Future<void> saveOnboardingCompleted(bool completed);
+  Future<bool> readOnboardingCompleted();
+
+  Future<void> saveOnboardingManualSteps(List<String> steps);
+  Future<List<String>> readOnboardingManualSteps();
+
   Future<void> clearAuth();
 }
 
@@ -53,6 +63,9 @@ class SecureTokenStore implements TokenStore {
   static const _kAutoKickDrawer = 'apex_auto_kick_drawer';
   static const _kSelectedPrinter = 'apex_selected_printer';
   static const _kAutoPrintCheckout = 'apex_auto_print_checkout';
+  static const _kOnboardingDismissed = 'apex_onboarding_dismissed';
+  static const _kOnboardingCompleted = 'apex_onboarding_completed';
+  static const _kOnboardingManualSteps = 'apex_onboarding_manual_steps';
 
   final FlutterSecureStorage _storage;
 
@@ -190,6 +203,44 @@ class SecureTokenStore implements TokenStore {
   }
 
   @override
+  Future<void> saveOnboardingDismissed(bool dismissed) async {
+    await _storage.write(key: _kOnboardingDismissed, value: dismissed ? 'true' : 'false');
+  }
+
+  @override
+  Future<bool> readOnboardingDismissed() async {
+    final val = await _storage.read(key: _kOnboardingDismissed);
+    return val == 'true';
+  }
+
+  @override
+  Future<void> saveOnboardingCompleted(bool completed) async {
+    await _storage.write(key: _kOnboardingCompleted, value: completed ? 'true' : 'false');
+  }
+
+  @override
+  Future<bool> readOnboardingCompleted() async {
+    final val = await _storage.read(key: _kOnboardingCompleted);
+    return val == 'true';
+  }
+
+  @override
+  Future<void> saveOnboardingManualSteps(List<String> steps) async {
+    await _storage.write(key: _kOnboardingManualSteps, value: jsonEncode(steps));
+  }
+
+  @override
+  Future<List<String>> readOnboardingManualSteps() async {
+    final val = await _storage.read(key: _kOnboardingManualSteps);
+    if (val == null || val.isEmpty) return [];
+    try {
+      final decoded = jsonDecode(val);
+      if (decoded is List) return decoded.map((e) => e.toString()).toList();
+    } catch (_) {}
+    return [];
+  }
+
+  @override
   Future<void> clearAuth() async {
     await _storage.delete(key: _kToken);
     await _storage.delete(key: _kSession);
@@ -209,6 +260,9 @@ class MemoryTokenStore implements TokenStore {
   bool _autoKickDrawer = true;
   String? _selectedPrinter;
   bool _autoPrintOnCheckout = true;
+  bool _onboardingDismissed = false;
+  bool _onboardingCompleted = false;
+  List<String> _onboardingManualSteps = [];
 
   @override
   Future<void> saveToken(String? token) async => _token = token;
@@ -275,6 +329,24 @@ class MemoryTokenStore implements TokenStore {
 
   @override
   Future<bool> readAutoPrintOnCheckout() async => _autoPrintOnCheckout;
+
+  @override
+  Future<void> saveOnboardingDismissed(bool dismissed) async => _onboardingDismissed = dismissed;
+
+  @override
+  Future<bool> readOnboardingDismissed() async => _onboardingDismissed;
+
+  @override
+  Future<void> saveOnboardingCompleted(bool completed) async => _onboardingCompleted = completed;
+
+  @override
+  Future<bool> readOnboardingCompleted() async => _onboardingCompleted;
+
+  @override
+  Future<void> saveOnboardingManualSteps(List<String> steps) async => _onboardingManualSteps = List.from(steps);
+
+  @override
+  Future<List<String>> readOnboardingManualSteps() async => List.from(_onboardingManualSteps);
 
   @override
   Future<void> clearAuth() async {

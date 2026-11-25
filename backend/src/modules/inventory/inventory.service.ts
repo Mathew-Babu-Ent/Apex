@@ -535,6 +535,7 @@ export class InventoryService {
       data: {
         companyId,
         name: input.name,
+        description: input.description || undefined,
         sku: normalizedSku,
         barcode: input.barcode || undefined,
         categoryId: resolvedCategoryId ?? undefined,
@@ -644,6 +645,7 @@ export class InventoryService {
       where: { id: productId },
       data: {
         ...(input.name !== undefined ? { name: input.name } : {}),
+        ...(input.description !== undefined ? { description: input.description } : {}),
         ...(nextSku !== undefined ? { sku: nextSku } : {}),
         ...(input.barcode !== undefined ? { barcode: input.barcode } : {}),
         ...(input.categoryId !== undefined ? { categoryId: input.categoryId } : {}),

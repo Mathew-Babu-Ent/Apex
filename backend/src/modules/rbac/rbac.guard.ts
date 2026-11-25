@@ -1,7 +1,8 @@
 import { FastifyRequest, FastifyReply } from 'fastify';
-import { UnauthorizedError, ForbiddenError } from '../../core/errors/app.error.js';
+import { AppError, UnauthorizedError, ForbiddenError } from '../../core/errors/app.error.js';
 import { rawPrisma } from '../../core/database/prisma.client.js';
-import { TenantContext, TenantContextHolder } from '../../core/context/tenant.context.js';
+import { TenantContext } from '../../core/context/tenant.context.js';
+import { CURRENT_TERMS_VERSION } from '../legal/legal.service.js';
 
 export interface JwtPayload {
   userId: string;
@@ -24,7 +25,7 @@ export async function authenticate(request: FastifyRequest, _reply: FastifyReply
   try {
     const payload = await request.jwtVerify<JwtPayload>();
 
-    // Fetch user membership and associated roles/permissions
+    // Fetch user membership, workspace suspension status, ToS version, and associated roles/permissions
     const membership = await rawPrisma.companyMembership.findUnique({
       where: {
         companyId_userId: {
@@ -33,6 +34,8 @@ export async function authenticate(request: FastifyRequest, _reply: FastifyReply
         },
       },
       include: {
+        company: { select: { status: true } },
+        user: { select: { tosAcceptedVersion: true } },
         roles: {
           include: {
             role: {
@@ -53,6 +56,14 @@ export async function authenticate(request: FastifyRequest, _reply: FastifyReply
       throw new ForbiddenError('You are not a member of this company.');
     }
 
+    if (membership.company?.status === 'SUSPENDED' || membership.company?.status === 'CANCELLED') {
+      throw new AppError(
+        `This company workspace is ${membership.company.status.toLowerCase()}. Access denied.`,
+        403,
+        'COMPANY_SUSPENDED'
+      );
+    }
+
     if (membership.status !== 'ACTIVE') {
       throw new ForbiddenError(`Company membership is ${membership.status.toLowerCase()}. Access denied.`);
     }
@@ -61,6 +72,19 @@ export async function authenticate(request: FastifyRequest, _reply: FastifyReply
     if (membership.expiresAt && membership.expiresAt < new Date()) {
       throw new ForbiddenError(
         `Your temporary access to this company expired on ${membership.expiresAt.toISOString().split('T')[0]}. Please contact the company owner.`
+      );
+    }
+
+    // Legal Terms of Service enforcement on non-auth/non-legal endpoints in production (or when opted in)
+    const enforceTos = process.env.NODE_ENV === 'production' || process.env.ENFORCE_TOS_GUARD === 'true';
+    const routeUrl = request.url || '';
+    const isExemptRoute = routeUrl.startsWith('/api/v1/auth/') || routeUrl.startsWith('/api/v1/legal/');
+    if (enforceTos && !isExemptRoute && membership.user?.tosAcceptedVersion !== CURRENT_TERMS_VERSION) {
+      throw new AppError(
+        `Terms of Service v${CURRENT_TERMS_VERSION} acceptance is required to access workspace endpoints.`,
+        403,
+        'TERMS_ACCEPTANCE_REQUIRED',
+        { requiredVersion: CURRENT_TERMS_VERSION }
       );
     }
 
@@ -85,7 +109,7 @@ export async function authenticate(request: FastifyRequest, _reply: FastifyReply
 
     request.tenantContext = context;
   } catch (err: unknown) {
-    if (err instanceof ForbiddenError) {
+    if (err instanceof ForbiddenError || err instanceof AppError) {
       throw err;
     }
     throw new UnauthorizedError('Invalid or expired authentication token.');

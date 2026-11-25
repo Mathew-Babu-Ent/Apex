@@ -42,6 +42,9 @@ class _RolesPermissionsScreenState extends State<RolesPermissionsScreen> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     final store = ApexScope.of(context).apexStore;
+    if (store.permissionCatalog.isEmpty) {
+      store.loadTeamAndRbac();
+    }
     if (_selectedRole == null && store.roles.isNotEmpty) {
       _selectedRole = store.roles.first;
       _pendingColorHex = _selectedRole!.colorHex;

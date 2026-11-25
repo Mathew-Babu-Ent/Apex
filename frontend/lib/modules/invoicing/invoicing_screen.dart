@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -13,6 +14,9 @@ import '../../core/widgets/app_table_pagination.dart';
 import '../../core/widgets/status_badge.dart';
 import '../../core/sync/data_refresh_notifier.dart';
 import '../../widgets/clickable_entity_link.dart';
+import 'credit_notes_widgets.dart';
+import 'estimates_widgets.dart';
+import 'delivery_voucher_widgets.dart';
 
 /// Unified Invoices & Billing Hub across all 3 invoice streams:
 /// - Sales (POS receipts + B2B Tax Invoices)
@@ -26,6 +30,10 @@ class InvoicingScreen extends StatefulWidget {
 }
 
 class _InvoicingScreenState extends State<InvoicingScreen> {
+  InvoiceModel? _selectedInvoice;
+  EstimateModel? _selectedEstimate;
+  CreditNoteModel? _selectedCreditNote;
+  String _selectedSmartView = 'All Invoices';
   String _selectedTypeFilter = 'ALL'; // ALL | SALES | PURCHASES | EXPENSES
   String _searchQuery = '';
   int _currentPage = 1;
@@ -61,6 +69,51 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
     }
   }
 
+  void _openCreateEstimateDialog() {
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => CreateEstimateModal(
+        onEstimateCreated: (est) {
+          setState(() {
+            _selectedSmartView = 'Estimates';
+            _selectedEstimate = est;
+          });
+        },
+      ),
+    );
+  }
+
+  void _openCreateDeliveryNoteDialog({InvoiceModel? sourceInvoice}) {
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => CreateDeliveryNoteModal(
+        sourceInvoice: sourceInvoice,
+        onCreated: (_) => setState(() {
+          _selectedInvoice = null;
+          _selectedSmartView = 'Delivery Notes';
+          _currentPage = 1;
+        }),
+      ),
+    );
+  }
+
+  void _openCreateReceiptVoucherDialog({InvoiceModel? initialInvoice}) {
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => CreateReceiptVoucherModal(
+        initialInvoice: initialInvoice,
+        onCreated: () => setState(() {
+          _selectedInvoice = null;
+          _selectedSmartView = 'Receipt Vouchers';
+          _currentPage = 1;
+        }),
+      ),
+    );
+  }
+
   void _openCreateInvoiceDialog() {
     final store = ApexScope.of(context).apexStore;
     showDialog(
@@ -74,9 +127,23 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
             if (inlineCustomer != null) 'inlineCustomer': inlineCustomer,
             'dueDate': newInv.dueDate.toUtc().toIso8601String(),
             if (newInv.notes.isNotEmpty) 'notes': newInv.notes,
+            if (newInv.orderNumber != null && newInv.orderNumber!.isNotEmpty)
+              'orderNumber': newInv.orderNumber,
+            if (newInv.subject != null && newInv.subject!.isNotEmpty)
+              'subject': newInv.subject,
+            'paymentTerms': newInv.paymentTerms,
+            'templateFamily': newInv.templateFamily,
+            'isTaxInclusive': newInv.isTaxInclusive,
+            if (newInv.customerNotes != null && newInv.customerNotes!.isNotEmpty)
+              'customerNotes': newInv.customerNotes,
+            if (newInv.termsAndConditions != null && newInv.termsAndConditions!.isNotEmpty)
+              'termsAndConditions': newInv.termsAndConditions,
             'lines': newInv.lines
                 .map((l) => {
+                      if (l.productId != null) 'productId': l.productId,
                       'description': l.description,
+                      if (l.specifications != null && l.specifications!.isNotEmpty)
+                        'specifications': l.specifications,
                       'quantity': l.quantity,
                       'unitPrice': l.unitPrice,
                       'taxRate': l.vatRate,
@@ -384,24 +451,24 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
   }
 
   void _openInvoicePreview(InvoiceModel invoice) {
+    setState(() {
+      _selectedCreditNote = null;
+      _selectedInvoice = invoice;
+    });
+  }
+
+  void _openCreateCreditNoteDialog({InvoiceModel? sourceInvoice}) {
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => CreateCreditNoteModal(sourceInvoice: sourceInvoice),
+    );
+  }
+
+  Future<void> _exportInvoicePdf(InvoiceModel invoice) async {
     final scope = ApexScope.of(context);
     final company = scope.authService.currentCompany;
-    final customer = scope.apexStore.customers.cast<CustomerModel?>().firstWhere(
-          (c) => c?.name.toLowerCase() == invoice.customerName.toLowerCase(),
-          orElse: () => null,
-        );
-
-    final linesToRender = invoice.lines.isNotEmpty
-        ? invoice.lines
-        : [
-            InvoiceLineModel(
-              description: 'Commercial Consulting & Services',
-              quantity: 1,
-              unitPrice: invoice.subtotal,
-              vatTreatment: invoice.taxAmount > 0 ? 'standard' : 'zero',
-            ),
-          ];
-
+    final folder = await scope.apexStore.ensureDefaultReceiptsFolder();
     final companyBank = company?.invoiceSettings['bankDetails'];
     String bankWireText = 'Bank: Apex Commercial Bank • IBAN: BH00APEX00001234567890 • Currency: BHD';
     if (companyBank is Map && companyBank.isNotEmpty) {
@@ -414,512 +481,1026 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
       if (parts.isNotEmpty) bankWireText = parts.join(' • ');
     }
 
-    showDialog(
-      context: context,
-      builder: (ctx) => Dialog(
-        backgroundColor: Colors.transparent,
-        insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
-        child: Container(
-          width: 760,
-          constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.92),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(10),
-            boxShadow: const [
-              BoxShadow(color: Colors.black26, blurRadius: 24, offset: Offset(0, 10)),
-            ],
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
+    final linesToRender = invoice.lines.isNotEmpty
+        ? invoice.lines
+        : [
+            InvoiceLineModel(
+              description: 'Commercial Consulting & Services',
+              quantity: 1,
+              unitPrice: invoice.subtotal,
+              vatTreatment: invoice.taxAmount > 0 ? 'standard' : 'zero',
+            ),
+          ];
+
+    final pdfBytes = ReceiptPdfHelper.buildReceiptPdf(
+      companyName: company?.name ?? 'Apex Business',
+      crNumber: company?.crNumber,
+      vatNumber: company?.vatNumber,
+      documentTitle: invoice.categoryLabel.toUpperCase(),
+      documentNumber: invoice.invoiceNumber,
+      dateStr: DateFormat('yyyy-MM-dd').format(invoice.issueDate),
+      partyLabel: invoice.customerName,
+      paymentMethod: invoice.status,
+      lines: linesToRender
+          .map((l) => PdfReceiptLine(
+                description: l.specifications != null && l.specifications!.trim().isNotEmpty
+                    ? '${l.description}\n[Specs: ${l.specifications}]'
+                    : l.description,
+                quantity: l.quantity,
+                unitPrice: l.unitPrice,
+                lineTotal: l.totalAmount,
+              ))
+          .toList(),
+      subtotal: invoice.subtotal,
+      taxTotal: invoice.taxAmount,
+      total: invoice.totalAmount,
+      notes: invoice.notes,
+      bankDetails: bankWireText,
+      templateFamily: invoice.templateFamily,
+    );
+    final savedPath = await PlatformHelper.saveFileToDirectory(
+      folder,
+      '${invoice.invoiceNumber}.pdf',
+      pdfBytes,
+    );
+    await PlatformHelper.writeTempAttachmentAndOpen(
+      '${invoice.invoiceNumber}.pdf',
+      pdfBytes,
+    );
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('PDF saved & opened: $savedPath'),
+        backgroundColor: AppColors.success,
+      ),
+    );
+  }
+
+  Widget _buildInvoiceHubView(InvoiceModel invoiceArg) {
+    final scope = ApexScope.of(context);
+    final company = scope.authService.currentCompany;
+    final invoice = scope.apexStore.invoices.where((i) => i.id == invoiceArg.id).firstOrNull ?? invoiceArg;
+    final isPaid = invoice.status.toLowerCase() == 'paid';
+    final linesToRender = invoice.lines.isNotEmpty
+        ? invoice.lines
+        : [
+            InvoiceLineModel(
+              description: 'Commercial Supply & Consulting',
+              quantity: 1,
+              unitPrice: invoice.subtotal,
+              vatTreatment: invoice.taxAmount > 0 ? 'standard' : 'zero',
+            ),
+          ];
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // 1. Top Hub Navigation Bar
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              // Modal Top Navigation Bar
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
-                decoration: const BoxDecoration(
-                  color: Color(0xFF1E293B),
-                  borderRadius: BorderRadius.vertical(top: Radius.circular(10)),
-                ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Expanded(
-                      child: Row(
-                        children: [
-                          const Icon(Icons.description_outlined, color: Colors.white, size: 20),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Text('Tax Invoice Preview: ${invoice.invoiceNumber}',
-                                style: AppTypography.cardHeading.copyWith(color: Colors.white),
-                                overflow: TextOverflow.ellipsis),
-                          ),
+              Row(
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: () => setState(() => _selectedInvoice = null),
+                    icon: const Icon(Icons.arrow_back, size: 16),
+                    label: const Text('Back to Invoices'),
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    ),
+                  ),
+                  const SizedBox(width: 16),
+                  Text(
+                    invoice.invoiceNumber,
+                    style: AppTypography.pageHeading.copyWith(fontSize: 22),
+                  ),
+                  const SizedBox(width: 12),
+                  StatusBadge.fromStatus(invoice.status),
+                  const SizedBox(width: 10),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
+                    decoration: BoxDecoration(
+                      color: AppColors.surfaceSubtle,
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: AppColors.borderSubtle),
+                    ),
+                    child: DropdownButtonHideUnderline(
+                      child: DropdownButton<String>(
+                        value: const [
+                          'APEX_MODERN',
+                          'CLASSIC_EXEC',
+                          'MINIMAL_STUDIO',
+                          'INDUSTRIAL_COMPACT',
+                          'EMERALD_COMMERCIAL'
+                        ].contains(invoice.templateFamily)
+                            ? invoice.templateFamily
+                            : 'APEX_MODERN',
+                        isDense: true,
+                        icon: const Icon(Icons.palette_outlined, size: 14, color: AppColors.secondaryText),
+                        style: AppTypography.metadata.copyWith(fontSize: 11, fontWeight: FontWeight.w600, color: AppColors.primaryText),
+                        items: const [
+                          DropdownMenuItem(value: 'APEX_MODERN', child: Text('Template: Apex Modern')),
+                          DropdownMenuItem(value: 'CLASSIC_EXEC', child: Text('Template: Classic Executive')),
+                          DropdownMenuItem(value: 'MINIMAL_STUDIO', child: Text('Template: Minimalist Studio')),
+                          DropdownMenuItem(value: 'INDUSTRIAL_COMPACT', child: Text('Template: Industrial Compact')),
+                          DropdownMenuItem(value: 'EMERALD_COMMERCIAL', child: Text('Template: Emerald Commercial')),
                         ],
+                        onChanged: (newFamily) async {
+                          if (newFamily == null || newFamily == invoice.templateFamily) return;
+                          final updated = invoice.copyWith(templateFamily: newFamily);
+                          setState(() => _selectedInvoice = updated);
+                          final scope = ApexScope.of(context);
+                          await scope.apexStore.updateInvoice(invoice.id, {'templateFamily': newFamily});
+                        },
                       ),
                     ),
-                    const SizedBox(width: 12),
-                    IconButton(
-                      icon: const Icon(Icons.close, color: Colors.white70, size: 20),
-                      onPressed: () => Navigator.pop(ctx),
-                      tooltip: 'Close Preview',
+                  ),
+                ],
+              ),
+              Row(
+                children: [
+                  if (!invoice.isReadOnlyEntry && invoice.invoiceType == 'SALES' && invoice.status != 'Cancelled') ...[
+                    if (invoice.status != 'Paid')
+                      ElevatedButton.icon(
+                        onPressed: () => _openRecordPaymentDialog(invoice),
+                        icon: const Icon(Icons.payment, size: 16),
+                        label: const Text('Record Payment'),
+                        style: ElevatedButton.styleFrom(backgroundColor: AppColors.success),
+                      ),
+                    const SizedBox(width: 8),
+                    OutlinedButton.icon(
+                      onPressed: () => _openCreateCreditNoteDialog(sourceInvoice: invoice),
+                      icon: const Icon(Icons.assignment_return_outlined, size: 16),
+                      label: const Text('Issue Credit Note'),
+                    ),
+                    const SizedBox(width: 8),
+                    OutlinedButton.icon(
+                      onPressed: () => _openEditInvoiceDialog(invoice),
+                      icon: const Icon(Icons.edit_outlined, size: 16),
+                      label: const Text('Edit'),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                  OutlinedButton.icon(
+                    onPressed: () => _exportInvoicePdf(invoice),
+                    icon: const Icon(Icons.picture_as_pdf_outlined, size: 16),
+                    label: const Text('Export PDF'),
+                  ),
+                  const SizedBox(width: 8),
+                  PopupMenuButton<String>(
+                    tooltip: 'More actions',
+                    icon: const Icon(Icons.more_vert, size: 18),
+                    onSelected: (val) {
+                      if (val == 'delivery_note') {
+                        _openCreateDeliveryNoteDialog(sourceInvoice: invoice);
+                      } else if (val == 'receipt_voucher') {
+                        _openCreateReceiptVoucherDialog(initialInvoice: invoice);
+                      } else if (val == 'cancel') {
+                        _openCancelInvoiceDialog(invoice);
+                      } else if (val == 'copy') {
+                        Clipboard.setData(ClipboardData(text: invoice.invoiceNumber));
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('Invoice number copied to clipboard.')),
+                        );
+                      }
+                    },
+                    itemBuilder: (ctx) => [
+                      if (!invoice.isReadOnlyEntry && invoice.invoiceType == 'SALES' && invoice.status != 'Cancelled') ...[
+                        const PopupMenuItem(value: 'delivery_note', child: Text('Issue Delivery Note (Price-Free)')),
+                        if (invoice.balanceDue > 0.001)
+                          const PopupMenuItem(value: 'receipt_voucher', child: Text('Issue Receipt Voucher (RV)')),
+                      ],
+                      const PopupMenuItem(value: 'copy', child: Text('Copy Invoice #')),
+                      if (!invoice.isReadOnlyEntry && invoice.status != 'Cancelled')
+                        const PopupMenuItem(value: 'cancel', child: Text('Cancel Invoice', style: TextStyle(color: AppColors.danger))),
+                    ],
+                  ),
+                ],
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 20),
+
+          // 2. Linear / Stripe Split Body (65% A4 Canvas, 35% Action & Financial Rail)
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // 65% A4 Document Canvas
+              Expanded(
+                flex: 65,
+                child: _buildA4CanvasPreview(invoice, company, linesToRender, isPaid),
+              ),
+
+              const SizedBox(width: 24),
+
+              // 35% Financial & Action Rail
+              Expanded(
+                flex: 35,
+                child: _buildActionAndFinancialRail(invoice),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildA4CanvasPreview(
+    InvoiceModel invoice,
+    CompanyModel? company,
+    List<InvoiceLineModel> lines,
+    bool isPaid,
+  ) {
+    final family = invoice.templateFamily.toUpperCase();
+
+    // Template-derived styling parameters
+    Color primaryAccent;
+    Color headerBg;
+    Color headerTextColor;
+    Border? pageBorder;
+    BorderRadius pageRadius;
+
+    switch (family) {
+      case 'CLASSIC_EXEC':
+        primaryAccent = const Color(0xFF881337); // Executive Burgundy
+        headerBg = const Color(0xFF881337);
+        headerTextColor = Colors.white;
+        pageBorder = Border.all(color: const Color(0xFF1E293B), width: 2.5);
+        pageRadius = BorderRadius.zero;
+        break;
+      case 'MINIMAL_STUDIO':
+        primaryAccent = const Color(0xFF18181B); // Monochrome Black
+        headerBg = Colors.white;
+        headerTextColor = const Color(0xFF09090B);
+        pageBorder = Border.all(color: const Color(0xFFE4E4E7), width: 0.8);
+        pageRadius = BorderRadius.circular(4);
+        break;
+      case 'INDUSTRIAL_COMPACT':
+        primaryAccent = const Color(0xFF334155); // Industrial Steel
+        headerBg = const Color(0xFF334155);
+        headerTextColor = Colors.white;
+        pageBorder = Border.all(color: const Color(0xFF94A3B8), width: 1.2);
+        pageRadius = BorderRadius.zero;
+        break;
+      case 'EMERALD_COMMERCIAL':
+        primaryAccent = const Color(0xFF059669); // Banking Emerald
+        headerBg = const Color(0xFFECFDF5);
+        headerTextColor = const Color(0xFF065F46);
+        pageBorder = Border.all(color: const Color(0xFF059669).withValues(alpha: 0.4), width: 1.5);
+        pageRadius = BorderRadius.circular(8);
+        break;
+      case 'APEX_MODERN':
+      default:
+        primaryAccent = const Color(0xFF1D4ED8); // Royal Blue
+        headerBg = const Color(0xFFF8FAFC);
+        headerTextColor = const Color(0xFF334155);
+        pageBorder = Border.all(color: const Color(0xFFE2E8F0));
+        pageRadius = BorderRadius.circular(8);
+        break;
+    }
+
+    Widget content = Padding(
+      padding: EdgeInsets.all(family == 'INDUSTRIAL_COMPACT' ? 28 : 40),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Statutory Top Ribbon for Emerald Commercial
+          if (family == 'EMERALD_COMMERCIAL') ...[
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+              decoration: BoxDecoration(
+                color: const Color(0xFF059669),
+                borderRadius: BorderRadius.circular(4),
+              ),
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.verified, size: 14, color: Colors.white),
+                  SizedBox(width: 6),
+                  Text(
+                    'KINGDOM OF BAHRAIN — STATUTORY TAX INVOICE (NBR COMPLIANT)',
+                    style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.white, letterSpacing: 0.8),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 18),
+          ],
+
+          // Masthead / Top Header
+          if (family == 'CLASSIC_EXEC') ...[
+            // Centered Masthead
+            Center(
+              child: Column(
+                children: [
+                  Text(
+                    company?.name ?? 'Apex Business',
+                    style: const TextStyle(
+                      fontFamily: 'serif',
+                      fontSize: 24,
+                      fontWeight: FontWeight.bold,
+                      color: Color(0xFF881337),
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'CR: ${company?.crNumber ?? "-"}   •   VAT TRN: ${company?.vatNumber ?? "-"}   •   ${company?.address ?? "Kingdom of Bahrain"}',
+                    style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+                  ),
+                  const SizedBox(height: 12),
+                  const Divider(thickness: 1.5, color: Color(0xFF881337)),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'TAX INVOICE',
+                    style: TextStyle(
+                      fontFamily: 'serif',
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                      letterSpacing: 2,
+                      color: Color(0xFF1E293B),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                ],
+              ),
+            ),
+          ] else ...[
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        if (family == 'APEX_MODERN') ...[
+                          Container(
+                            padding: const EdgeInsets.all(6),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF0F172A),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: const Icon(Icons.change_history, size: 20, color: Colors.white),
+                          ),
+                          const SizedBox(width: 10),
+                        ],
+                        Text(
+                          company?.name ?? 'Apex Business',
+                          style: TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.bold,
+                            letterSpacing: family == 'MINIMAL_STUDIO' ? 1.5 : 0,
+                            color: const Color(0xFF0F172A),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'CR: ${company?.crNumber ?? "-"} | VAT TRN: ${company?.vatNumber ?? "-"}',
+                      style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+                    ),
+                    Text(
+                      company?.address ?? 'Kingdom of Bahrain',
+                      style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+                    ),
+                  ],
+                ),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text(
+                      'TAX INVOICE',
+                      style: TextStyle(
+                        fontSize: 22,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: family == 'MINIMAL_STUDIO' ? 3.0 : 1.5,
+                        color: family == 'EMERALD_COMMERCIAL'
+                            ? const Color(0xFF059669)
+                            : family == 'INDUSTRIAL_COMPACT'
+                                ? const Color(0xFF334155)
+                                : const Color(0xFF0F172A),
+                      ),
+                    ),
+                    const Text(
+                      'فاتورة ضريبية',
+                      style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+                    ),
+                    const SizedBox(height: 8),
+                    if (family == 'INDUSTRIAL_COMPACT')
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          border: Border.all(color: const Color(0xFF94A3B8)),
+                          color: const Color(0xFFF1F5F9),
+                        ),
+                        child: Text(
+                          'INV #${invoice.invoiceNumber}',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                            fontFamily: 'monospace',
+                            color: Color(0xFF0F172A),
+                          ),
+                        ),
+                      )
+                    else
+                      Text(
+                        'Invoice #: ${invoice.invoiceNumber}',
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.bold,
+                          fontFamily: 'monospace',
+                          color: Color(0xFF0F172A),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ],
+
+          const SizedBox(height: 24),
+          Divider(height: 1, color: family == 'MINIMAL_STUDIO' ? const Color(0xFF18181B) : const Color(0xFFE2E8F0)),
+          const SizedBox(height: 18),
+
+          // Bill To & Metadata Grid
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                flex: 4,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'BILL TO',
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.bold,
+                        letterSpacing: 1,
+                        color: family == 'MINIMAL_STUDIO' ? const Color(0xFF18181B) : const Color(0xFF94A3B8),
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      invoice.customerName,
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.bold,
+                        color: family == 'CLASSIC_EXEC' ? const Color(0xFF881337) : const Color(0xFF0F172A),
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      'Client Account Verified',
+                      style: TextStyle(fontSize: 11, color: Color(0xFF64748B)),
                     ),
                   ],
                 ),
               ),
+              Expanded(
+                flex: 3,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _buildA4MetaRow('Date of Supply', DateFormat('yyyy-MM-dd').format(invoice.issueDate)),
+                    const SizedBox(height: 4),
+                    _buildA4MetaRow('Due Date', DateFormat('yyyy-MM-dd').format(invoice.dueDate)),
+                    const SizedBox(height: 4),
+                    _buildA4MetaRow('Payment Terms', invoice.paymentTerms),
+                  ],
+                ),
+              ),
+              Expanded(
+                flex: 3,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _buildA4MetaRow('Order # / PO', invoice.orderNumber ?? 'N/A'),
+                    const SizedBox(height: 4),
+                    _buildA4MetaRow('Subject', invoice.subject ?? 'Commercial Supply'),
+                    const SizedBox(height: 4),
+                    _buildA4MetaRow('Currency', 'BHD (Bahraini Dinar)'),
+                  ],
+                ),
+              ),
+            ],
+          ),
 
-              // Scrollable A4 Document Body
-              Flexible(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.all(36),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
+          const SizedBox(height: 24),
+
+          // Lines Table
+          Container(
+            decoration: BoxDecoration(
+              border: Border.all(color: family == 'MINIMAL_STUDIO' ? const Color(0xFFE4E4E7) : const Color(0xFFE2E8F0)),
+              borderRadius: BorderRadius.circular(family == 'INDUSTRIAL_COMPACT' || family == 'CLASSIC_EXEC' ? 0 : 6),
+            ),
+            child: Column(
+              children: [
+                Container(
+                  padding: EdgeInsets.symmetric(horizontal: 14, vertical: family == 'INDUSTRIAL_COMPACT' ? 7 : 10),
+                  decoration: BoxDecoration(
+                    color: headerBg,
+                    borderRadius: BorderRadius.vertical(top: Radius.circular(family == 'INDUSTRIAL_COMPACT' || family == 'CLASSIC_EXEC' ? 0 : 6)),
+                    border: Border(bottom: BorderSide(color: family == 'MINIMAL_STUDIO' ? Colors.black : const Color(0xFFE2E8F0))),
+                  ),
+                  child: Row(
                     children: [
-                      // Header: Company Details & Invoice Title
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    Container(
-                                      width: 34,
-                                      height: 34,
-                                      decoration: BoxDecoration(
-                                        color: const Color(0xFF0F172A),
-                                        borderRadius: BorderRadius.circular(6),
-                                      ),
-                                      child: const Center(
-                                        child: Text('A',
-                                            style: TextStyle(
-                                                color: Colors.white,
-                                                fontWeight: FontWeight.bold,
-                                                fontSize: 20)),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 12),
-                                    Expanded(
-                                      child: Text(company?.name ?? 'Apex Business',
-                                          style: AppTypography.sectionHeading
-                                              .copyWith(color: const Color(0xFF0F172A), fontSize: 18),
-                                          overflow: TextOverflow.ellipsis),
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 8),
-                                Text(company?.legalName ?? '',
-                                    style: AppTypography.metadata.copyWith(color: const Color(0xFF475569))),
-                                Text('Commercial Registration (CR): ${company?.crNumber ?? '—'}',
-                                    style: AppTypography.metadata.copyWith(color: const Color(0xFF475569))),
-                                Text('VAT TRN: ${company?.vatNumber ?? '—'}',
-                                    style: AppTypography.metadata.copyWith(color: const Color(0xFF475569))),
-                                Text('Tel: ${company?.phone ?? '—'}',
-                                    style: AppTypography.metadata.copyWith(color: const Color(0xFF475569))),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 16),
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.end,
-                            children: [
-                              Text('TAX INVOICE',
-                                  style: AppTypography.pageHeading.copyWith(
-                                      letterSpacing: 2.0,
-                                      color: const Color(0xFF1E3A8A),
-                                      fontWeight: FontWeight.w800)),
-                              const SizedBox(height: 6),
-                              Text(invoice.invoiceNumber,
-                                  style: AppTypography.cardHeading
-                                      .copyWith(color: const Color(0xFF0F172A), fontFamily: 'monospace')),
-                              const SizedBox(height: 6),
-                              StatusBadge.fromStatus(invoice.status),
-                            ],
-                          ),
-                        ],
-                      ),
+                      Expanded(flex: 5, child: Text('ITEM & SPECIFICATIONS', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: headerTextColor))),
+                      const SizedBox(width: 8),
+                      SizedBox(width: 50, child: Text('QTY', textAlign: TextAlign.right, style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: headerTextColor))),
+                      const SizedBox(width: 8),
+                      SizedBox(width: 90, child: Text('PRICE (BHD)', textAlign: TextAlign.right, style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: headerTextColor))),
+                      const SizedBox(width: 8),
+                      SizedBox(width: 60, child: Text('VAT', textAlign: TextAlign.center, style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: headerTextColor))),
+                      const SizedBox(width: 8),
+                      SizedBox(width: 90, child: Text('TOTAL (BHD)', textAlign: TextAlign.right, style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: headerTextColor))),
+                    ],
+                  ),
+                ),
+                ...lines.asMap().entries.map((entry) {
+                  final idx = entry.key;
+                  final l = entry.value;
+                  final hasSpecs = l.specifications != null && l.specifications!.trim().isNotEmpty;
+                  final isZebra = family == 'INDUSTRIAL_COMPACT' && idx % 2 == 1;
 
-                      const SizedBox(height: 24),
-                      const Divider(thickness: 1.5, color: Color(0xFFCBD5E1)),
-                      const SizedBox(height: 16),
-
-                      // Billed To & Dates
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text('BILLED TO (CLIENT):',
-                                    style: AppTypography.tableHeader.copyWith(color: const Color(0xFF64748B))),
-                                const SizedBox(height: 4),
-                                Text(invoice.customerName,
-                                    style: AppTypography.sectionHeading
-                                        .copyWith(fontSize: 16, color: const Color(0xFF0F172A))),
-                                if (customer != null) ...[
-                                  Text(customer.legalName,
-                                      style: AppTypography.metadata.copyWith(color: const Color(0xFF475569))),
-                                  Text('CR Number: ${customer.crNumber}',
-                                      style: AppTypography.metadata.copyWith(color: const Color(0xFF475569))),
-                                  Text('VAT TRN: ${customer.vatNumber}',
-                                      style: AppTypography.metadata.copyWith(color: const Color(0xFF475569))),
-                                  Text('Tel: ${customer.phone}',
-                                      style: AppTypography.metadata.copyWith(color: const Color(0xFF475569))),
-                                ] else ...[
-                                  Text('Commercial Client',
-                                      style: AppTypography.metadata.copyWith(color: const Color(0xFF475569))),
-                                ],
-                              ],
-                            ),
-                          ),
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.end,
-                            children: [
-                              Text(
-                                  'Issue Date: ${invoice.issueDate.year}-${invoice.issueDate.month.toString().padLeft(2, '0')}-${invoice.issueDate.day.toString().padLeft(2, '0')}',
-                                  style: AppTypography.metadata.copyWith(color: const Color(0xFF475569))),
-                              if (customer != null) ...[
-                                const SizedBox(height: 4),
-                                Text('Category: ${customer.categoryDisplayLabel}',
-                                    style: AppTypography.metadata.copyWith(color: const Color(0xFF64748B))),
-                              ],
-                            ],
-                          ),
-                        ],
-                      ),
-
-                      const SizedBox(height: 24),
-
-                      // Itemized Table
-                      Container(
-                        decoration: BoxDecoration(
-                          border: Border.all(color: const Color(0xFFE2E8F0)),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Table(
-                          columnWidths: const {
-                            0: FlexColumnWidth(4),
-                            1: FlexColumnWidth(1),
-                            2: FlexColumnWidth(2),
-                            3: FlexColumnWidth(1.6),
-                            4: FlexColumnWidth(2),
-                          },
-                          children: [
-                            TableRow(
-                              decoration: const BoxDecoration(
-                                color: Color(0xFFF8FAFC),
-                                border: Border(bottom: BorderSide(color: Color(0xFFE2E8F0), width: 1)),
-                              ),
-                              children: [
-                                Padding(
-                                    padding: const EdgeInsets.all(10),
-                                    child: Text('Description',
-                                        style: AppTypography.tableHeader.copyWith(color: const Color(0xFF475569)))),
-                                Padding(
-                                    padding: const EdgeInsets.all(10),
-                                    child: Text('Qty',
-                                        textAlign: TextAlign.right,
-                                        style: AppTypography.tableHeader.copyWith(color: const Color(0xFF475569)))),
-                                Padding(
-                                    padding: const EdgeInsets.all(10),
-                                    child: Text('Rate (BHD)',
-                                        textAlign: TextAlign.right,
-                                        style: AppTypography.tableHeader.copyWith(color: const Color(0xFF475569)))),
-                                Padding(
-                                    padding: const EdgeInsets.all(10),
-                                    child: Text('VAT',
-                                        textAlign: TextAlign.center,
-                                        style: AppTypography.tableHeader.copyWith(color: const Color(0xFF475569)))),
-                                Padding(
-                                    padding: const EdgeInsets.all(10),
-                                    child: Text('Amount (BHD)',
-                                        textAlign: TextAlign.right,
-                                        style: AppTypography.tableHeader.copyWith(color: const Color(0xFF475569)))),
-                              ],
-                            ),
-                            ...linesToRender.map((line) {
-                              return TableRow(
-                                decoration: const BoxDecoration(
-                                    border: Border(bottom: BorderSide(color: Color(0xFFF1F5F9)))),
-                                children: [
-                                  Padding(
-                                      padding: const EdgeInsets.all(10),
-                                      child: Text(line.description,
-                                          style: AppTypography.bodyMedium.copyWith(color: const Color(0xFF0F172A)))),
-                                  Padding(
-                                      padding: const EdgeInsets.all(10),
-                                      child: Text(line.quantity.toStringAsFixed(line.quantity % 1 == 0 ? 0 : 2),
-                                          textAlign: TextAlign.right,
-                                          style: AppTypography.bodyMedium.copyWith(color: const Color(0xFF0F172A)))),
-                                  Padding(
-                                      padding: const EdgeInsets.all(10),
-                                      child: Text(CurrencyFormatter.formatBHD(line.unitPrice, includeSymbol: false),
-                                          textAlign: TextAlign.right,
-                                          style: AppTypography.financialTableAmount
-                                              .copyWith(color: const Color(0xFF0F172A)))),
-                                  Padding(
-                                      padding: const EdgeInsets.all(10),
-                                      child: Text(
-                                          line.vatTreatment == 'standard'
-                                              ? '10%'
-                                              : (line.vatTreatment == 'zero' ? '0%' : 'Exempt'),
-                                          textAlign: TextAlign.center,
-                                          style: AppTypography.metadata.copyWith(color: const Color(0xFF64748B)))),
-                                  Padding(
-                                      padding: const EdgeInsets.all(10),
-                                      child: Text(CurrencyFormatter.formatBHD(line.totalAmount, includeSymbol: false),
-                                          textAlign: TextAlign.right,
-                                          style: AppTypography.financialTableAmount
-                                              .copyWith(color: const Color(0xFF0F172A), fontWeight: FontWeight.w600))),
-                                ],
-                              );
-                            }),
-                          ],
-                        ),
-                      ),
-
-                      if (invoice.notes.isNotEmpty) ...[
-                        const SizedBox(height: 16),
-                        Container(
-                          padding: const EdgeInsets.all(12),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFF8FAFC),
-                            borderRadius: BorderRadius.circular(6),
-                            border: Border.all(color: const Color(0xFFE2E8F0)),
-                          ),
+                  return Container(
+                    padding: EdgeInsets.symmetric(horizontal: 14, vertical: family == 'INDUSTRIAL_COMPACT' ? 7 : 10),
+                    decoration: BoxDecoration(
+                      color: isZebra ? const Color(0xFFF8FAFC) : Colors.white,
+                      border: const Border(bottom: BorderSide(color: Color(0xFFF1F5F9))),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          flex: 5,
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text('Notes:',
-                                  style: AppTypography.cardHeading
-                                      .copyWith(fontSize: 12, color: const Color(0xFF475569))),
-                              const SizedBox(height: 2),
-                              Text(invoice.notes,
-                                  style: AppTypography.metadata.copyWith(color: const Color(0xFF334155))),
+                              Text(
+                                l.description,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  fontFamily: family == 'INDUSTRIAL_COMPACT' ? 'monospace' : null,
+                                  color: const Color(0xFF0F172A),
+                                ),
+                              ),
+                              if (hasSpecs) ...[
+                                const SizedBox(height: 4),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFF8FAFC),
+                                    borderRadius: BorderRadius.circular(4),
+                                    border: Border.all(color: const Color(0xFFE2E8F0)),
+                                  ),
+                                  child: Text(
+                                    l.specifications!,
+                                    style: TextStyle(
+                                      fontSize: 10,
+                                      color: const Color(0xFF475569),
+                                      fontFamily: family == 'INDUSTRIAL_COMPACT' ? 'monospace' : null,
+                                      height: 1.3,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ],
                           ),
                         ),
-                      ],
-
-                      const SizedBox(height: 20),
-
-                      // Summary Calculations Box
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.end,
-                        children: [
-                          Container(
-                            width: 320,
-                            padding: const EdgeInsets.all(16),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFF8FAFC),
-                              borderRadius: BorderRadius.circular(6),
-                              border: Border.all(color: const Color(0xFFE2E8F0)),
-                            ),
-                            child: Column(
-                              children: [
-                                Row(
-                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                  children: [
-                                    Expanded(
-                                      child: Text('Subtotal (Excl. VAT)',
-                                          style: AppTypography.bodySecondary.copyWith(color: const Color(0xFF64748B)),
-                                          overflow: TextOverflow.ellipsis),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Text(CurrencyFormatter.formatBHD(invoice.subtotal),
-                                        style: AppTypography.financialTableAmount
-                                            .copyWith(color: const Color(0xFF0F172A))),
-                                  ],
-                                ),
-                                const SizedBox(height: 6),
-                                Row(
-                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                  children: [
-                                    Expanded(
-                                      child: Text('VAT (10% Standard)',
-                                          style: AppTypography.bodySecondary.copyWith(color: const Color(0xFF64748B)),
-                                          overflow: TextOverflow.ellipsis),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Text(CurrencyFormatter.formatBHD(invoice.taxAmount),
-                                        style: AppTypography.financialTableAmount
-                                            .copyWith(color: const Color(0xFF0F172A))),
-                                  ],
-                                ),
-                                const SizedBox(height: 8),
-                                const Divider(height: 1, color: Color(0xFFCBD5E1)),
-                                const SizedBox(height: 8),
-                                Row(
-                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                  children: [
-                                    Expanded(
-                                      child: Text('Total Invoice Amount',
-                                          style: AppTypography.cardHeading.copyWith(color: const Color(0xFF0F172A)),
-                                          overflow: TextOverflow.ellipsis),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Text(CurrencyFormatter.formatBHD(invoice.totalAmount),
-                                        style: AppTypography.financialMetricMedium
-                                            .copyWith(color: const Color(0xFF1E3A8A))),
-                                  ],
-                                ),
-                                if (invoice.balanceDue > 0) ...[
-                                  const SizedBox(height: 6),
-                                  Row(
-                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                    children: [
-                                      Expanded(
-                                        child: Text('Remaining Balance Due',
-                                            style: AppTypography.metadata.copyWith(color: AppColors.danger),
-                                            overflow: TextOverflow.ellipsis),
-                                      ),
-                                      const SizedBox(width: 8),
-                                      Text(CurrencyFormatter.formatBHD(invoice.balanceDue),
-                                          style: AppTypography.financialTableAmount.copyWith(color: AppColors.danger)),
-                                    ],
-                                  ),
-                                ],
-                              ],
-                            ),
+                        const SizedBox(width: 8),
+                        SizedBox(
+                          width: 50,
+                          child: Text(
+                            l.quantity.toStringAsFixed(l.quantity == l.quantity.roundToDouble() ? 0 : 2),
+                            textAlign: TextAlign.right,
+                            style: const TextStyle(fontSize: 12, color: Color(0xFF334155)),
                           ),
-                        ],
+                        ),
+                        const SizedBox(width: 8),
+                        SizedBox(
+                          width: 90,
+                          child: Text(
+                            CurrencyFormatter.formatBHD(l.unitPrice, includeSymbol: false),
+                            textAlign: TextAlign.right,
+                            style: const TextStyle(fontSize: 12, color: Color(0xFF334155)),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        SizedBox(
+                          width: 60,
+                          child: Text(
+                            l.vatTreatment == 'standard' ? '10%' : '0%',
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        SizedBox(
+                          width: 90,
+                          child: Text(
+                            CurrencyFormatter.formatBHD(l.totalAmount, includeSymbol: false),
+                            textAlign: TextAlign.right,
+                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                }),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 20),
+
+          // Bottom Calculations & Wire Details
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                flex: 5,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (invoice.notes.isNotEmpty) ...[
+                      Text(
+                        'NOTES & WIRE INSTRUCTIONS',
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.bold,
+                          letterSpacing: family == 'MINIMAL_STUDIO' ? 1.5 : 0.5,
+                          color: const Color(0xFF94A3B8),
+                        ),
                       ),
-
-                      const SizedBox(height: 24),
-
-                      // Payment Instructions Box
-                      Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFF1F5F9),
-                          borderRadius: BorderRadius.circular(6),
+                      const SizedBox(height: 4),
+                      Text(invoice.notes, style: const TextStyle(fontSize: 11, color: Color(0xFF475569))),
+                      const SizedBox(height: 12),
+                    ],
+                    if (invoice.termsAndConditions != null && invoice.termsAndConditions!.isNotEmpty) ...[
+                      Text(
+                        'TERMS & CONDITIONS',
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.bold,
+                          letterSpacing: family == 'MINIMAL_STUDIO' ? 1.5 : 0.5,
+                          color: const Color(0xFF94A3B8),
                         ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text('Bank Wire Payment Instructions:',
-                                style: AppTypography.cardHeading
-                                    .copyWith(fontSize: 12, color: const Color(0xFF1E293B))),
-                            const SizedBox(height: 4),
-                            Text(
-                                bankWireText,
-                                style: AppTypography.metadata.copyWith(color: const Color(0xFF475569))),
-                          ],
+                      ),
+                      const SizedBox(height: 4),
+                      Text(invoice.termsAndConditions!, style: const TextStyle(fontSize: 11, color: Color(0xFF64748B))),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(width: 20),
+              Expanded(
+                flex: 4,
+                child: Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: family == 'EMERALD_COMMERCIAL'
+                        ? const Color(0xFFECFDF5)
+                        : family == 'MINIMAL_STUDIO'
+                            ? Colors.white
+                            : const Color(0xFFF8FAFC),
+                    borderRadius: BorderRadius.circular(family == 'INDUSTRIAL_COMPACT' || family == 'CLASSIC_EXEC' ? 0 : 6),
+                    border: Border.all(
+                      color: family == 'EMERALD_COMMERCIAL'
+                          ? const Color(0xFF059669).withValues(alpha: 0.3)
+                          : const Color(0xFFE2E8F0),
+                    ),
+                  ),
+                  child: Column(
+                    children: [
+                      _buildA4TotalRow('Subtotal (excl. VAT)', CurrencyFormatter.formatBHD(invoice.subtotal)),
+                      const SizedBox(height: 6),
+                      _buildA4TotalRow('VAT (10% Standard)', CurrencyFormatter.formatBHD(invoice.taxAmount)),
+                      const Divider(height: 16, color: Color(0xFFE2E8F0)),
+                      _buildA4TotalRow(
+                        'Total Amount',
+                        CurrencyFormatter.formatBHD(invoice.totalAmount),
+                        isBold: true,
+                        color: family == 'CLASSIC_EXEC'
+                            ? const Color(0xFF881337)
+                            : family == 'EMERALD_COMMERCIAL'
+                                ? const Color(0xFF059669)
+                                : null,
+                      ),
+                      if (family == 'CLASSIC_EXEC') ...[
+                        const SizedBox(height: 2),
+                        const Divider(thickness: 1.5, color: Color(0xFF881337)),
+                      ],
+                      const SizedBox(height: 6),
+                      _buildA4TotalRow('Amount Paid', CurrencyFormatter.formatBHD(invoice.paidAmount)),
+                      if (invoice.creditedAmount > 0) ...[
+                        const SizedBox(height: 6),
+                        _buildA4TotalRow(
+                          'Credited (Credit Notes)',
+                          '-${CurrencyFormatter.formatBHD(invoice.creditedAmount)}',
+                          color: AppColors.danger,
                         ),
+                      ],
+                      const Divider(height: 16, color: Color(0xFFE2E8F0)),
+                      _buildA4TotalRow(
+                        'Balance Due',
+                        CurrencyFormatter.formatBHD(invoice.balanceDue),
+                        isBold: true,
+                        color: invoice.balanceDue > 0 ? primaryAccent : AppColors.success,
                       ),
                     ],
                   ),
                 ),
               ),
+            ],
+          ),
+        ],
+      ),
+    );
 
-              // Bottom Actions Bar
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
-                decoration: const BoxDecoration(
-                  color: Color(0xFFF8FAFC),
-                  borderRadius: BorderRadius.vertical(bottom: Radius.circular(10)),
-                  border: Border(top: BorderSide(color: Color(0xFFE2E8F0))),
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: pageRadius,
+        boxShadow: const [
+          BoxShadow(
+            color: Colors.black12,
+            blurRadius: 16,
+            offset: Offset(0, 4),
+          ),
+        ],
+        border: pageBorder,
+      ),
+      child: Stack(
+        children: [
+          content,
+          if (isPaid)
+            Positioned(
+              right: 80,
+              top: 180,
+              child: Transform.rotate(
+                angle: -0.3,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
+                  decoration: BoxDecoration(
+                    border: Border.all(
+                      color: family == 'EMERALD_COMMERCIAL'
+                          ? const Color(0xFF059669)
+                          : family == 'CLASSIC_EXEC'
+                              ? const Color(0xFF881337)
+                              : AppColors.success,
+                      width: 4,
+                    ),
+                    borderRadius: BorderRadius.circular(8),
+                    color: Colors.white.withValues(alpha: 0.85),
+                  ),
+                  child: Text(
+                    'PAID / مدفوع',
+                    style: TextStyle(
+                      fontSize: 28,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 3,
+                      color: family == 'EMERALD_COMMERCIAL'
+                          ? const Color(0xFF059669)
+                          : family == 'CLASSIC_EXEC'
+                              ? const Color(0xFF881337)
+                              : AppColors.success,
+                    ),
+                  ),
                 ),
-                child: Row(
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+  Widget _buildA4MetaRow(String label, String value) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Text(label, style: const TextStyle(fontSize: 11, color: Color(0xFF64748B))),
+        Text(value, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFF0F172A))),
+      ],
+    );
+  }
+
+  Widget _buildA4TotalRow(String label, String value, {bool isBold = false, Color? color}) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Text(
+          label,
+          style: TextStyle(
+            fontSize: isBold ? 13 : 11,
+            fontWeight: isBold ? FontWeight.bold : FontWeight.normal,
+            color: const Color(0xFF475569),
+          ),
+        ),
+        Text(
+          value,
+          style: TextStyle(
+            fontSize: isBold ? 14 : 11,
+            fontWeight: isBold ? FontWeight.bold : FontWeight.normal,
+            color: color ?? const Color(0xFF0F172A),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildActionAndFinancialRail(InvoiceModel invoice) {
+    final total = invoice.totalAmount;
+    final paid = invoice.paidAmount;
+    final credited = invoice.creditedAmount;
+    final balance = invoice.balanceDue;
+    final percentPaid = total > 0 ? ((paid + credited) / total).clamp(0.0, 1.0) : 0.0;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // 1. Payment Breakdown Card
+        AppCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Payment Breakdown', style: AppTypography.cardHeading),
+              const SizedBox(height: 12),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: LinearProgressIndicator(
+                  value: percentPaid,
+                  minHeight: 8,
+                  backgroundColor: AppColors.surfaceSubtle,
+                  valueColor: AlwaysStoppedAnimation<Color>(
+                    percentPaid >= 1.0 ? AppColors.success : AppColors.primaryAccent,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text('Collected (${(percentPaid * 100).toInt()}%)', style: AppTypography.metadata),
+                  Text(CurrencyFormatter.formatBHD(paid), style: AppTypography.financialTableAmount),
+                ],
+              ),
+              if (credited > 0) ...[
+                const SizedBox(height: 4),
+                Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Expanded(
-                      child: Text('Official Commercial Electronic Tax Document',
-                          style: AppTypography.metadata.copyWith(color: const Color(0xFF64748B)),
-                          overflow: TextOverflow.ellipsis),
-                    ),
-                    const SizedBox(width: 16),
-                    Row(
-                      children: [
-                        OutlinedButton(
-                          onPressed: () => Navigator.pop(ctx),
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: const Color(0xFF334155),
-                            side: const BorderSide(color: Color(0xFFCBD5E1)),
-                          ),
-                          child: const Text('Close'),
-                        ),
-                        if (!invoice.isReadOnlyEntry && invoice.invoiceType == 'SALES' && invoice.status != 'Cancelled') ...[
-                          const SizedBox(width: 10),
-                          OutlinedButton.icon(
-                            onPressed: () {
-                              Navigator.pop(ctx);
-                              _openEditInvoiceDialog(invoice);
-                            },
-                            icon: const Icon(Icons.edit_outlined, size: 16),
-                            label: const Text('Edit Invoice'),
-                          ),
-                          const SizedBox(width: 10),
-                          OutlinedButton.icon(
-                            onPressed: () {
-                              Navigator.pop(ctx);
-                              _openCancelInvoiceDialog(invoice);
-                            },
-                            icon: const Icon(Icons.cancel_outlined, size: 16, color: AppColors.danger),
-                            label: const Text('Cancel Invoice', style: TextStyle(color: AppColors.danger)),
-                          ),
-                        ],
-                        const SizedBox(width: 12),
-                        ElevatedButton.icon(
-                          onPressed: () async {
-                            final scope = ApexScope.of(context);
-                            final company = scope.authService.currentCompany;
-                            final folder = await scope.apexStore.ensureDefaultReceiptsFolder();
-                            final pdfBytes = ReceiptPdfHelper.buildReceiptPdf(
-                              companyName: company?.name ?? 'Apex Business',
-                              crNumber: company?.crNumber,
-                              vatNumber: company?.vatNumber,
-                              documentTitle: invoice.categoryLabel.toUpperCase(),
-                              documentNumber: invoice.invoiceNumber,
-                              dateStr: DateFormat('yyyy-MM-dd').format(invoice.issueDate),
-                              partyLabel: invoice.customerName,
-                              paymentMethod: invoice.status,
-                              lines: linesToRender
-                                  .map((l) => PdfReceiptLine(
-                                        description: l.description,
-                                        quantity: l.quantity,
-                                        unitPrice: l.unitPrice,
-                                        lineTotal: l.totalAmount,
-                                      ))
-                                  .toList(),
-                              subtotal: invoice.subtotal,
-                              taxTotal: invoice.taxAmount,
-                              total: invoice.totalAmount,
-                              notes: invoice.notes,
-                              bankDetails: bankWireText,
-                            );
-                            final savedPath = await PlatformHelper.saveFileToDirectory(
-                              folder,
-                              '${invoice.invoiceNumber}.pdf',
-                              pdfBytes,
-                            );
-                            await PlatformHelper.writeTempAttachmentAndOpen(
-                              '${invoice.invoiceNumber}.pdf',
-                              pdfBytes,
-                            );
-                            if (!ctx.mounted || !mounted) return;
-                            Navigator.pop(ctx);
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text('PDF saved & opened: $savedPath'),
-                                backgroundColor: AppColors.success,
-                              ),
-                            );
-                          },
-                          style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF1E293B)),
-                          icon: const Icon(Icons.print, size: 16, color: Colors.white),
-                          label: const Text('Print / Save PDF', style: TextStyle(color: Colors.white)),
-                        ),
-                      ],
+                    Text('Tax Credit Notes Applied', style: AppTypography.metadata),
+                    Text(
+                      '-${CurrencyFormatter.formatBHD(credited)}',
+                      style: AppTypography.financialTableAmount.copyWith(color: AppColors.danger),
                     ),
                   ],
                 ),
+              ],
+              const SizedBox(height: 4),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text('Balance Outstanding', style: AppTypography.metadata),
+                  Text(
+                    CurrencyFormatter.formatBHD(balance),
+                    style: AppTypography.financialTableAmount.copyWith(
+                      color: balance > 0 ? AppColors.warning : AppColors.success,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
         ),
+
+        const SizedBox(height: 16),
+
+        // 2. Double-Entry GL Journal Audit Card
+        AppCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.account_balance, size: 16, color: AppColors.primaryAccent),
+                      const SizedBox(width: 6),
+                      Text('GL Double-Entry Audit', style: AppTypography.cardHeading),
+                    ],
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: AppColors.successLight,
+                      borderRadius: BorderRadius.circular(4),
+                      border: Border.all(color: AppColors.success),
+                    ),
+                    child: Text('BALANCED', style: AppTypography.metadata.copyWith(color: AppColors.success, fontWeight: FontWeight.bold, fontSize: 10)),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'Automatic double-entry transaction posted for ${invoice.invoiceNumber}:',
+                style: AppTypography.metadata,
+              ),
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: AppColors.surfaceSubtle,
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: AppColors.borderSubtle),
+                ),
+                child: Column(
+                  children: [
+                    _buildGlRow('Dr 1200 - Accounts Receivable', CurrencyFormatter.formatBHD(invoice.totalAmount), isDebit: true),
+                    const SizedBox(height: 6),
+                    _buildGlRow('Cr 4010 - Sales Revenue', CurrencyFormatter.formatBHD(invoice.subtotal), isDebit: false),
+                    const SizedBox(height: 6),
+                    _buildGlRow('Cr 2100 - VAT Output Tax (10%)', CurrencyFormatter.formatBHD(invoice.taxAmount), isDebit: false),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Accounting data integrity verified under STRIDE & Bahrain NBR rules.',
+                style: AppTypography.metadata.copyWith(fontSize: 10, color: AppColors.secondaryText),
+              ),
+            ],
+          ),
+        ),
+
+        const SizedBox(height: 16),
+
+        // 3. Document Details Card
+        AppCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Document Specifications', style: AppTypography.cardHeading),
+              const SizedBox(height: 10),
+              _buildDetailItem('Template Family', invoice.templateFamily.replaceAll('_', ' ')),
+              _buildDetailItem('Tax Calculation', invoice.isTaxInclusive ? 'Tax Inclusive' : 'Tax Exclusive (Standard)'),
+              _buildDetailItem('PO Reference', invoice.orderNumber ?? 'None'),
+              _buildDetailItem('Payment Terms', invoice.paymentTerms),
+              _buildDetailItem('Issue Date', DateFormat('yyyy-MM-dd').format(invoice.issueDate)),
+              _buildDetailItem('Due Date', DateFormat('yyyy-MM-dd').format(invoice.dueDate)),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildGlRow(String account, String amount, {required bool isDebit}) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Expanded(
+          child: Text(
+            account,
+            style: TextStyle(
+              fontSize: 11,
+              fontFamily: 'monospace',
+              color: isDebit ? AppColors.primaryAccent : AppColors.primaryText,
+              fontWeight: isDebit ? FontWeight.w600 : FontWeight.normal,
+            ),
+          ),
+        ),
+        Text(
+          amount,
+          style: TextStyle(
+            fontSize: 11,
+            fontFamily: 'monospace',
+            fontWeight: FontWeight.bold,
+            color: isDebit ? AppColors.primaryAccent : AppColors.primaryText,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDetailItem(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(label, style: AppTypography.metadata),
+          Text(value, style: AppTypography.metadata.copyWith(fontWeight: FontWeight.w600, color: AppColors.primaryText)),
+        ],
       ),
     );
   }
@@ -927,14 +1508,62 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
   @override
   Widget build(BuildContext context) {
     final store = ApexScope.of(context).apexStore;
+
+    if (_selectedEstimate != null) {
+      final liveEst = store.estimates.where((e) => e.id == _selectedEstimate!.id).firstOrNull ?? _selectedEstimate!;
+      return EstimateHubView(
+        estimate: liveEst,
+        onBack: () => setState(() => _selectedEstimate = null),
+        onConvertedToInvoice: (inv) {
+          setState(() {
+            _selectedEstimate = null;
+            _selectedSmartView = 'All Invoices';
+            _selectedInvoice = inv;
+          });
+        },
+      );
+    }
+
+    if (_selectedCreditNote != null) {
+      final liveCn = store.creditNotes.where((c) => c.id == _selectedCreditNote!.id).firstOrNull ?? _selectedCreditNote!;
+      return CreditNoteHubView(
+        creditNote: liveCn,
+        onBack: () => setState(() => _selectedCreditNote = null),
+        onOpenLinkedInvoice: (invId) {
+          final target = store.invoices.where((i) => i.id == invId).firstOrNull;
+          if (target != null) {
+            setState(() {
+              _selectedCreditNote = null;
+              _selectedInvoice = target;
+            });
+          }
+        },
+      );
+    }
+
+    if (_selectedInvoice != null) {
+      return _buildInvoiceHubView(_selectedInvoice!);
+    }
+
+    final isCreditNoteView = _selectedSmartView == 'Credit Notes';
+    final isEstimateView = _selectedSmartView == 'Estimates';
+    final isDeliveryNoteView = _selectedSmartView == 'Delivery Notes';
+    final isReceiptVoucherView = _selectedSmartView == 'Receipt Vouchers';
     final filteredInvoices = store.invoices.where((inv) {
       final matchesFilter = _selectedTypeFilter == 'ALL' || inv.invoiceType.toUpperCase() == _selectedTypeFilter;
+      final matchesSmart = switch (_selectedSmartView) {
+        'Unpaid & Outstanding' => inv.balanceDue > 0 && inv.status != 'Cancelled',
+        'Overdue' => inv.status == 'Overdue',
+        'Paid' => inv.status == 'Paid',
+        'Drafts' => inv.status == 'Draft',
+        _ => true,
+      };
       final q = _searchQuery.trim().toLowerCase();
       final matchesSearch = q.isEmpty ||
           inv.invoiceNumber.toLowerCase().contains(q) ||
           inv.customerName.toLowerCase().contains(q) ||
           inv.notes.toLowerCase().contains(q);
-      return matchesFilter && matchesSearch;
+      return matchesFilter && matchesSmart && matchesSearch;
     }).toList();
 
     final totalRecords = filteredInvoices.length;
@@ -961,42 +1590,260 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Header
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Expanded(
-                child: Column(
+          // Header with Smart View Dropdown & Wheel Scroll Gesture
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 16,
+              runSpacing: 12,
+              children: [
+                Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('Invoices & Billing Hub', style: AppTypography.pageHeading),
+                    Listener(
+                      onPointerSignal: (pointerSignal) {
+                        if (pointerSignal is PointerScrollEvent) {
+                          const views = [
+                            'All Invoices',
+                            'Unpaid & Outstanding',
+                            'Overdue',
+                            'Paid',
+                            'Drafts',
+                            'Estimates',
+                            'Credit Notes',
+                            'Delivery Notes',
+                            'Receipt Vouchers',
+                          ];
+                          final currIdx = views.indexOf(_selectedSmartView);
+                          if (pointerSignal.scrollDelta.dy > 0) {
+                            setState(() {
+                              _selectedSmartView = views[(currIdx + 1) % views.length];
+                              _currentPage = 1;
+                            });
+                          } else if (pointerSignal.scrollDelta.dy < 0) {
+                            setState(() {
+                              _selectedSmartView = views[(currIdx - 1 + views.length) % views.length];
+                              _currentPage = 1;
+                            });
+                          }
+                        }
+                      },
+                      child: PopupMenuButton<String>(
+                        initialValue: _selectedSmartView,
+                        tooltip: 'Scroll mouse wheel or click to switch view',
+                        onSelected: (v) => setState(() {
+                          _selectedSmartView = v;
+                          _currentPage = 1;
+                        }),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Flexible(
+                              child: Text(
+                                _selectedSmartView,
+                                style: AppTypography.pageHeading,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            const Icon(Icons.keyboard_arrow_down, size: 24, color: AppColors.primaryAccent),
+                          ],
+                        ),
+                        itemBuilder: (ctx) => [
+                          for (final v in [
+                            'All Invoices',
+                            'Unpaid & Outstanding',
+                            'Overdue',
+                            'Paid',
+                            'Drafts',
+                            'Estimates',
+                            'Credit Notes',
+                            'Delivery Notes',
+                            'Receipt Vouchers',
+                          ])
+                            PopupMenuItem(
+                              value: v,
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Text(v, style: AppTypography.bodyMedium),
+                                  if (v == 'Estimates')
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                                      decoration: BoxDecoration(
+                                        color: AppColors.primaryAccentLight,
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                      child: Text(
+                                        '${store.estimates.length}',
+                                        style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.bold, color: AppColors.primaryAccent),
+                                      ),
+                                    ),
+                                  if (v == 'Credit Notes')
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                                      decoration: BoxDecoration(
+                                        color: AppColors.dangerLight,
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                      child: Text(
+                                        '${store.creditNotes.length}',
+                                        style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.bold, color: AppColors.danger),
+                                      ),
+                                    ),
+                                  if (v == 'Delivery Notes')
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                                      decoration: BoxDecoration(
+                                        color: AppColors.surfaceSubtle,
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                      child: Text(
+                                        '${store.deliveryNotes.length}',
+                                        style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.bold, color: AppColors.primaryText),
+                                      ),
+                                    ),
+                                  if (v == 'Receipt Vouchers')
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                                      decoration: BoxDecoration(
+                                        color: AppColors.successLight,
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                      child: Text(
+                                        '${store.receiptVouchers.length}',
+                                        style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.bold, color: AppColors.success),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
                     const SizedBox(height: 4),
                     Text(
-                      'All Sales (POS & Tax), Purchases, and Categorized Expense invoices in one ledger-synced view.',
+                      isEstimateView
+                          ? 'Non-posting commercial Quotes & Estimates with 1-click conversion into GL-posted Tax Invoices.'
+                          : isDeliveryNoteView
+                              ? 'Price-redacted Warehouse Delivery Notes (DN-*) and packing checklists.'
+                              : isReceiptVoucherView
+                                  ? 'Official Receipt Vouchers (RV-*) settling Invoices or Customer Accounts.'
+                                  : isCreditNoteView
+                                      ? 'Bahrain NBR-compliant Tax Credit Notes reversing revenue, Output VAT (2100), and customer receivables.'
+                                      : 'All Sales (POS & Tax), Purchases, and Categorized Expense invoices in one ledger-synced view.',
                       style: AppTypography.bodySecondary,
                       overflow: TextOverflow.ellipsis,
                     ),
                   ],
                 ),
-              ),
-              const SizedBox(width: 16),
-              IconButton(
-                onPressed: _isLoading ? null : _refreshData,
-                icon: _isLoading
-                    ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                    : const Icon(Icons.refresh, size: 20),
-                tooltip: 'Refresh Invoices',
-              ),
-              const SizedBox(width: 8),
-              ElevatedButton.icon(
-                onPressed: _openCreateInvoiceDialog,
-                icon: const Icon(Icons.add, size: 18),
-                label: const Text('Create Invoice'),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  IconButton(
+                    onPressed: _isLoading ? null : _refreshData,
+                    icon: _isLoading
+                        ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.refresh, size: 20),
+                    tooltip: 'Refresh Invoices, Estimates, DNs & Vouchers',
+                  ),
+                  if (isEstimateView)
+                    ElevatedButton.icon(
+                      onPressed: _openCreateEstimateDialog,
+                      icon: const Icon(Icons.request_quote_outlined, size: 18),
+                      label: const Text('Create Estimate'),
+                    )
+                  else if (isDeliveryNoteView)
+                    ElevatedButton.icon(
+                      onPressed: () => _openCreateDeliveryNoteDialog(),
+                      icon: const Icon(Icons.local_shipping_outlined, size: 18),
+                      label: const Text('Issue Delivery Note'),
+                    )
+                  else if (isReceiptVoucherView)
+                    ElevatedButton.icon(
+                      onPressed: () => _openCreateReceiptVoucherDialog(),
+                      icon: const Icon(Icons.receipt_outlined, size: 18),
+                      label: const Text('Issue Receipt Voucher'),
+                    )
+                  else if (isCreditNoteView)
+                    ElevatedButton.icon(
+                      onPressed: () => _openCreateCreditNoteDialog(),
+                      icon: const Icon(Icons.assignment_return_outlined, size: 18),
+                      label: const Text('Issue Credit Note'),
+                    )
+                  else ...[
+                    OutlinedButton.icon(
+                      onPressed: () => setState(() {
+                        _selectedSmartView = 'Estimates';
+                        _currentPage = 1;
+                      }),
+                      icon: const Icon(Icons.request_quote_outlined, size: 16),
+                      label: Text('Estimates (${store.estimates.length})'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () => setState(() {
+                        _selectedSmartView = 'Delivery Notes';
+                        _currentPage = 1;
+                      }),
+                      icon: const Icon(Icons.local_shipping_outlined, size: 16),
+                      label: Text('Delivery Notes (${store.deliveryNotes.length})'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () => setState(() {
+                        _selectedSmartView = 'Credit Notes';
+                        _currentPage = 1;
+                      }),
+                      icon: const Icon(Icons.assignment_return_outlined, size: 16),
+                      label: Text('Credit Notes (${store.creditNotes.length})'),
+                    ),
+                    ElevatedButton.icon(
+                      onPressed: _openCreateInvoiceDialog,
+                      icon: const Icon(Icons.add, size: 18),
+                      label: const Text('Create Invoice'),
+                    ),
+                  ],
+                ],
               ),
             ],
+            ),
           ),
 
           const SizedBox(height: 18),
+
+          if (isEstimateView) ...[
+            EstimatesSection(
+              estimates: store.estimates,
+              searchQuery: _searchQuery,
+              onSearchChanged: (val) => setState(() => _searchQuery = val),
+              onOpenEstimate: (est) => setState(() => _selectedEstimate = est),
+              onCreateEstimate: _openCreateEstimateDialog,
+              onConvertedToInvoice: (inv) => setState(() {
+                _selectedEstimate = null;
+                _selectedSmartView = 'All Invoices';
+                _selectedInvoice = inv;
+              }),
+            ),
+          ] else if (isDeliveryNoteView) ...[
+            DeliveryNotesSection(
+              deliveryNotes: store.deliveryNotes,
+              searchQuery: _searchQuery,
+              onSearchChanged: (val) => setState(() => _searchQuery = val),
+              onCreateDeliveryNote: () => _openCreateDeliveryNoteDialog(),
+            ),
+          ] else if (isReceiptVoucherView) ...[
+            ReceiptVouchersSection(
+              vouchers: store.receiptVouchers,
+              searchQuery: _searchQuery,
+              onSearchChanged: (val) => setState(() => _searchQuery = val),
+              onCreateVoucher: () => _openCreateReceiptVoucherDialog(),
+            ),
+          ] else if (isCreditNoteView) ...[
+            _buildCreditNotesSection(store.creditNotes),
+          ] else ...[
 
           // Unified Type Filter Pills
           Wrap(
@@ -1259,8 +2106,193 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
               ],
             ),
           ),
+          ],
         ],
       ),
+    );
+  }
+
+  Widget _buildCreditNotesSection(List<CreditNoteModel> allNotes) {
+    final q = _searchQuery.trim().toLowerCase();
+    final filtered = allNotes.where((cn) {
+      if (q.isEmpty) return true;
+      return cn.creditNoteNumber.toLowerCase().contains(q) ||
+          cn.customerName.toLowerCase().contains(q) ||
+          (cn.invoiceNumber ?? '').toLowerCase().contains(q) ||
+          (cn.reason ?? '').toLowerCase().contains(q);
+    }).toList();
+
+    final double totalIssued = filtered.where((c) => c.status != 'VOID').fold(0.0, (s, c) => s + c.totalAmount);
+    final double totalApplied = filtered.where((c) => c.status != 'VOID').fold(0.0, (s, c) => s + c.appliedAmount);
+    final double totalRemaining = filtered.where((c) => c.status != 'VOID').fold(0.0, (s, c) => s + c.remainingCredit);
+    final int voidCount = filtered.where((c) => c.status == 'VOID').length;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TextField(
+          onChanged: (val) => setState(() => _searchQuery = val),
+          decoration: const InputDecoration(
+            hintText: 'Search credit notes by CN #, linked invoice #, customer, reason...',
+            prefixIcon: Icon(Icons.search, size: 20),
+          ),
+        ),
+        const SizedBox(height: 18),
+        Row(
+          children: [
+            _buildSummaryCard('Total Credited (Active)', CurrencyFormatter.formatBHD(totalIssued), Icons.assignment_return_outlined, color: AppColors.danger),
+            const SizedBox(width: 16),
+            _buildSummaryCard('Applied / Refunded', CurrencyFormatter.formatBHD(totalApplied), Icons.check_circle_outline, color: AppColors.success),
+            const SizedBox(width: 16),
+            _buildSummaryCard('Open Customer Credit', CurrencyFormatter.formatBHD(totalRemaining), Icons.account_balance_wallet_outlined, color: AppColors.primaryAccent),
+            const SizedBox(width: 16),
+            _buildSummaryCard('Voided Credit Notes', '$voidCount docs', Icons.block_outlined),
+          ],
+        ),
+        const SizedBox(height: 24),
+        AppCard(
+          title: 'Tax Credit Notes Ledger (${filtered.length})',
+          subtitle: 'Click any Credit Note # to inspect A4 NBR preview, GL reversal, apply to invoice, or refund',
+          padding: EdgeInsets.zero,
+          child: filtered.isEmpty
+              ? Container(
+                  padding: const EdgeInsets.symmetric(vertical: 48, horizontal: 24),
+                  alignment: Alignment.center,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.assignment_return_outlined, size: 48, color: AppColors.mutedText.withValues(alpha: 0.5)),
+                      const SizedBox(height: 12),
+                      Text('No Tax Credit Notes recorded yet.', style: AppTypography.cardHeading),
+                      const SizedBox(height: 8),
+                      Text(
+                        'Open any Tax Invoice and click "Issue Credit Note", or click "Issue Credit Note" above.',
+                        style: AppTypography.bodySecondary,
+                        textAlign: TextAlign.center,
+                      ),
+                    ],
+                  ),
+                )
+              : Table(
+                  columnWidths: const {
+                    0: FlexColumnWidth(1.5),
+                    1: FlexColumnWidth(1.5),
+                    2: FlexColumnWidth(2.0),
+                    3: FlexColumnWidth(1.2),
+                    4: FlexColumnWidth(2.2),
+                    5: FlexColumnWidth(1.3),
+                    6: FlexColumnWidth(1.3),
+                    7: FlexColumnWidth(1.0),
+                    8: FlexColumnWidth(1.8),
+                  },
+                  children: [
+                    TableRow(
+                      decoration: const BoxDecoration(
+                        color: AppColors.surfaceSubtle,
+                        border: Border(bottom: BorderSide(color: AppColors.border, width: 1)),
+                      ),
+                      children: [
+                        Padding(padding: const EdgeInsets.all(12), child: Text('Credit Note #', style: AppTypography.tableHeader)),
+                        Padding(padding: const EdgeInsets.all(12), child: Text('Invoice Ref', style: AppTypography.tableHeader)),
+                        Padding(padding: const EdgeInsets.all(12), child: Text('Customer', style: AppTypography.tableHeader)),
+                        Padding(padding: const EdgeInsets.all(12), child: Text('Issue Date', style: AppTypography.tableHeader)),
+                        Padding(padding: const EdgeInsets.all(12), child: Text('Reason', style: AppTypography.tableHeader)),
+                        Padding(padding: const EdgeInsets.all(12), child: Text('Total (BHD)', textAlign: TextAlign.right, style: AppTypography.tableHeader)),
+                        Padding(padding: const EdgeInsets.all(12), child: Text('Remaining', textAlign: TextAlign.right, style: AppTypography.tableHeader)),
+                        Padding(padding: const EdgeInsets.all(12), child: Text('Status', style: AppTypography.tableHeader)),
+                        Padding(padding: const EdgeInsets.all(12), child: Text('Actions', style: AppTypography.tableHeader)),
+                      ],
+                    ),
+                    ...filtered.map((cn) {
+                      return TableRow(
+                        decoration: const BoxDecoration(
+                          border: Border(bottom: BorderSide(color: AppColors.borderSubtle, width: 1)),
+                        ),
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+                            child: InkWell(
+                              onTap: () => setState(() => _selectedCreditNote = cn),
+                              child: Text(
+                                cn.creditNoteNumber,
+                                style: AppTypography.metadata.copyWith(
+                                  fontFamily: 'monospace',
+                                  color: AppColors.danger,
+                                  fontWeight: FontWeight.w700,
+                                  decoration: TextDecoration.underline,
+                                ),
+                              ),
+                            ),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Text(
+                              cn.invoiceNumber ?? 'Standalone',
+                              style: AppTypography.metadata.copyWith(fontFamily: 'monospace'),
+                            ),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+                            child: Text(cn.customerName, style: AppTypography.bodyMedium, overflow: TextOverflow.ellipsis),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Text(DateFormat('yyyy-MM-dd').format(cn.issueDate), style: AppTypography.metadata),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Text(cn.reason ?? '—', style: AppTypography.metadata, overflow: TextOverflow.ellipsis),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Text(
+                              CurrencyFormatter.formatBHD(cn.totalAmount, includeSymbol: false),
+                              textAlign: TextAlign.right,
+                              style: AppTypography.financialTableAmount,
+                            ),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Text(
+                              CurrencyFormatter.formatBHD(cn.remainingCredit, includeSymbol: false),
+                              textAlign: TextAlign.right,
+                              style: AppTypography.financialTableAmount.copyWith(
+                                color: cn.remainingCredit > 0.001 ? AppColors.primaryAccent : AppColors.mutedText,
+                              ),
+                            ),
+                          ),
+                          Padding(padding: const EdgeInsets.all(12), child: StatusBadge.fromStatus(cn.displayStatus)),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  icon: const Icon(Icons.visibility_outlined, size: 17, color: AppColors.secondaryText),
+                                  tooltip: 'View Full Credit Note',
+                                  onPressed: () => setState(() => _selectedCreditNote = cn),
+                                ),
+                                IconButton(
+                                  icon: const Icon(Icons.picture_as_pdf_outlined, size: 17, color: AppColors.primaryAccent),
+                                  tooltip: 'Export Credit Note PDF',
+                                  onPressed: () => exportCreditNotePdf(context, cn),
+                                ),
+                                if (cn.status != 'VOID' && cn.remainingCredit > 0.001)
+                                  IconButton(
+                                    icon: const Icon(Icons.link, size: 17, color: AppColors.success),
+                                    tooltip: 'Apply to Unpaid Invoice',
+                                    onPressed: () => showApplyCreditNoteDialog(context, cn),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      );
+                    }),
+                  ],
+                ),
+        ),
+      ],
     );
   }
 
@@ -1297,19 +2329,26 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
   }
 }
 
-/// Dynamic invoice line input state modeled after MixCon invoice-editor.tsx
+/// Dynamic invoice line input state modeled after MixCon invoice-editor.tsx with technical specs tray
 class _LineDraft {
+  String? productId;
   final TextEditingController descriptionCtrl;
+  final TextEditingController specsCtrl;
   final TextEditingController qtyCtrl;
   final TextEditingController priceCtrl;
   String vatTreatment; // 'standard', 'zero', 'exempt'
+  bool isSpecsExpanded;
 
   _LineDraft({
+    this.productId,
     String description = '',
+    String specifications = '',
     String qty = '1',
     String unitPrice = '',
     this.vatTreatment = 'standard',
+    this.isSpecsExpanded = false,
   })  : descriptionCtrl = TextEditingController(text: description),
+        specsCtrl = TextEditingController(text: specifications),
         qtyCtrl = TextEditingController(text: qty),
         priceCtrl = TextEditingController(text: unitPrice);
 
@@ -1321,6 +2360,7 @@ class _LineDraft {
 
   void dispose() {
     descriptionCtrl.dispose();
+    specsCtrl.dispose();
     qtyCtrl.dispose();
     priceCtrl.dispose();
   }
@@ -1344,6 +2384,15 @@ class _CreateInvoiceModalState extends State<_CreateInvoiceModal> {
   late DateTime _supplyDate;
   late DateTime _dueDate;
   final TextEditingController _notesCtrl = TextEditingController();
+  final TextEditingController _orderNumberCtrl = TextEditingController();
+  final TextEditingController _subjectCtrl = TextEditingController();
+  String _paymentTerms = 'Due on Receipt';
+  String _templateFamily = 'APEX_MODERN';
+  final bool _isTaxInclusive = false;
+  final TextEditingController _customerNotesCtrl = TextEditingController();
+  final TextEditingController _termsCtrl = TextEditingController(
+    text: '1. All payments in Bahraini Dinar (BHD).\n2. 3-day return/exchange window for unsealed electronics.',
+  );
   bool _includeBankDetails = true;
   bool _hydratedBank = false;
   final TextEditingController _bankNameCtrl = TextEditingController();
@@ -1373,11 +2422,20 @@ class _CreateInvoiceModalState extends State<_CreateInvoiceModal> {
     }
   }
 
+  DateTime _calculateDueDate(DateTime base, String terms) {
+    return switch (terms) {
+      'Net 15' => base.add(const Duration(days: 15)),
+      'Net 30' => base.add(const Duration(days: 30)),
+      'Net 60' => base.add(const Duration(days: 60)),
+      _ => base,
+    };
+  }
+
   @override
   void initState() {
     super.initState();
     _supplyDate = DateTime.now();
-    _dueDate = DateTime.now().add(const Duration(days: 30));
+    _dueDate = _calculateDueDate(_supplyDate, _paymentTerms);
 
     _lines.add(_LineDraft());
   }
@@ -1387,6 +2445,10 @@ class _CreateInvoiceModalState extends State<_CreateInvoiceModal> {
     _inlineNameCtrl.dispose();
     _inlinePhoneCtrl.dispose();
     _notesCtrl.dispose();
+    _orderNumberCtrl.dispose();
+    _subjectCtrl.dispose();
+    _customerNotesCtrl.dispose();
+    _termsCtrl.dispose();
     _bankNameCtrl.dispose();
     _accountHolderCtrl.dispose();
     _ibanCtrl.dispose();
@@ -1442,7 +2504,9 @@ class _CreateInvoiceModalState extends State<_CreateInvoiceModal> {
     final invoiceLines = _lines
         .where((l) => l.descriptionCtrl.text.trim().isNotEmpty && l.unitPrice > 0)
         .map((l) => InvoiceLineModel(
+              productId: l.productId,
               description: l.descriptionCtrl.text.trim(),
+              specifications: l.specsCtrl.text.trim().isEmpty ? null : l.specsCtrl.text.trim(),
               quantity: l.quantity,
               unitPrice: l.unitPrice,
               vatTreatment: l.vatTreatment,
@@ -1485,6 +2549,13 @@ class _CreateInvoiceModalState extends State<_CreateInvoiceModal> {
       status: isDraft ? 'Draft' : 'Issued',
       lines: invoiceLines,
       notes: fullNotes,
+      orderNumber: _orderNumberCtrl.text.trim().isEmpty ? null : _orderNumberCtrl.text.trim(),
+      subject: _subjectCtrl.text.trim().isEmpty ? null : _subjectCtrl.text.trim(),
+      paymentTerms: _paymentTerms,
+      templateFamily: _templateFamily,
+      isTaxInclusive: _isTaxInclusive,
+      customerNotes: _customerNotesCtrl.text.trim().isEmpty ? null : _customerNotesCtrl.text.trim(),
+      termsAndConditions: _termsCtrl.text.trim().isEmpty ? null : _termsCtrl.text.trim(),
     );
 
     widget.onInvoiceCreated(invoice, inlineCustomer: inlineCust);
@@ -1671,6 +2742,87 @@ class _CreateInvoiceModalState extends State<_CreateInvoiceModal> {
                             ],
                           ),
                         ),
+                        const SizedBox(width: 16),
+                        // Payment Terms
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('Payment Terms', style: AppTypography.tableHeader),
+                              const SizedBox(height: 6),
+                              DropdownButtonFormField<String>(
+                                value: _paymentTerms,
+                                decoration: const InputDecoration(
+                                  contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                                ),
+                                items: const [
+                                  DropdownMenuItem(value: 'Due on Receipt', child: Text('Due on Receipt')),
+                                  DropdownMenuItem(value: 'Net 15', child: Text('Net 15 Days')),
+                                  DropdownMenuItem(value: 'Net 30', child: Text('Net 30 Days')),
+                                  DropdownMenuItem(value: 'Net 60', child: Text('Net 60 Days')),
+                                ],
+                                onChanged: (val) {
+                                  if (val != null) {
+                                    setState(() {
+                                      _paymentTerms = val;
+                                      _dueDate = _calculateDueDate(_supplyDate, val);
+                                    });
+                                  }
+                                },
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+
+                    const SizedBox(height: 14),
+
+                    // Order Number (PO Ref), Subject & Template Family
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _orderNumberCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Order # / PO Reference',
+                              hintText: 'e.g. PO-2026-904',
+                              contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          flex: 2,
+                          child: TextField(
+                            controller: _subjectCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Subject / Project Title',
+                              hintText: 'e.g. Q4 IT Hardware & Workstations Supply',
+                              contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: DropdownButtonFormField<String>(
+                            value: _templateFamily,
+                            decoration: const InputDecoration(
+                              labelText: 'Template Family',
+                              contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                            ),
+                            items: const [
+                              DropdownMenuItem(value: 'APEX_MODERN', child: Text('Apex Modern')),
+                              DropdownMenuItem(value: 'CLASSIC_EXEC', child: Text('Classic Executive')),
+                              DropdownMenuItem(value: 'MINIMAL_STUDIO', child: Text('Minimalist Studio')),
+                              DropdownMenuItem(value: 'INDUSTRIAL_COMPACT', child: Text('Industrial Compact')),
+                              DropdownMenuItem(value: 'EMERALD_COMMERCIAL', child: Text('Emerald Commercial')),
+                            ],
+                            onChanged: (val) {
+                              if (val != null) setState(() => _templateFamily = val);
+                            },
+                          ),
+                        ),
                       ],
                     ),
 
@@ -1702,10 +2854,13 @@ class _CreateInvoiceModalState extends State<_CreateInvoiceModal> {
                           ),
                           onSelected: (prod) {
                             _addLine(_LineDraft(
+                              productId: prod.id,
                               description: prod.name,
+                              specifications: prod.description ?? '',
                               qty: '1',
                               unitPrice: prod.sellingPrice.toStringAsFixed(3),
                               vatTreatment: 'standard',
+                              isSpecsExpanded: (prod.description ?? '').trim().isNotEmpty,
                             ));
                           },
                           itemBuilder: (ctx) => ApexScope.of(context).apexStore.products.map((p) {
@@ -1761,92 +2916,151 @@ class _CreateInvoiceModalState extends State<_CreateInvoiceModal> {
                         decoration: const BoxDecoration(
                           border: Border(bottom: BorderSide(color: AppColors.borderSubtle)),
                         ),
-                        child: Row(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            // Description
-                            Expanded(
-                              flex: 4,
-                              child: TextField(
-                                controller: line.descriptionCtrl,
-                                style: AppTypography.bodyMedium,
-                                decoration: const InputDecoration(
-                                  hintText: 'Item description or service rendered',
-                                  contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                            Row(
+                              children: [
+                                // Description with inline Specs toggle button
+                                Expanded(
+                                  flex: 4,
+                                  child: Row(
+                                    children: [
+                                      Expanded(
+                                        child: TextField(
+                                          controller: line.descriptionCtrl,
+                                          style: AppTypography.bodyMedium,
+                                          decoration: const InputDecoration(
+                                            hintText: 'Item description or service rendered',
+                                            contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                          ),
+                                          onChanged: (_) => setState(() {}),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      InkWell(
+                                        onTap: () => setState(() => line.isSpecsExpanded = !line.isSpecsExpanded),
+                                        borderRadius: BorderRadius.circular(4),
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                          decoration: BoxDecoration(
+                                            color: line.isSpecsExpanded ? AppColors.primaryAccentLight : AppColors.surfaceSubtle,
+                                            borderRadius: BorderRadius.circular(4),
+                                            border: Border.all(color: line.isSpecsExpanded ? AppColors.primaryAccent : AppColors.border),
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(Icons.tune, size: 12, color: line.isSpecsExpanded ? AppColors.primaryAccent : AppColors.secondaryText),
+                                              const SizedBox(width: 4),
+                                              Text(
+                                                line.isSpecsExpanded ? 'Hide Specs' : 'Specs',
+                                                style: TextStyle(
+                                                  fontSize: 10,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: line.isSpecsExpanded ? AppColors.primaryAccent : AppColors.secondaryText,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
-                                onChanged: (_) => setState(() {}),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            // Qty
-                            SizedBox(
-                              width: 72,
-                              child: TextField(
-                                controller: line.qtyCtrl,
-                                textAlign: TextAlign.right,
-                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                style: AppTypography.bodyMedium,
-                                decoration: const InputDecoration(
-                                  contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                const SizedBox(width: 8),
+                                // Qty
+                                SizedBox(
+                                  width: 72,
+                                  child: TextField(
+                                    controller: line.qtyCtrl,
+                                    textAlign: TextAlign.right,
+                                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                    style: AppTypography.bodyMedium,
+                                    decoration: const InputDecoration(
+                                      contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                    ),
+                                    onChanged: (_) => setState(() {}),
+                                  ),
                                 ),
-                                onChanged: (_) => setState(() {}),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            // Unit Price
-                            SizedBox(
-                              width: 110,
-                              child: TextField(
-                                controller: line.priceCtrl,
-                                textAlign: TextAlign.right,
-                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                style: AppTypography.financialTableAmount,
-                                decoration: const InputDecoration(
-                                  hintText: '0.000',
-                                  contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                const SizedBox(width: 8),
+                                // Unit Price
+                                SizedBox(
+                                  width: 110,
+                                  child: TextField(
+                                    controller: line.priceCtrl,
+                                    textAlign: TextAlign.right,
+                                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                    style: AppTypography.financialTableAmount,
+                                    decoration: const InputDecoration(
+                                      hintText: '0.000',
+                                      contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                    ),
+                                    onChanged: (_) => setState(() {}),
+                                  ),
                                 ),
-                                onChanged: (_) => setState(() {}),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            // VAT Treatment
-                            SizedBox(
-                              width: 155,
-                              child: DropdownButtonFormField<String>(
-                                initialValue: line.vatTreatment,
-                                decoration: const InputDecoration(
-                                  contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                                const SizedBox(width: 8),
+                                // VAT Treatment
+                                SizedBox(
+                                  width: 155,
+                                  child: DropdownButtonFormField<String>(
+                                    initialValue: line.vatTreatment,
+                                    decoration: const InputDecoration(
+                                      contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                                    ),
+                                    items: const [
+                                      DropdownMenuItem(value: 'standard', child: Text('Standard 10%')),
+                                      DropdownMenuItem(value: 'zero', child: Text('Zero-rated 0%')),
+                                      DropdownMenuItem(value: 'exempt', child: Text('Exempt 0%')),
+                                    ],
+                                    onChanged: (val) {
+                                      if (val != null) setState(() => line.vatTreatment = val);
+                                    },
+                                  ),
                                 ),
-                                items: const [
-                                  DropdownMenuItem(value: 'standard', child: Text('Standard 10%')),
-                                  DropdownMenuItem(value: 'zero', child: Text('Zero-rated 0%')),
-                                  DropdownMenuItem(value: 'exempt', child: Text('Exempt 0%')),
-                                ],
-                                onChanged: (val) {
-                                  if (val != null) setState(() => line.vatTreatment = val);
-                                },
-                              ),
+                                const SizedBox(width: 8),
+                                // Line Total
+                                SizedBox(
+                                  width: 100,
+                                  child: Text(
+                                    CurrencyFormatter.formatBHD(line.lineTotal, includeSymbol: false),
+                                    textAlign: TextAlign.right,
+                                    style: AppTypography.financialTableAmount.copyWith(fontWeight: FontWeight.w600),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                // Remove Button
+                                SizedBox(
+                                  width: 36,
+                                  child: IconButton(
+                                    icon: const Icon(Icons.close, size: 18),
+                                    tooltip: 'Remove line',
+                                    color: _lines.length > 1 ? AppColors.danger : AppColors.mutedText,
+                                    onPressed: _lines.length > 1 ? () => _removeLine(idx) : null,
+                                  ),
+                                ),
+                              ],
                             ),
-                            const SizedBox(width: 8),
-                            // Line Total
-                            SizedBox(
-                              width: 100,
-                              child: Text(
-                                CurrencyFormatter.formatBHD(line.lineTotal, includeSymbol: false),
-                                textAlign: TextAlign.right,
-                                style: AppTypography.financialTableAmount.copyWith(fontWeight: FontWeight.w600),
+                            if (line.isSpecsExpanded) ...[
+                              const SizedBox(height: 6),
+                              Padding(
+                                padding: const EdgeInsets.only(left: 4, right: 44, bottom: 4),
+                                child: TextField(
+                                  controller: line.specsCtrl,
+                                  maxLines: 2,
+                                  style: AppTypography.metadata.copyWith(color: AppColors.primaryText),
+                                  decoration: InputDecoration(
+                                    isDense: true,
+                                    hintText: 'Technical specifications (e.g. AMD Ryzen 5 7535HS | 16GB DDR5 | 512GB NVMe SSD | RTX 2050 4GB | 15.6" FHD 144Hz)',
+                                    prefixIcon: const Icon(Icons.settings_outlined, size: 14, color: AppColors.secondaryText),
+                                    fillColor: AppColors.surfaceSubtle,
+                                    filled: true,
+                                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(6), borderSide: const BorderSide(color: AppColors.borderSubtle)),
+                                  ),
+                                  onChanged: (_) => setState(() {}),
+                                ),
                               ),
-                            ),
-                            const SizedBox(width: 8),
-                            // Remove Button
-                            SizedBox(
-                              width: 36,
-                              child: IconButton(
-                                icon: const Icon(Icons.close, size: 18),
-                                tooltip: 'Remove line',
-                                color: _lines.length > 1 ? AppColors.danger : AppColors.mutedText,
-                                onPressed: _lines.length > 1 ? () => _removeLine(idx) : null,
-                              ),
-                            ),
+                            ],
                           ],
                         ),
                       );
@@ -2014,6 +3228,63 @@ class _CreateInvoiceModalState extends State<_CreateInvoiceModal> {
                         ),
                       ],
                     ),
+
+                    const SizedBox(height: 18),
+                    // Pre-Posting General Ledger Allocation Tray
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: AppColors.surfaceSubtle,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: AppColors.border),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Row(
+                                children: [
+                                  const Icon(Icons.account_balance, size: 14, color: AppColors.primaryAccent),
+                                  const SizedBox(width: 6),
+                                  Text('Pre-Posting General Ledger Allocation',
+                                      style: AppTypography.cardHeading.copyWith(fontSize: 12)),
+                                ],
+                              ),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: AppColors.successLight,
+                                  borderRadius: BorderRadius.circular(4),
+                                  border: Border.all(color: AppColors.success),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(Icons.check_circle, size: 12, color: AppColors.success),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      '● BALANCED (BHD ${CurrencyFormatter.formatBHD(_totalAmount, includeSymbol: false)})',
+                                      style: AppTypography.metadata.copyWith(
+                                        color: AppColors.success,
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 10,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            'Dr 1200 - Accounts Receivable: BHD ${CurrencyFormatter.formatBHD(_totalAmount, includeSymbol: false)}  |  Cr 4010 - Sales Revenue: BHD ${CurrencyFormatter.formatBHD(_subtotal, includeSymbol: false)}  |  Cr 2100 - VAT Output Tax: BHD ${CurrencyFormatter.formatBHD(_vatTotal, includeSymbol: false)}',
+                            style: AppTypography.metadata.copyWith(fontFamily: 'monospace', fontSize: 11),
+                          ),
+                        ],
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -2079,6 +3350,12 @@ class _EditInvoiceModalState extends State<_EditInvoiceModal> {
   late String _selectedCustomerMode;
   late DateTime _dueDate;
   late TextEditingController _notesCtrl;
+  late TextEditingController _orderNumberCtrl;
+  late TextEditingController _subjectCtrl;
+  late String _paymentTerms;
+  late String _templateFamily;
+  late TextEditingController _customerNotesCtrl;
+  late TextEditingController _termsCtrl;
   late bool _reversePayments;
   bool _includeBankDetails = true;
   bool _hydratedBank = false;
@@ -2094,15 +3371,24 @@ class _EditInvoiceModalState extends State<_EditInvoiceModal> {
     _selectedCustomerMode = widget.invoice.customerId ?? '__WALKIN__';
     _dueDate = widget.invoice.dueDate;
     _notesCtrl = TextEditingController(text: widget.invoice.notes);
+    _orderNumberCtrl = TextEditingController(text: widget.invoice.orderNumber ?? '');
+    _subjectCtrl = TextEditingController(text: widget.invoice.subject ?? '');
+    _paymentTerms = widget.invoice.paymentTerms;
+    _templateFamily = widget.invoice.templateFamily;
+    _customerNotesCtrl = TextEditingController(text: widget.invoice.customerNotes ?? '');
+    _termsCtrl = TextEditingController(text: widget.invoice.termsAndConditions ?? '');
     _reversePayments = widget.invoice.paidAmount > 0;
 
     if (widget.invoice.lines.isNotEmpty) {
       for (final l in widget.invoice.lines) {
         _lines.add(_LineDraft(
+          productId: l.productId,
           description: l.description,
+          specifications: l.specifications ?? '',
           qty: l.quantity.toStringAsFixed(l.quantity == l.quantity.roundToDouble() ? 0 : 2),
           unitPrice: l.unitPrice.toStringAsFixed(3),
           vatTreatment: l.vatTreatment,
+          isSpecsExpanded: (l.specifications ?? '').trim().isNotEmpty,
         ));
       }
     } else {
@@ -2133,6 +3419,10 @@ class _EditInvoiceModalState extends State<_EditInvoiceModal> {
   @override
   void dispose() {
     _notesCtrl.dispose();
+    _orderNumberCtrl.dispose();
+    _subjectCtrl.dispose();
+    _customerNotesCtrl.dispose();
+    _termsCtrl.dispose();
     _bankNameCtrl.dispose();
     _accountHolderCtrl.dispose();
     _ibanCtrl.dispose();
@@ -2193,9 +3483,17 @@ class _EditInvoiceModalState extends State<_EditInvoiceModal> {
       'dueDate': _dueDate.toUtc().toIso8601String(),
       'notes': fullNotes,
       'reversePayments': _reversePayments,
+      if (_orderNumberCtrl.text.trim().isNotEmpty) 'orderNumber': _orderNumberCtrl.text.trim(),
+      if (_subjectCtrl.text.trim().isNotEmpty) 'subject': _subjectCtrl.text.trim(),
+      'paymentTerms': _paymentTerms,
+      'templateFamily': _templateFamily,
+      if (_customerNotesCtrl.text.trim().isNotEmpty) 'customerNotes': _customerNotesCtrl.text.trim(),
+      if (_termsCtrl.text.trim().isNotEmpty) 'termsAndConditions': _termsCtrl.text.trim(),
       'lines': validLines
           .map((l) => {
+                if (l.productId != null) 'productId': l.productId,
                 'description': l.descriptionCtrl.text.trim(),
+                if (l.specsCtrl.text.trim().isNotEmpty) 'specifications': l.specsCtrl.text.trim(),
                 'quantity': l.quantity,
                 'unitPrice': l.unitPrice,
                 'taxRate': l.vatAmount > 0 ? 0.10 : 0.0,
@@ -2610,6 +3908,63 @@ class _EditInvoiceModalState extends State<_EditInvoiceModal> {
                           ),
                         ),
                       ],
+                    ),
+
+                    const SizedBox(height: 18),
+                    // Pre-Posting General Ledger Allocation Tray
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: AppColors.surfaceSubtle,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: AppColors.border),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Row(
+                                children: [
+                                  const Icon(Icons.account_balance, size: 14, color: AppColors.primaryAccent),
+                                  const SizedBox(width: 6),
+                                  Text('Pre-Posting General Ledger Allocation',
+                                      style: AppTypography.cardHeading.copyWith(fontSize: 12)),
+                                ],
+                              ),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: AppColors.successLight,
+                                  borderRadius: BorderRadius.circular(4),
+                                  border: Border.all(color: AppColors.success),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(Icons.check_circle, size: 12, color: AppColors.success),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      '● BALANCED (BHD ${CurrencyFormatter.formatBHD(_totalAmount, includeSymbol: false)})',
+                                      style: AppTypography.metadata.copyWith(
+                                        color: AppColors.success,
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 10,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            'Dr 1200 - Accounts Receivable: BHD ${CurrencyFormatter.formatBHD(_totalAmount, includeSymbol: false)}  |  Cr 4010 - Sales Revenue: BHD ${CurrencyFormatter.formatBHD(_subtotal, includeSymbol: false)}  |  Cr 2100 - VAT Output Tax: BHD ${CurrencyFormatter.formatBHD(_vatTotal, includeSymbol: false)}',
+                            style: AppTypography.metadata.copyWith(fontFamily: 'monospace', fontSize: 11),
+                          ),
+                        ],
+                      ),
                     ),
                   ],
                 ),

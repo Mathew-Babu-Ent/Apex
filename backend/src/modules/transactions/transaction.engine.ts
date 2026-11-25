@@ -8,6 +8,8 @@ import {
   SaleCreditEventPayload,
   SaleRefundEventPayload,
   ExpenseEventPayload,
+  CreditNoteEventPayload,
+  VendorCreditEventPayload,
 } from './transaction.types.js';
 
 export type TransactionEventMap = {
@@ -15,6 +17,8 @@ export type TransactionEventMap = {
   SALE_CREDIT: SaleCreditEventPayload;
   SALE_REFUND: SaleRefundEventPayload;
   EXPENSE_PAYMENT: ExpenseEventPayload;
+  CREDIT_NOTE: CreditNoteEventPayload;
+  VENDOR_CREDIT: VendorCreditEventPayload;
 };
 
 export class TransactionEngine {

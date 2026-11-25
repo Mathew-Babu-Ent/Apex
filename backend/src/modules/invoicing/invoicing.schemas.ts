@@ -6,6 +6,7 @@ export const customerCategorySchema = z.enum(['CUSTOMER', 'CORPORATE', 'TAB']);
 export const invoiceLineSchema = z.object({
   productId: z.string().uuid().optional(),
   description: z.string().min(2, 'Description must be at least 2 characters'),
+  specifications: z.string().trim().max(4000).optional().nullable(),
   quantity: z.number().positive('Quantity must be greater than zero'),
   unitPrice: z.number().min(0, 'Unit price cannot be negative'),
   taxRate: z.number().min(0).max(1).default(0.10), // 10% Bahrain standard VAT
@@ -26,6 +27,13 @@ export const createInvoiceSchema = z.object({
   inlineCustomer: inlineCustomerSchema.optional(),
   saleId: z.string().uuid().optional(),
   dueDate: z.string().refine((v) => !isNaN(Date.parse(v)), 'Invalid date or datetime format'),
+  orderNumber: z.string().trim().max(100).optional().nullable(),
+  subject: z.string().trim().max(250).optional().nullable(),
+  paymentTerms: z.string().trim().max(100).optional().nullable(),
+  templateFamily: z.string().trim().max(100).optional().nullable(),
+  isTaxInclusive: z.boolean().optional(),
+  customerNotes: z.string().trim().max(2000).optional().nullable(),
+  termsAndConditions: z.string().trim().max(4000).optional().nullable(),
   lines: z.array(invoiceLineSchema).min(1, 'Invoice must have at least one line item'),
   notes: z.string().optional(),
 });
@@ -41,6 +49,13 @@ export type CancelInvoiceInput = z.infer<typeof cancelInvoiceSchema>;
 export const updateInvoiceSchema = z.object({
   customerId: z.string().uuid().optional().nullable(),
   dueDate: z.string().refine((v) => !isNaN(Date.parse(v)), 'Invalid date or datetime format').optional(),
+  orderNumber: z.string().trim().max(100).optional().nullable(),
+  subject: z.string().trim().max(250).optional().nullable(),
+  paymentTerms: z.string().trim().max(100).optional().nullable(),
+  templateFamily: z.string().trim().max(100).optional().nullable(),
+  isTaxInclusive: z.boolean().optional(),
+  customerNotes: z.string().trim().max(2000).optional().nullable(),
+  termsAndConditions: z.string().trim().max(4000).optional().nullable(),
   lines: z.array(invoiceLineSchema).min(1, 'Invoice must have at least one line item').optional(),
   notes: z.string().optional(),
   reversePayments: z.boolean().optional().default(false),

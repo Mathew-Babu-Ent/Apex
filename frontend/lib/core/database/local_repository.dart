@@ -194,6 +194,7 @@ class LocalRepository {
           'tax_amount': inv.taxAmount,
           'total_amount': inv.totalAmount,
           'paid_amount': inv.paidAmount,
+          'credited_amount': inv.creditedAmount,
           'status': inv.status,
           'notes': inv.notes,
           'is_read_only': inv.isReadOnlyEntry ? 1 : 0,
@@ -233,6 +234,7 @@ class LocalRepository {
         taxAmount: (r['tax_amount'] as num?)?.toDouble() ?? 0.0,
         totalAmount: (r['total_amount'] as num?)?.toDouble() ?? 0.0,
         paidAmount: (r['paid_amount'] as num?)?.toDouble() ?? 0.0,
+        creditedAmount: (r['credited_amount'] as num?)?.toDouble() ?? 0.0,
         status: r['status'] as String? ?? 'Issued',
         notes: r['notes'] as String? ?? '',
         isReadOnlyEntry: (r['is_read_only'] as int?) == 1,
@@ -423,6 +425,7 @@ class LocalRepository {
           'tax_amount': p.taxAmount,
           'total_amount': p.totalAmount,
           'paid_amount': p.paidAmount,
+          'credited_amount': p.creditedAmount,
           'status': p.status,
           'notes': p.notes,
           'created_at': DateTime.now().toIso8601String(),
@@ -457,6 +460,7 @@ class LocalRepository {
         taxAmount: (r['tax_amount'] as num?)?.toDouble() ?? 0.0,
         totalAmount: (r['total_amount'] as num?)?.toDouble() ?? 0.0,
         paidAmount: (r['paid_amount'] as num?)?.toDouble() ?? 0.0,
+        creditedAmount: (r['credited_amount'] as num?)?.toDouble() ?? 0.0,
         status: r['status'] as String? ?? 'ISSUED',
         paymentSource: 'CASH',
         category: 'Stock',
@@ -663,5 +667,445 @@ class LocalRepository {
     final count = ((res.first['count'] as num?)?.toInt() ?? 0) + 1;
     final year = DateTime.now().year;
     return 'INV-$registerPrefix-$year-${count.toString().padLeft(4, '0')}';
+  }
+
+  // =========================================================================
+  // CREDIT NOTES & VENDOR CREDITS (Phase 2 SQLite Snapshot Cache)
+  // =========================================================================
+
+  static Future<void> saveCreditNotes(List<CreditNoteModel> notes, String companyId) async {
+    if (!LocalDatabase.isInitialized || notes.isEmpty) return;
+    final db = LocalDatabase.instance;
+    final batch = db.batch();
+
+    for (final cn in notes) {
+      batch.insert(
+        'local_credit_notes',
+        {
+          'id': cn.id,
+          'company_id': companyId,
+          'credit_note_number': cn.creditNoteNumber,
+          'invoice_id': cn.invoiceId,
+          'invoice_number': cn.invoiceNumber,
+          'customer_id': cn.customerId,
+          'customer_name': cn.customerName,
+          'issue_date': cn.issueDate.toIso8601String(),
+          'reason': cn.reason,
+          'notes': cn.notes,
+          'template_family': cn.templateFamily,
+          'subtotal': cn.subtotal,
+          'tax_amount': cn.taxAmount,
+          'total_amount': cn.totalAmount,
+          'applied_amount': cn.appliedAmount,
+          'restock_items': cn.restockItems ? 1 : 0,
+          'status': cn.status,
+          'items_json': jsonEncode(cn.items.map((i) => i.toJson()).toList()),
+          'created_at': cn.createdAt.toIso8601String(),
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  static Future<List<CreditNoteModel>> loadCreditNotes(String companyId) async {
+    if (!LocalDatabase.isInitialized) return [];
+    final db = LocalDatabase.instance;
+    final rows = await db.query(
+      'local_credit_notes',
+      where: 'company_id = ?',
+      whereArgs: [companyId],
+      orderBy: 'created_at DESC',
+    );
+
+    return rows.map((r) {
+      List<CreditNoteItemModel> items = [];
+      try {
+        final decoded = jsonDecode(r['items_json'] as String? ?? '[]');
+        if (decoded is List) {
+          items = decoded.whereType<Map<String, dynamic>>().map(CreditNoteItemModel.fromJson).toList();
+        }
+      } catch (_) {}
+
+      return CreditNoteModel(
+        id: r['id'] as String,
+        creditNoteNumber: r['credit_note_number'] as String,
+        invoiceId: r['invoice_id'] as String?,
+        invoiceNumber: r['invoice_number'] as String?,
+        customerId: r['customer_id'] as String?,
+        customerName: r['customer_name'] as String? ?? 'Walk-in Customer',
+        issueDate: DateTime.tryParse(r['issue_date'] as String? ?? '') ?? DateTime.now(),
+        reason: r['reason'] as String?,
+        notes: r['notes'] as String?,
+        templateFamily: r['template_family'] as String? ?? 'APEX_MODERN',
+        subtotal: (r['subtotal'] as num?)?.toDouble() ?? 0.0,
+        taxAmount: (r['tax_amount'] as num?)?.toDouble() ?? 0.0,
+        totalAmount: (r['total_amount'] as num?)?.toDouble() ?? 0.0,
+        appliedAmount: (r['applied_amount'] as num?)?.toDouble() ?? 0.0,
+        restockItems: (r['restock_items'] as int?) == 1,
+        status: r['status'] as String? ?? 'ISSUED',
+        items: items,
+        createdAt: DateTime.tryParse(r['created_at'] as String? ?? '') ?? DateTime.now(),
+      );
+    }).toList();
+  }
+
+  static Future<void> saveVendorCredits(List<VendorCreditModel> credits, String companyId) async {
+    if (!LocalDatabase.isInitialized || credits.isEmpty) return;
+    final db = LocalDatabase.instance;
+    final batch = db.batch();
+
+    for (final vc in credits) {
+      batch.insert(
+        'local_vendor_credits',
+        {
+          'id': vc.id,
+          'company_id': companyId,
+          'credit_number': vc.creditNumber,
+          'bill_id': vc.billId,
+          'bill_number': vc.billNumber,
+          'supplier_id': vc.supplierId,
+          'supplier_name': vc.supplierName,
+          'issue_date': vc.issueDate.toIso8601String(),
+          'reason': vc.reason,
+          'notes': vc.notes,
+          'subtotal': vc.subtotal,
+          'tax_amount': vc.taxAmount,
+          'total_amount': vc.totalAmount,
+          'applied_amount': vc.appliedAmount,
+          'reduce_stock': vc.reduceStock ? 1 : 0,
+          'status': vc.status,
+          'items_json': jsonEncode(vc.items.map((i) => i.toJson()).toList()),
+          'created_at': vc.createdAt.toIso8601String(),
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  static Future<List<VendorCreditModel>> loadVendorCredits(String companyId) async {
+    if (!LocalDatabase.isInitialized) return [];
+    final db = LocalDatabase.instance;
+    final rows = await db.query(
+      'local_vendor_credits',
+      where: 'company_id = ?',
+      whereArgs: [companyId],
+      orderBy: 'created_at DESC',
+    );
+
+    return rows.map((r) {
+      List<VendorCreditItemModel> items = [];
+      try {
+        final decoded = jsonDecode(r['items_json'] as String? ?? '[]');
+        if (decoded is List) {
+          items = decoded.whereType<Map<String, dynamic>>().map(VendorCreditItemModel.fromJson).toList();
+        }
+      } catch (_) {}
+
+      return VendorCreditModel(
+        id: r['id'] as String,
+        creditNumber: r['credit_number'] as String,
+        billId: r['bill_id'] as String?,
+        billNumber: r['bill_number'] as String?,
+        supplierId: r['supplier_id'] as String? ?? '',
+        supplierName: r['supplier_name'] as String? ?? 'Supplier',
+        issueDate: DateTime.tryParse(r['issue_date'] as String? ?? '') ?? DateTime.now(),
+        reason: r['reason'] as String?,
+        notes: r['notes'] as String?,
+        subtotal: (r['subtotal'] as num?)?.toDouble() ?? 0.0,
+        taxAmount: (r['tax_amount'] as num?)?.toDouble() ?? 0.0,
+        totalAmount: (r['total_amount'] as num?)?.toDouble() ?? 0.0,
+        appliedAmount: (r['applied_amount'] as num?)?.toDouble() ?? 0.0,
+        reduceStock: (r['reduce_stock'] as int?) == 1,
+        status: r['status'] as String? ?? 'OPEN',
+        items: items,
+        createdAt: DateTime.tryParse(r['created_at'] as String? ?? '') ?? DateTime.now(),
+      );
+    }).toList();
+  }
+
+  // =========================================================================
+  // ESTIMATES & PURCHASE ORDERS (Phase 3 SQLite Snapshot Cache)
+  // =========================================================================
+
+  static Future<void> saveEstimates(List<EstimateModel> estimates, String companyId) async {
+    if (!LocalDatabase.isInitialized || estimates.isEmpty) return;
+    final db = LocalDatabase.instance;
+    final batch = db.batch();
+    for (final est in estimates) {
+      batch.insert(
+        'local_estimates',
+        {
+          'id': est.id,
+          'company_id': companyId,
+          'estimate_number': est.estimateNumber,
+          'customer_id': est.customerId,
+          'customer_name': est.customerName,
+          'status': est.status,
+          'json_data': jsonEncode(est.toJson()),
+          'created_at': est.createdAt.toIso8601String(),
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  static Future<List<EstimateModel>> loadEstimates(String companyId) async {
+    if (!LocalDatabase.isInitialized) return [];
+    final db = LocalDatabase.instance;
+    final rows = await db.query(
+      'local_estimates',
+      where: 'company_id = ?',
+      whereArgs: [companyId],
+      orderBy: 'created_at DESC',
+    );
+    return rows.map((r) {
+      try {
+        final decoded = jsonDecode(r['json_data'] as String? ?? '{}');
+        if (decoded is Map<String, dynamic>) {
+          return EstimateModel.fromJson(decoded);
+        }
+      } catch (_) {}
+      return EstimateModel(
+        id: r['id'] as String,
+        estimateNumber: r['estimate_number'] as String? ?? '',
+        customerId: r['customer_id'] as String?,
+        customerName: r['customer_name'] as String? ?? 'Walk-in Customer',
+        issueDate: DateTime.now(),
+        expiryDate: DateTime.now(),
+        subtotal: 0,
+        taxAmount: 0,
+        totalAmount: 0,
+        status: r['status'] as String? ?? 'DRAFT',
+      );
+    }).toList();
+  }
+
+  static Future<void> savePurchaseOrders(List<PurchaseOrderModel> orders, String companyId) async {
+    if (!LocalDatabase.isInitialized || orders.isEmpty) return;
+    final db = LocalDatabase.instance;
+    final batch = db.batch();
+    for (final po in orders) {
+      batch.insert(
+        'local_purchase_orders',
+        {
+          'id': po.id,
+          'company_id': companyId,
+          'po_number': po.poNumber,
+          'supplier_id': po.supplierId,
+          'supplier_name': po.supplierName,
+          'status': po.status,
+          'json_data': jsonEncode(po.toJson()),
+          'created_at': po.createdAt.toIso8601String(),
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  static Future<List<PurchaseOrderModel>> loadPurchaseOrders(String companyId) async {
+    if (!LocalDatabase.isInitialized) return [];
+    final db = LocalDatabase.instance;
+    final rows = await db.query(
+      'local_purchase_orders',
+      where: 'company_id = ?',
+      whereArgs: [companyId],
+      orderBy: 'created_at DESC',
+    );
+    return rows.map((r) {
+      try {
+        final decoded = jsonDecode(r['json_data'] as String? ?? '{}');
+        if (decoded is Map<String, dynamic>) {
+          return PurchaseOrderModel.fromJson(decoded);
+        }
+      } catch (_) {}
+      return PurchaseOrderModel(
+        id: r['id'] as String,
+        poNumber: r['po_number'] as String? ?? '',
+        supplierId: r['supplier_id'] as String? ?? '',
+        supplierName: r['supplier_name'] as String? ?? 'Supplier',
+        orderDate: DateTime.now(),
+        subtotal: 0,
+        taxAmount: 0,
+        totalAmount: 0,
+        status: r['status'] as String? ?? 'DRAFT',
+      );
+    }).toList();
+  }
+
+  // =========================================================================
+  // VOUCHERS (RV/PV) & DELIVERY NOTES (Phase 4 SQLite Snapshot Cache)
+  // =========================================================================
+
+  static Future<void> saveReceiptVouchers(List<ReceiptVoucherModel> items, String companyId) async {
+    if (!LocalDatabase.isInitialized || items.isEmpty) return;
+    final db = LocalDatabase.instance;
+    final batch = db.batch();
+    for (final v in items) {
+      batch.insert(
+        'local_receipt_vouchers',
+        {
+          'id': v.id,
+          'company_id': companyId,
+          'voucher_number': v.voucherNumber,
+          'json_data': jsonEncode(v.toJson()),
+          'created_at': v.createdAt.toIso8601String(),
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  static Future<List<ReceiptVoucherModel>> loadReceiptVouchers(String companyId) async {
+    if (!LocalDatabase.isInitialized) return [];
+    final db = LocalDatabase.instance;
+    final rows = await db.query(
+      'local_receipt_vouchers',
+      where: 'company_id = ?',
+      whereArgs: [companyId],
+      orderBy: 'created_at DESC',
+    );
+    return rows
+        .map((r) {
+          try {
+            final d = jsonDecode(r['json_data'] as String? ?? '{}');
+            if (d is Map<String, dynamic>) return ReceiptVoucherModel.fromJson(d);
+          } catch (_) {}
+          return null;
+        })
+        .whereType<ReceiptVoucherModel>()
+        .toList();
+  }
+
+  static Future<void> savePaymentVouchers(List<PaymentVoucherModel> items, String companyId) async {
+    if (!LocalDatabase.isInitialized || items.isEmpty) return;
+    final db = LocalDatabase.instance;
+    final batch = db.batch();
+    for (final v in items) {
+      batch.insert(
+        'local_payment_vouchers',
+        {
+          'id': v.id,
+          'company_id': companyId,
+          'voucher_number': v.voucherNumber,
+          'json_data': jsonEncode(v.toJson()),
+          'created_at': v.createdAt.toIso8601String(),
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  static Future<List<PaymentVoucherModel>> loadPaymentVouchers(String companyId) async {
+    if (!LocalDatabase.isInitialized) return [];
+    final db = LocalDatabase.instance;
+    final rows = await db.query(
+      'local_payment_vouchers',
+      where: 'company_id = ?',
+      whereArgs: [companyId],
+      orderBy: 'created_at DESC',
+    );
+    return rows
+        .map((r) {
+          try {
+            final d = jsonDecode(r['json_data'] as String? ?? '{}');
+            if (d is Map<String, dynamic>) return PaymentVoucherModel.fromJson(d);
+          } catch (_) {}
+          return null;
+        })
+        .whereType<PaymentVoucherModel>()
+        .toList();
+  }
+
+  static Future<void> saveDeliveryNotes(List<DeliveryNoteModel> items, String companyId) async {
+    if (!LocalDatabase.isInitialized || items.isEmpty) return;
+    final db = LocalDatabase.instance;
+    final batch = db.batch();
+    for (final dn in items) {
+      batch.insert(
+        'local_delivery_notes',
+        {
+          'id': dn.id,
+          'company_id': companyId,
+          'dn_number': dn.dnNumber,
+          'json_data': jsonEncode(dn.toJson()),
+          'created_at': dn.createdAt.toIso8601String(),
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  static Future<List<DeliveryNoteModel>> loadDeliveryNotes(String companyId) async {
+    if (!LocalDatabase.isInitialized) return [];
+    final db = LocalDatabase.instance;
+    final rows = await db.query(
+      'local_delivery_notes',
+      where: 'company_id = ?',
+      whereArgs: [companyId],
+      orderBy: 'created_at DESC',
+    );
+    return rows
+        .map((r) {
+          try {
+            final d = jsonDecode(r['json_data'] as String? ?? '{}');
+            if (d is Map<String, dynamic>) return DeliveryNoteModel.fromJson(d);
+          } catch (_) {}
+          return null;
+        })
+        .whereType<DeliveryNoteModel>()
+        .toList();
+  }
+
+  // =========================================================================
+  // BANK RECONCILIATION ENGINE (Phase 5 SQLite Snapshot Cache)
+  // =========================================================================
+
+  static Future<void> saveBankReconciliations(List<BankReconciliationModel> items, String companyId) async {
+    if (!LocalDatabase.isInitialized || items.isEmpty) return;
+    final db = LocalDatabase.instance;
+    final batch = db.batch();
+    for (final rec in items) {
+      batch.insert(
+        'local_bank_reconciliations',
+        {
+          'id': rec.id,
+          'company_id': companyId,
+          'reconciliation_number': rec.reconciliationNumber,
+          'status': rec.status,
+          'json_data': jsonEncode(rec.toJson()),
+          'created_at': rec.createdAt.toIso8601String(),
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  static Future<List<BankReconciliationModel>> loadBankReconciliations(String companyId) async {
+    if (!LocalDatabase.isInitialized) return [];
+    final db = LocalDatabase.instance;
+    final rows = await db.query(
+      'local_bank_reconciliations',
+      where: 'company_id = ?',
+      whereArgs: [companyId],
+      orderBy: 'created_at DESC',
+    );
+    return rows
+        .map((r) {
+          try {
+            final d = jsonDecode(r['json_data'] as String? ?? '{}');
+            if (d is Map<String, dynamic>) return BankReconciliationModel.fromJson(d);
+          } catch (_) {}
+          return null;
+        })
+        .whereType<BankReconciliationModel>()
+        .toList();
   }
 }

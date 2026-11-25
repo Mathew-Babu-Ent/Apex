@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
 import '../../core/models/apex_models.dart';
 import '../../core/services/apex_scope.dart';
 import '../../core/theme/app_colors.dart';
@@ -10,6 +11,9 @@ import '../../core/widgets/app_card.dart';
 import '../../core/widgets/app_table_pagination.dart';
 import '../../core/widgets/stat_card.dart';
 import '../../core/widgets/status_badge.dart';
+import 'vendor_credits_widgets.dart';
+import 'purchase_orders_widgets.dart';
+import 'payment_vouchers_widgets.dart';
 
 /// Purchases & Vendor Bills Page:
 /// Logs expenses into the expense ledger.
@@ -22,6 +26,7 @@ class PurchasesScreen extends StatefulWidget {
 }
 
 class _PurchasesScreenState extends State<PurchasesScreen> {
+  String _activeTab = 'BILLS'; // BILLS | PURCHASE_ORDERS | VENDOR_CREDITS | PAYMENT_VOUCHERS
   String _searchQuery = '';
   String _selectedStatus = 'All';
   String _selectedPaymentSource = 'All';
@@ -43,6 +48,14 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
+  }
+
+  void _openCreateVendorCreditDialog({PurchaseBillModel? sourceBill}) {
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => CreateVendorCreditModal(sourceBill: sourceBill),
+    );
   }
 
   void _openCreateBillDialog() {
@@ -388,6 +401,16 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
                                     Text(CurrencyFormatter.formatBHD(bill.totalAmount), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: AppColors.primaryAccent)),
                                   ],
                                 ),
+                                if (bill.creditedAmount > 0) ...[
+                                  const SizedBox(height: 4),
+                                  Row(
+                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      const Text('Vendor Credits Applied:', style: TextStyle(color: AppColors.danger, fontSize: 12)),
+                                      Text('-${CurrencyFormatter.formatBHD(bill.creditedAmount)}', style: const TextStyle(fontWeight: FontWeight.w600, color: AppColors.danger, fontSize: 12)),
+                                    ],
+                                  ),
+                                ],
                               ],
                             ),
                           ),
@@ -416,6 +439,17 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
                   mainAxisAlignment: MainAxisAlignment.end,
                   children: [
                     OutlinedButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+                    if (bill.status != 'Cancelled') ...[
+                      const SizedBox(width: 10),
+                      OutlinedButton.icon(
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          _openCreateVendorCreditDialog(sourceBill: bill);
+                        },
+                        icon: const Icon(Icons.assignment_returned_outlined, size: 16),
+                        label: const Text('Issue Vendor Credit'),
+                      ),
+                    ],
                     const SizedBox(width: 10),
                     ElevatedButton.icon(
                       onPressed: () {
@@ -423,7 +457,7 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
                         _openEditBillDialog(bill);
                       },
                       icon: const Icon(Icons.edit, size: 16),
-                      label: const Text('Edit Bill'),
+                      label: const Text('Record Payment'),
                     ),
                   ],
                 ),
@@ -431,6 +465,32 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  void _openCreatePoDialog() {
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => CreatePurchaseOrderModal(
+        onPoCreated: () => setState(() {
+          _activeTab = 'PURCHASE_ORDERS';
+          _currentPage = 1;
+        }),
+      ),
+    );
+  }
+
+  void _openCreatePvDialog() {
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => CreatePaymentVoucherModal(
+        onCreated: () => setState(() {
+          _activeTab = 'PAYMENT_VOUCHERS';
+          _currentPage = 1;
+        }),
       ),
     );
   }
@@ -468,37 +528,168 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
           // Header
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Purchases & Payables', style: AppTypography.pageHeading),
-                  const SizedBox(height: 4),
-                  Text('Incoming supplier bills and trade disbursements linked directly into the expense ledger.', style: AppTypography.bodySecondary),
-                ],
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Purchases & Payables', style: AppTypography.pageHeading),
+                    const SizedBox(height: 4),
+                    Text('Incoming supplier bills and trade disbursements linked directly into the expense ledger.', style: AppTypography.bodySecondary),
+                  ],
+                ),
               ),
-              Row(
-                mainAxisSize: MainAxisSize.min,
+              const SizedBox(width: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   IconButton(
                     onPressed: _isLoading ? null : _refreshData,
                     icon: _isLoading
                         ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
                         : const Icon(Icons.refresh, size: 20),
-                    tooltip: 'Refresh Purchases',
+                    tooltip: 'Refresh Purchases & Vendor Credits',
                   ),
-                  const SizedBox(width: 8),
-                  ElevatedButton.icon(
-                    onPressed: _openCreateBillDialog,
-                    icon: const Icon(Icons.add, size: 18),
-                    label: const Text('Record Purchase Bill'),
-                  ),
+                  if (_activeTab == 'PURCHASE_ORDERS')
+                    ElevatedButton.icon(
+                      onPressed: _openCreatePoDialog,
+                      icon: const Icon(Icons.shopping_cart_checkout_outlined, size: 18),
+                      label: const Text('Create Purchase Order'),
+                    )
+                  else if (_activeTab == 'PAYMENT_VOUCHERS')
+                    ElevatedButton.icon(
+                      onPressed: _openCreatePvDialog,
+                      icon: const Icon(Icons.payments_outlined, size: 18),
+                      label: const Text('Issue Payment Voucher'),
+                    )
+                  else if (_activeTab == 'VENDOR_CREDITS')
+                    ElevatedButton.icon(
+                      onPressed: () => _openCreateVendorCreditDialog(),
+                      icon: const Icon(Icons.assignment_returned_outlined, size: 18),
+                      label: const Text('Record Vendor Credit'),
+                    )
+                  else ...[
+                    OutlinedButton.icon(
+                      onPressed: _openCreatePoDialog,
+                      icon: const Icon(Icons.shopping_cart_checkout_outlined, size: 16),
+                      label: const Text('New PO'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () => _openCreateVendorCreditDialog(),
+                      icon: const Icon(Icons.assignment_returned_outlined, size: 16),
+                      label: const Text('Vendor Credit'),
+                    ),
+                    ElevatedButton.icon(
+                      onPressed: _openCreateBillDialog,
+                      icon: const Icon(Icons.add, size: 18),
+                      label: const Text('Record Purchase Bill'),
+                    ),
+                  ],
                 ],
               ),
             ],
           ),
 
-          const SizedBox(height: 24),
+          const SizedBox(height: 16),
+
+          // Sub-View Switcher Tabs: Purchase Bills | Purchase Orders | Vendor Credits | Payment Vouchers
+          Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            children: [
+              ChoiceChip(
+                label: Text(
+                  'Purchase Bills (${store.purchaseBills.length})',
+                  style: TextStyle(
+                    color: _activeTab == 'BILLS' ? Colors.white : AppColors.primaryText,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                selected: _activeTab == 'BILLS',
+                selectedColor: AppColors.primaryAccent,
+                backgroundColor: AppColors.surface,
+                onSelected: (_) => setState(() {
+                  _activeTab = 'BILLS';
+                  _currentPage = 1;
+                }),
+              ),
+              ChoiceChip(
+                label: Text(
+                  'Purchase Orders (${store.purchaseOrders.length})',
+                  style: TextStyle(
+                    color: _activeTab == 'PURCHASE_ORDERS' ? Colors.white : AppColors.primaryText,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                selected: _activeTab == 'PURCHASE_ORDERS',
+                selectedColor: AppColors.primaryAccent,
+                backgroundColor: AppColors.surface,
+                onSelected: (_) => setState(() {
+                  _activeTab = 'PURCHASE_ORDERS';
+                  _currentPage = 1;
+                }),
+              ),
+              ChoiceChip(
+                label: Text(
+                  'Vendor Credits (${store.vendorCredits.length})',
+                  style: TextStyle(
+                    color: _activeTab == 'VENDOR_CREDITS' ? Colors.white : AppColors.primaryText,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                selected: _activeTab == 'VENDOR_CREDITS',
+                selectedColor: AppColors.primaryAccent,
+                backgroundColor: AppColors.surface,
+                onSelected: (_) => setState(() {
+                  _activeTab = 'VENDOR_CREDITS';
+                  _currentPage = 1;
+                }),
+              ),
+              ChoiceChip(
+                label: Text(
+                  'Payment Vouchers (${store.paymentVouchers.length})',
+                  style: TextStyle(
+                    color: _activeTab == 'PAYMENT_VOUCHERS' ? Colors.white : AppColors.primaryText,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                selected: _activeTab == 'PAYMENT_VOUCHERS',
+                selectedColor: AppColors.primaryAccent,
+                backgroundColor: AppColors.surface,
+                onSelected: (_) => setState(() {
+                  _activeTab = 'PAYMENT_VOUCHERS';
+                  _currentPage = 1;
+                }),
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 20),
+
+          if (_activeTab == 'PURCHASE_ORDERS') ...[
+            PurchaseOrdersSection(
+              purchaseOrders: store.purchaseOrders,
+              searchQuery: _searchQuery,
+              onSearchChanged: (val) => setState(() => _searchQuery = val),
+              onCreatePo: _openCreatePoDialog,
+              onConvertedToBill: () => setState(() {
+                _activeTab = 'BILLS';
+                _currentPage = 1;
+              }),
+            ),
+          ] else if (_activeTab == 'PAYMENT_VOUCHERS') ...[
+            PaymentVouchersSection(
+              vouchers: store.paymentVouchers,
+              searchQuery: _searchQuery,
+              onSearchChanged: (val) => setState(() => _searchQuery = val),
+              onCreateVoucher: _openCreatePvDialog,
+            ),
+          ] else if (_activeTab == 'VENDOR_CREDITS') ...[
+            _buildVendorCreditsSection(store.vendorCredits),
+          ] else ...[
 
           // KPI Overview Cards
           Row(
@@ -716,8 +907,13 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
                                               ),
                                               IconButton(
                                                 icon: const Icon(Icons.edit_outlined, size: 16, color: AppColors.secondaryText),
-                                                tooltip: 'Edit Purchase Bill',
+                                                tooltip: 'Record Bill Payment',
                                                 onPressed: () => _openEditBillDialog(bill),
+                                              ),
+                                              IconButton(
+                                                icon: const Icon(Icons.assignment_returned_outlined, size: 16, color: AppColors.primaryAccent),
+                                                tooltip: 'Issue Vendor Credit',
+                                                onPressed: () => _openCreateVendorCreditDialog(sourceBill: bill),
                                               ),
                                               IconButton(
                                                 icon: const Icon(Icons.delete_outline, size: 16, color: AppColors.danger),
@@ -750,8 +946,224 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
                     ],
                   ),
           ),
+          ],
         ],
       ),
+    );
+  }
+
+  Widget _buildVendorCreditsSection(List<VendorCreditModel> allCredits) {
+    final q = _searchQuery.trim().toLowerCase();
+    final filtered = allCredits.where((vc) {
+      if (q.isEmpty) return true;
+      return vc.creditNumber.toLowerCase().contains(q) ||
+          vc.supplierName.toLowerCase().contains(q) ||
+          (vc.billNumber ?? '').toLowerCase().contains(q) ||
+          (vc.reason ?? '').toLowerCase().contains(q);
+    }).toList();
+
+    final double totalCredits = filtered.where((c) => c.status != 'VOID').fold(0.0, (s, c) => s + c.totalAmount);
+    final double openCredit = filtered.where((c) => c.status != 'VOID').fold(0.0, (s, c) => s + c.remainingCredit);
+    final double appliedCredit = filtered.where((c) => c.status != 'VOID').fold(0.0, (s, c) => s + c.appliedAmount);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: StatCard(
+                title: 'Total Vendor Credits',
+                amount: totalCredits,
+                comparisonPeriod: '${filtered.length} credit notes recorded',
+                icon: Icons.assignment_returned_outlined,
+              ),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: StatCard(
+                title: 'Open Available Credit',
+                amount: openCredit,
+                comparisonPeriod: 'Ready to offset future bills or refund',
+                icon: Icons.account_balance_wallet_outlined,
+              ),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: StatCard(
+                title: 'Applied / Refunded',
+                amount: appliedCredit,
+                comparisonPeriod: 'Settled against Accounts Payable',
+                icon: Icons.check_circle_outline,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 20),
+        AppCard(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          child: TextField(
+            onChanged: (val) => setState(() => _searchQuery = val),
+            decoration: const InputDecoration(
+              hintText: 'Search vendor credit #, supplier, linked bill #, or reason...',
+              prefixIcon: Icon(Icons.search, size: 20, color: AppColors.secondaryText),
+              contentPadding: EdgeInsets.symmetric(vertical: 10),
+            ),
+          ),
+        ),
+        const SizedBox(height: 20),
+        AppCard(
+          padding: EdgeInsets.zero,
+          child: filtered.isEmpty
+              ? Padding(
+                  padding: const EdgeInsets.all(40),
+                  child: Center(
+                    child: Column(
+                      children: [
+                        Icon(Icons.assignment_returned_outlined, size: 48, color: AppColors.mutedText.withValues(alpha: 0.5)),
+                        const SizedBox(height: 12),
+                        Text('No supplier vendor credits recorded yet', style: AppTypography.cardHeading),
+                      ],
+                    ),
+                  ),
+                )
+              : Table(
+                  columnWidths: const {
+                    0: FlexColumnWidth(1.5),
+                    1: FlexColumnWidth(1.5),
+                    2: FlexColumnWidth(2.2),
+                    3: FlexColumnWidth(1.2),
+                    4: FlexColumnWidth(2.2),
+                    5: FlexColumnWidth(1.3),
+                    6: FlexColumnWidth(1.3),
+                    7: FlexColumnWidth(1.1),
+                    8: FlexColumnWidth(1.9),
+                  },
+                  children: [
+                    TableRow(
+                      decoration: const BoxDecoration(
+                        color: AppColors.tableHeaderBackground,
+                        border: Border(bottom: BorderSide(color: AppColors.border)),
+                      ),
+                      children: [
+                        Padding(padding: const EdgeInsets.all(12), child: Text('CREDIT #', style: AppTypography.tableHeader)),
+                        Padding(padding: const EdgeInsets.all(12), child: Text('LINKED BILL', style: AppTypography.tableHeader)),
+                        Padding(padding: const EdgeInsets.all(12), child: Text('SUPPLIER', style: AppTypography.tableHeader)),
+                        Padding(padding: const EdgeInsets.all(12), child: Text('DATE', style: AppTypography.tableHeader)),
+                        Padding(padding: const EdgeInsets.all(12), child: Text('REASON', style: AppTypography.tableHeader)),
+                        Padding(padding: const EdgeInsets.all(12), child: Text('TOTAL (BHD)', textAlign: TextAlign.right, style: AppTypography.tableHeader)),
+                        Padding(padding: const EdgeInsets.all(12), child: Text('REMAINING', textAlign: TextAlign.right, style: AppTypography.tableHeader)),
+                        Padding(padding: const EdgeInsets.all(12), child: Text('STATUS', textAlign: TextAlign.center, style: AppTypography.tableHeader)),
+                        Padding(padding: const EdgeInsets.all(12), child: Text('ACTIONS', textAlign: TextAlign.center, style: AppTypography.tableHeader)),
+                      ],
+                    ),
+                    ...filtered.map((vc) {
+                      return TableRow(
+                        decoration: const BoxDecoration(
+                          border: Border(bottom: BorderSide(color: AppColors.borderSubtle)),
+                        ),
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: InkWell(
+                              onTap: () => showVendorCreditDetailsDialog(context, vc),
+                              child: Text(
+                                vc.creditNumber,
+                                style: AppTypography.bodyMedium.copyWith(
+                                  fontFamily: 'monospace',
+                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.primaryAccent,
+                                  decoration: TextDecoration.underline,
+                                ),
+                              ),
+                            ),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Text(vc.billNumber ?? 'Standalone', style: AppTypography.metadata.copyWith(fontFamily: 'monospace')),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Text(vc.supplierName, style: AppTypography.bodyMedium, overflow: TextOverflow.ellipsis),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Text(DateFormat('yyyy-MM-dd').format(vc.issueDate), style: AppTypography.metadata),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Text(vc.reason ?? '—', style: AppTypography.metadata, overflow: TextOverflow.ellipsis),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Text(CurrencyFormatter.formatBHD(vc.totalAmount, includeSymbol: false), textAlign: TextAlign.right, style: AppTypography.financialTableAmount),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Text(
+                              CurrencyFormatter.formatBHD(vc.remainingCredit, includeSymbol: false),
+                              textAlign: TextAlign.right,
+                              style: AppTypography.financialTableAmount.copyWith(
+                                color: vc.remainingCredit > 0.001 ? AppColors.primaryAccent : AppColors.mutedText,
+                              ),
+                            ),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Center(child: StatusBadge.fromStatus(vc.displayStatus)),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.all(6),
+                            child: Wrap(
+                              alignment: WrapAlignment.center,
+                              spacing: 2,
+                              runSpacing: 2,
+                              children: [
+                                IconButton(
+                                  visualDensity: VisualDensity.compact,
+                                  padding: EdgeInsets.zero,
+                                  constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                  icon: const Icon(Icons.visibility_outlined, size: 16, color: AppColors.secondaryText),
+                                  tooltip: 'View Details',
+                                  onPressed: () => showVendorCreditDetailsDialog(context, vc),
+                                ),
+                                if (vc.status != 'VOID' && vc.remainingCredit > 0.001) ...[
+                                  IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                    icon: const Icon(Icons.link, size: 16, color: AppColors.primaryAccent),
+                                    tooltip: 'Apply to Bill',
+                                    onPressed: () => showApplyVendorCreditDialog(context, vc),
+                                  ),
+                                  IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                    icon: const Icon(Icons.payments_outlined, size: 16, color: AppColors.success),
+                                    tooltip: 'Record Cash/Bank Refund',
+                                    onPressed: () => showRefundVendorCreditDialog(context, vc),
+                                  ),
+                                ],
+                                if (vc.status != 'VOID' && vc.appliedAmount <= 0.001)
+                                  IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                    icon: const Icon(Icons.block, size: 16, color: AppColors.danger),
+                                    tooltip: 'Void Vendor Credit',
+                                    onPressed: () => showVoidVendorCreditDialog(context, vc),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      );
+                    }),
+                  ],
+                ),
+        ),
+      ],
     );
   }
 }

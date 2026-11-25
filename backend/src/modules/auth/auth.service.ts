@@ -171,7 +171,20 @@ export class AuthService {
 
       // 7. Batch-initialize Document Sequences
       await tx.documentSequence.createMany({
-        data: ['INVOICE', 'RECEIPT', 'JOURNAL_ENTRY', 'PURCHASE_BILL'].map((docType) => ({
+        data: [
+          'INVOICE',
+          'RECEIPT',
+          'JOURNAL_ENTRY',
+          'PURCHASE_BILL',
+          'CREDIT_NOTE',
+          'VENDOR_CREDIT',
+          'ESTIMATE',
+          'PURCHASE_ORDER',
+          'RECEIPT_VOUCHER',
+          'PAYMENT_VOUCHER',
+          'DELIVERY_NOTE',
+          'BANK_RECONCILIATION',
+        ].map((docType) => ({
           companyId: company.id,
           docType,
           year: currentYear,
@@ -243,6 +256,18 @@ export class AuthService {
 
     const isMatch = await bcrypt.compare(input.password, user.passwordHash);
     if (!isMatch) {
+      if (user.memberships.length > 0) {
+        await rawPrisma.auditLog.create({
+          data: {
+            companyId: user.memberships[0].companyId,
+            userId: user.id,
+            action: 'LOGIN_FAILED',
+            entityType: 'User',
+            entityId: user.id,
+            newState: { reason: 'INVALID_PASSWORD' },
+          },
+        }).catch(() => {});
+      }
       throw new UnauthorizedError('Invalid email or password.');
     }
 
@@ -253,6 +278,18 @@ export class AuthService {
       }
       const isTotpValid = authenticator.check(input.totpCode, user.mfaSecret);
       if (!isTotpValid) {
+        if (user.memberships.length > 0) {
+          await rawPrisma.auditLog.create({
+            data: {
+              companyId: user.memberships[0].companyId,
+              userId: user.id,
+              action: 'MFA_VERIFICATION_FAILED',
+              entityType: 'User',
+              entityId: user.id,
+              newState: { reason: 'INVALID_TOTP' },
+            },
+          }).catch(() => {});
+        }
         throw new UnauthorizedError('Invalid two-factor authentication code.');
       }
     }
@@ -282,7 +319,13 @@ export class AuthService {
       };
     }
 
-    // Verify membership status & JIT Expiration
+    // Verify company status, membership status & JIT Expiration
+    if (targetMembership.company.status === 'SUSPENDED' || targetMembership.company.status === 'CANCELLED') {
+      throw new ForbiddenError(
+        `Company workspace ${targetMembership.company.name} is ${targetMembership.company.status.toLowerCase()}. Please contact Apex support.`
+      );
+    }
+
     if (targetMembership.status !== 'ACTIVE') {
       throw new ForbiddenError(`Company membership is ${targetMembership.status.toLowerCase()}. Access denied.`);
     }
@@ -311,6 +354,7 @@ export class AuthService {
         email: user.email,
         fullName: user.fullName,
         isMfaEnabled: user.isMfaEnabled,
+        tosAcceptedVersion: user.tosAcceptedVersion,
       },
       company: {
         id: targetMembership.company.id,
@@ -462,6 +506,18 @@ export class AuthService {
         ...(input.invoiceSettings !== undefined ? { invoiceSettings: input.invoiceSettings } : {}),
       },
     });
+
+    await rawPrisma.auditLog.create({
+      data: {
+        companyId,
+        action: 'COMPANY_SETTINGS_UPDATED',
+        entityType: 'Company',
+        entityId: companyId,
+        newState: {
+          updatedFields: Object.keys(input),
+        },
+      },
+    }).catch(() => {});
 
     return { company };
   }
