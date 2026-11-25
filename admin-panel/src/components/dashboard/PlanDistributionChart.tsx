@@ -1,5 +1,5 @@
 import React from 'react';
-import { useAdmin } from '../../context/AdminContext';
+import { useAdmin } from '../../context/adminContextShared';
 import { formatBHD } from '../../utils/formatters';
 
 export const PlanDistributionChart: React.FC = () => {

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Rocket, Clock, CheckCircle2, Ban, RefreshCw } from 'lucide-react';
-import { useAdmin } from '../../context/AdminContext';
+import { useAdmin } from '../../context/adminContextShared';
 import { ReleaseSeverity } from '../../types/release';
 
 export const ReleasesView: React.FC = () => {

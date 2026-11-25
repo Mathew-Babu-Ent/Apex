@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { X, ArrowRight } from 'lucide-react';
-import { useAdmin } from '../../context/AdminContext';
+import { useAdmin } from '../../context/adminContextShared';
 import { Coupon } from '../../types/coupon';
 
 interface CreateCouponModalProps {

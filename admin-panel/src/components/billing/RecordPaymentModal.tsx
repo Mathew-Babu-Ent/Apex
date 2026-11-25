@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { X, CheckCircle2 } from 'lucide-react';
-import { useAdmin } from '../../context/AdminContext';
+import { useAdmin } from '../../context/adminContextShared';
 import { SaaSInvoice } from '../../types/invoice';
 import { formatBHD } from '../../utils/formatters';
 
@@ -13,7 +13,7 @@ export const RecordPaymentModal: React.FC<RecordPaymentModalProps> = ({ invoice,
   const { markInvoicePaid } = useAdmin();
 
   const [method, setMethod] = useState<SaaSInvoice['paymentMethod']>('BENEFIT_PAY');
-  const [reference, setReference] = useState(`BEN-${Math.floor(10000000 + Math.random() * 90000000)}`);
+  const [reference, setReference] = useState(() => `BEN-${Math.floor(10000000 + Math.random() * 90000000)}`);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();

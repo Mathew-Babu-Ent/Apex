@@ -8,7 +8,7 @@ import {
   AlertCircle,
   Building2,
 } from 'lucide-react';
-import { useAdmin } from '../../context/AdminContext';
+import { useAdmin } from '../../context/adminContextShared';
 import { MetricCard } from './MetricCard';
 import { RevenueChart } from './RevenueChart';
 import { PlanDistributionChart } from './PlanDistributionChart';

@@ -1,12 +1,13 @@
 import React, { useState } from 'react';
 import { Plus, Clock } from 'lucide-react';
-import { useAdmin } from '../../context/AdminContext';
+import { useAdmin } from '../../context/adminContextShared';
 import { formatBHD, formatDate } from '../../utils/formatters';
 import { CreateCouponModal } from './CreateCouponModal';
 
 export const CouponsView: React.FC = () => {
   const { coupons, toggleCoupon } = useAdmin();
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [renderedAtMs] = useState(() => Date.now());
 
   return (
     <div className="space-y-6">
@@ -33,7 +34,7 @@ export const CouponsView: React.FC = () => {
       {/* Coupons Grid */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
         {coupons.map((c) => {
-          const isExpired = new Date(c.validUntil) < new Date();
+          const isExpired = new Date(c.validUntil).getTime() < renderedAtMs;
           return (
             <div
               key={c.id}

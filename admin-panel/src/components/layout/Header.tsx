@@ -7,7 +7,7 @@ import {
   Megaphone,
   LogOut,
 } from 'lucide-react';
-import { useAdmin } from '../../context/AdminContext';
+import { useAdmin } from '../../context/adminContextShared';
 
 interface HeaderProps {
   onOpenAddTenant?: () => void;

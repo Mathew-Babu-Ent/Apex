@@ -1,6 +1,6 @@
 import React from 'react';
 import { CheckCircle2, AlertCircle, Info, AlertTriangle, X } from 'lucide-react';
-import { useAdmin, ToastMessage } from '../../context/AdminContext';
+import { useAdmin, ToastMessage } from '../../context/adminContextShared';
 
 export const NotificationToast: React.FC = () => {
   const { toasts, dismissToast } = useAdmin();

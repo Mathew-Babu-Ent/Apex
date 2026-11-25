@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { AdminProvider, useAdmin } from './context/AdminContext';
+import { AdminProvider } from './context/AdminContext';
+import { useAdmin } from './context/adminContextShared';
 import { Sidebar } from './components/layout/Sidebar';
 import { Header } from './components/layout/Header';
 import { NotificationToast } from './components/layout/NotificationToast';

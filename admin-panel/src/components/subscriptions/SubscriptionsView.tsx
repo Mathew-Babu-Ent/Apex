@@ -1,20 +1,7 @@
 import React, { useState } from 'react';
-import {
-  Search,
-  Filter,
-  CreditCard,
-  Calendar,
-  AlertCircle,
-  MoreVertical,
-  ArrowUpDown,
-  Sparkles,
-  Ban,
-  CheckCircle2,
-  Clock,
-  Layers,
-} from 'lucide-react';
-import { useAdmin } from '../../context/AdminContext';
-import { Tenant, SubscriptionStatus } from '../../types/tenant';
+import { Search, Ban, Layers } from 'lucide-react';
+import { useAdmin } from '../../context/adminContextShared';
+import { Tenant } from '../../types/tenant';
 import { formatBHD, formatDate, getStatusBadgeClass } from '../../utils/formatters';
 import { ChangePlanModal } from './ChangePlanModal';
 import { ExtendTrialModal } from './ExtendTrialModal';

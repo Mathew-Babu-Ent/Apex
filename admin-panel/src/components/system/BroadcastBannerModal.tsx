@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { X, Megaphone, ArrowRight } from 'lucide-react';
-import { useAdmin } from '../../context/AdminContext';
+import { useAdmin } from '../../context/adminContextShared';
 import { BroadcastAnnouncement } from '../../types/system';
 
 interface BroadcastBannerModalProps {

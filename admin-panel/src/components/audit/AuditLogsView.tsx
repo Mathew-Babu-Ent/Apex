@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Search, Download } from 'lucide-react';
-import { useAdmin } from '../../context/AdminContext';
+import { useAdmin } from '../../context/adminContextShared';
 import { formatDateTime } from '../../utils/formatters';
 
 export const AuditLogsView: React.FC = () => {

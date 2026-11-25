@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { X, Check, ArrowRight, ShieldCheck, Zap } from 'lucide-react';
-import { useAdmin } from '../../context/AdminContext';
+import { X, Check, ArrowRight, Zap } from 'lucide-react';
+import { useAdmin } from '../../context/adminContextShared';
 import { Tenant, BillingCycle } from '../../types/tenant';
 import { formatBHD } from '../../utils/formatters';
 

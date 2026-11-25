@@ -8,7 +8,7 @@ import {
   Megaphone,
   Radio,
 } from 'lucide-react';
-import { useAdmin } from '../../context/AdminContext';
+import { useAdmin } from '../../context/adminContextShared';
 import { formatDate, formatDateTime, getStatusBadgeClass } from '../../utils/formatters';
 import { BroadcastBannerModal } from './BroadcastBannerModal';
 

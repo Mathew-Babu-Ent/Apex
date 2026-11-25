@@ -8,9 +8,9 @@ import {
   Download,
   Eye,
 } from 'lucide-react';
-import { useAdmin } from '../../context/AdminContext';
+import { useAdmin } from '../../context/adminContextShared';
 import { Tenant } from '../../types/tenant';
-import { formatBHD, formatDate, getStatusBadgeClass } from '../../utils/formatters';
+import { formatBHD, getStatusBadgeClass } from '../../utils/formatters';
 import { TenantDetailDrawer } from './TenantDetailDrawer';
 import { AddTenantModal } from './AddTenantModal';
 import { ChangePlanModal } from '../subscriptions/ChangePlanModal';

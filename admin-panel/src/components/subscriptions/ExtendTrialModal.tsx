@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { X, Calendar, Clock, Plus, ArrowRight } from 'lucide-react';
-import { useAdmin } from '../../context/AdminContext';
+import { X, ArrowRight } from 'lucide-react';
+import { useAdmin } from '../../context/adminContextShared';
 import { Tenant } from '../../types/tenant';
 import { formatDate } from '../../utils/formatters';
 
@@ -13,10 +13,11 @@ export const ExtendTrialModal: React.FC<ExtendTrialModalProps> = ({ tenant, onCl
   const { extendTenantTrial } = useAdmin();
   const [days, setDays] = useState<number>(14);
   const [note, setNote] = useState<string>('Customer testing hardware & barcode scanner setup');
+  const [baseNow] = useState<Date>(() => new Date());
 
   const currentExpiry = tenant.trialExpiresAt
     ? new Date(tenant.trialExpiresAt)
-    : new Date();
+    : baseNow;
   const calculatedExpiry = new Date(currentExpiry.getTime() + days * 24 * 60 * 60 * 1000);
 
   const handleSubmit = (e: React.FormEvent) => {

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { ShieldCheck, Lock, Mail, KeyRound, Server, AlertCircle } from 'lucide-react';
-import { useAdmin } from '../../context/AdminContext';
+import { useAdmin } from '../../context/adminContextShared';
 
 export const AdminLoginView: React.FC = () => {
   const { backendUrl, setBackendUrl, loginAdmin, setApiMode } = useAdmin();

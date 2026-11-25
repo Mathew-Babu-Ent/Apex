@@ -5,7 +5,6 @@ import { Coupon } from '../types/coupon';
 import { SystemHealthMetric, BroadcastAnnouncement, AdminAuditLog } from '../types/system';
 import { SaaSMetrics, RevenueTrendPoint, PlanDistribution } from '../types/analytics';
 
-import { initialTenants } from '../data/mockTenants';
 import { initialPlans } from '../data/mockPlans';
 import { initialInvoices } from '../data/mockInvoices';
 import { initialCoupons } from '../data/mockCoupons';

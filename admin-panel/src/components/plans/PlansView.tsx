@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { Check, Edit, Users, Sparkles, Layers, DollarSign } from 'lucide-react';
-import { useAdmin } from '../../context/AdminContext';
+import { Check, Edit, Users } from 'lucide-react';
+import { useAdmin } from '../../context/adminContextShared';
 import { SubscriptionPlan } from '../../types/subscription';
 import { formatBHD } from '../../utils/formatters';
 import { EditPlanModal } from './EditPlanModal';

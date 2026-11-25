@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { X, ArrowRight } from 'lucide-react';
-import { useAdmin } from '../../context/AdminContext';
+import { useAdmin } from '../../context/adminContextShared';
 import { Tenant, BillingCycle } from '../../types/tenant';
 import { formatBHD } from '../../utils/formatters';
 
@@ -12,15 +12,15 @@ export const AddTenantModal: React.FC<AddTenantModalProps> = ({ onClose }) => {
   const { plans, addTenant } = useAdmin();
 
   const [name, setName] = useState('');
-  const [legalName, setLegalName] = useState('');
+  const [legalName] = useState('');
   const [crNumber, setCrNumber] = useState('');
   const [vatNumber, setVatNumber] = useState('');
   const [businessType, setBusinessType] = useState<Tenant['businessType']>('RETAIL');
   const [contactPerson, setContactPerson] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
-  const [address, setAddress] = useState('Al Seef District, Building 104');
-  const [city, setCity] = useState('Manama');
+  const [address] = useState('Al Seef District, Building 104');
+  const [city] = useState('Manama');
   const [planId, setPlanId] = useState<string>(plans[1]?.id || plans[0]?.id || 'plan_growth');
   const [billingCycle, setBillingCycle] = useState<BillingCycle>('MONTHLY');
   const [startWithTrial, setStartWithTrial] = useState(false);

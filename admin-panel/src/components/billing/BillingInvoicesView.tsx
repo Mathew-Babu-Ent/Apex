@@ -1,13 +1,13 @@
 import React, { useState } from 'react';
 import { Search, Eye } from 'lucide-react';
-import { useAdmin } from '../../context/AdminContext';
+import { useAdmin } from '../../context/adminContextShared';
 import { SaaSInvoice } from '../../types/invoice';
 import { formatBHD, formatDate, getStatusBadgeClass } from '../../utils/formatters';
 import { InvoiceDetailModal } from './InvoiceDetailModal';
 import { RecordPaymentModal } from './RecordPaymentModal';
 
 export const BillingInvoicesView: React.FC = () => {
-  const { invoices, showToast } = useAdmin();
+  const { invoices } = useAdmin();
 
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');

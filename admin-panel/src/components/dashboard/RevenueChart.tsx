@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { TrendingUp, DollarSign, Calendar } from 'lucide-react';
-import { useAdmin } from '../../context/AdminContext';
+import { TrendingUp } from 'lucide-react';
+import { useAdmin } from '../../context/adminContextShared';
 import { formatBHD } from '../../utils/formatters';
 
 export const RevenueChart: React.FC = () => {

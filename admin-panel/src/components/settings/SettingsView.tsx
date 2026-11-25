@@ -8,7 +8,7 @@ import {
   ShieldCheck,
   KeyRound,
 } from 'lucide-react';
-import { useAdmin } from '../../context/AdminContext';
+import { useAdmin } from '../../context/adminContextShared';
 import { ApiService } from '../../services/apiService';
 
 export const SettingsView: React.FC = () => {
@@ -34,7 +34,7 @@ export const SettingsView: React.FC = () => {
   const [crNumber, setCrNumber] = useState('CR-94812-1');
   const [vatNumber, setVatNumber] = useState('200018492000003');
   const [vatRate, setVatRate] = useState(10);
-  const [currency, setCurrency] = useState('BHD (Bahraini Dinar - 3 Decimals)');
+  const [currency] = useState('BHD (Bahraini Dinar - 3 Decimals)');
   const [mfaCurrentCode, setMfaCurrentCode] = useState('');
   const [mfaVerifyCode, setMfaVerifyCode] = useState('');
   const [mfaSetupData, setMfaSetupData] = useState<{ secret: string; qrCodeUrl: string } | null>(null);

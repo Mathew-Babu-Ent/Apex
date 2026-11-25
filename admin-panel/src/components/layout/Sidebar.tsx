@@ -12,7 +12,7 @@ import {
   Sparkles,
   Rocket,
 } from 'lucide-react';
-import { useAdmin, NavigationTab } from '../../context/AdminContext';
+import { useAdmin, NavigationTab } from '../../context/adminContextShared';
 
 interface NavItem {
   id: NavigationTab;

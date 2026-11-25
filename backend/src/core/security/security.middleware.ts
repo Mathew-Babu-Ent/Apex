@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import { FastifyReply, FastifyRequest } from 'fastify';
+import { Redis } from 'ioredis';
 import { rawPrisma } from '../database/prisma.client.js';
 import {
   AppError,
@@ -421,8 +422,49 @@ interface RateBucket {
   resetAt: number;
 }
 
+export interface RateLimitRedisClient {
+  eval(script: string, numkeys: number, ...args: (string | number)[]): Promise<unknown>;
+  quit(): Promise<unknown>;
+}
+
 const rateLimitStore = new Map<string, RateBucket>();
 const MAX_RATE_LIMIT_BUCKETS = 10_000;
+let sharedRateLimitRedis: RateLimitRedisClient | null = null;
+let sharedRateLimitRedisUrl: string | null = null;
+
+const REDIS_RATE_LIMIT_LUA = `
+local count = redis.call('INCR', KEYS[1])
+if count == 1 then
+  redis.call('PEXPIRE', KEYS[1], ARGV[1])
+end
+local ttl = redis.call('PTTL', KEYS[1])
+if ttl < 0 then
+  redis.call('PEXPIRE', KEYS[1], ARGV[1])
+  ttl = tonumber(ARGV[1])
+end
+return { count, ttl }
+`;
+
+function resolveRateLimitRedis(): RateLimitRedisClient | null {
+  const redisUrl = process.env.REDIS_URL?.trim();
+  if (!redisUrl) return null;
+
+  if (sharedRateLimitRedis && sharedRateLimitRedisUrl === redisUrl) {
+    return sharedRateLimitRedis;
+  }
+
+  const client = new Redis(redisUrl, {
+    lazyConnect: true,
+    maxRetriesPerRequest: 1,
+    enableOfflineQueue: false,
+  });
+  client.on('error', () => {
+    // Non-fatal: rate limiter falls back to bounded local store on transient Redis errors.
+  });
+  sharedRateLimitRedis = client;
+  sharedRateLimitRedisUrl = redisUrl;
+  return sharedRateLimitRedis;
+}
 
 /**
  * Reset in-memory rate limit buckets (intended for unit/integration tests).
@@ -432,15 +474,61 @@ export function clearRateLimitStore(): void {
 }
 
 /**
- * Fixed-window IP rate limiter factory for sensitive endpoints (login, invites, admin).
- * Protects against credential stuffing and brute-force attacks (STRIDE: Spoofing / DoS).
+ * Gracefully close the shared Redis rate-limiter connection during server shutdown.
+ */
+export async function closeRateLimitRedis(): Promise<void> {
+  if (sharedRateLimitRedis) {
+    try {
+      await sharedRateLimitRedis.quit();
+    } catch {
+      // Ignore shutdown close errors
+    }
+    sharedRateLimitRedis = null;
+    sharedRateLimitRedisUrl = null;
+  }
+}
+
+/**
+ * Fixed-window IP rate limiter factory for sensitive endpoints (login, invites, admin, sync).
+ * Uses atomic Redis Lua counters when REDIS_URL is configured (or an injected client in tests),
+ * with automatic fallback to an in-memory bounded bucket map (STRIDE: Spoofing / DoS).
  */
 export function createRateLimiter(options: {
   keyPrefix: string;
   maxRequests: number;
   windowMs: number;
+  redisClient?: RateLimitRedisClient | null;
 }) {
   return async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    const clientIp = request.ip || 'unknown';
+    const key = `apex:rl:${options.keyPrefix}:${clientIp}`;
+    const redis = options.redisClient !== undefined ? options.redisClient : resolveRateLimitRedis();
+
+    if (redis) {
+      try {
+        const res = (await redis.eval(REDIS_RATE_LIMIT_LUA, 1, key, options.windowMs)) as [
+          number | string,
+          number | string,
+        ];
+        const count = Number(res?.[0] ?? 0);
+        const ttlMs = Math.max(1000, Number(res?.[1] ?? options.windowMs));
+        if (count > options.maxRequests) {
+          const retryAfterSec = Math.max(1, Math.ceil(ttlMs / 1000));
+          reply.header('Retry-After', String(retryAfterSec));
+          throw new AppError(
+            'Too many requests. Please wait before trying again.',
+            429,
+            'RATE_LIMIT_EXCEEDED',
+            { retryAfterSeconds: retryAfterSec }
+          );
+        }
+        return;
+      } catch (err) {
+        if (err instanceof AppError) throw err;
+        // Fall back seamlessly to local bounded bucket on Redis error/timeout
+      }
+    }
+
     const now = Date.now();
 
     if (rateLimitStore.size > MAX_RATE_LIMIT_BUCKETS) {
@@ -454,8 +542,6 @@ export function createRateLimiter(options: {
       }
     }
 
-    const clientIp = request.ip || 'unknown';
-    const key = `${options.keyPrefix}:${clientIp}`;
     const existing = rateLimitStore.get(key);
 
     if (!existing || existing.resetAt <= now) {

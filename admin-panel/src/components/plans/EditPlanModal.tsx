@@ -1,8 +1,7 @@
 import React, { useState } from 'react';
 import { X, ArrowRight } from 'lucide-react';
-import { useAdmin } from '../../context/AdminContext';
+import { useAdmin } from '../../context/adminContextShared';
 import { SubscriptionPlan } from '../../types/subscription';
-import { formatBHD } from '../../utils/formatters';
 
 interface EditPlanModalProps {
   plan: SubscriptionPlan;

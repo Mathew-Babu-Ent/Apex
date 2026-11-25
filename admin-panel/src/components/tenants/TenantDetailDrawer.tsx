@@ -7,9 +7,9 @@ import {
   Monitor,
   ExternalLink,
 } from 'lucide-react';
-import { useAdmin } from '../../context/AdminContext';
+import { useAdmin } from '../../context/adminContextShared';
 import { Tenant } from '../../types/tenant';
-import { formatBHD, formatDate, formatDateTime, getStatusBadgeClass } from '../../utils/formatters';
+import { formatBHD, formatDate, getStatusBadgeClass } from '../../utils/formatters';
 
 interface TenantDetailDrawerProps {
   tenant: Tenant;
