@@ -8,6 +8,7 @@ import '../../../core/utils/currency_formatter.dart';
 import 'dart:math' as math;
 import '../../../core/widgets/app_card.dart';
 import '../../../core/widgets/app_table_pagination.dart';
+import '../../../core/widgets/date_range_filter_button.dart';
 import '../../../core/widgets/status_badge.dart';
 
 /// Customer Directory, Categories (Customers / Corporates / Tabs), & Credit Tab Ledger:
@@ -26,6 +27,7 @@ class CustomersScreen extends StatefulWidget {
 class _CustomersScreenState extends State<CustomersScreen> with SingleTickerProviderStateMixin {
   late TabController _tabController;
   String _searchQuery = '';
+  DateTimeRange? _dateRange;
   String _selectedCategoryFilter = 'ALL'; // ALL | CUSTOMER | CORPORATE | TAB
   int _dirPage = 1;
   int _dirPageSize = 15;
@@ -713,6 +715,7 @@ class _CustomersScreenState extends State<CustomersScreen> with SingleTickerProv
       if (_selectedCategoryFilter != 'ALL' && c.category != _selectedCategoryFilter) {
         return false;
       }
+      if (!matchesDateRange(c.createdAt, _dateRange)) return false;
       final q = _searchQuery.toLowerCase();
       if (q.isEmpty) return true;
       return c.name.toLowerCase().contains(q) ||
@@ -725,6 +728,7 @@ class _CustomersScreenState extends State<CustomersScreen> with SingleTickerProv
       final isTabOrOpen =
           c.category == 'TAB' || c.receivablesBalance > 0 || c.payablesBalance > 0;
       if (!isTabOrOpen) return false;
+      if (!matchesDateRange(c.createdAt, _dateRange)) return false;
       final q = _searchQuery.toLowerCase();
       return q.isEmpty || c.name.toLowerCase().contains(q) || c.phone.toLowerCase().contains(q);
     }).toList();
@@ -870,16 +874,30 @@ class _CustomersScreenState extends State<CustomersScreen> with SingleTickerProv
                               ),
                           ],
                         ),
-                        SizedBox(
-                          width: 300,
-                          child: TextField(
-                            onChanged: (val) => setState(() { _searchQuery = val; _dirPage = 1; _tabsPage = 1; }),
-                            decoration: const InputDecoration(
-                              hintText: 'Search name, CR, VAT, or phone...',
-                              prefixIcon: Icon(Icons.search, size: 18, color: AppColors.secondaryText),
-                              isDense: true,
+                        Wrap(
+                          spacing: 10,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            SizedBox(
+                              width: 280,
+                              child: TextField(
+                                onChanged: (val) => setState(() { _searchQuery = val; _dirPage = 1; _tabsPage = 1; }),
+                                decoration: const InputDecoration(
+                                  hintText: 'Search name, CR, VAT, or phone...',
+                                  prefixIcon: Icon(Icons.search, size: 18, color: AppColors.secondaryText),
+                                  isDense: true,
+                                ),
+                              ),
                             ),
-                          ),
+                            DateRangeFilterButton(
+                              selectedRange: _dateRange,
+                              onChanged: (range) => setState(() {
+                                _dateRange = range;
+                                _dirPage = 1;
+                                _tabsPage = 1;
+                              }),
+                            ),
+                          ],
                         ),
                       ],
                     ),

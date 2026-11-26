@@ -38,8 +38,19 @@ class _FinancialOverviewScreenState extends State<FinancialOverviewScreen> {
 
   Future<void> _loadReports({bool refreshLedger = true}) async {
     if (_loadingReports) return;
-    setState(() => _loadingReports = true);
     final store = ApexScope.of(context).apexStore;
+
+    // Immediately show local offline financial statements derived from Chart of Accounts
+    // so Financial Overview & Statements render instantaneously without network blocking.
+    if (store.chartOfAccounts.isNotEmpty) {
+      setState(() {
+        _plReport ??= store.buildLocalProfitAndLoss();
+        _bsReport ??= store.buildLocalBalanceSheet();
+        _tbReport ??= store.buildLocalTrialBalance();
+      });
+    }
+
+    setState(() => _loadingReports = true);
     if (refreshLedger) {
       await Future.wait([store.loadAccounting(), store.loadDashboard()]);
     }
@@ -50,9 +61,9 @@ class _FinancialOverviewScreenState extends State<FinancialOverviewScreen> {
     ]);
     if (!mounted) return;
     setState(() {
-      _plReport = results[0]?['report'] as Map<String, dynamic>?;
-      _bsReport = results[1]?['report'] as Map<String, dynamic>?;
-      _tbReport = results[2]?['report'] as Map<String, dynamic>?;
+      _plReport = results[0]?['report'] as Map<String, dynamic>? ?? store.buildLocalProfitAndLoss();
+      _bsReport = results[1]?['report'] as Map<String, dynamic>? ?? store.buildLocalBalanceSheet();
+      _tbReport = results[2]?['report'] as Map<String, dynamic>? ?? store.buildLocalTrialBalance();
       _loadingReports = false;
     });
   }

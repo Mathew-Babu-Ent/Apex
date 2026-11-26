@@ -36,7 +36,16 @@ export const syncRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
       preHandler: [
         syncPullLimiter,
         authenticate,
-        requireAnyPermission('sales.view', 'sales.create', 'inventory.view', 'invoicing.view', 'accounting.accounts.view'),
+        requireAnyPermission(
+          'sales.view',
+          'sales.create',
+          'inventory.view',
+          'invoicing.view',
+          'purchases.view',
+          'expenses.view',
+          'accounting.accounts.view',
+          'accounting.journal.view'
+        ),
       ],
       schema: {
         description: 'Pull incremental changes from cloud to local desktop register',

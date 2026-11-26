@@ -5,6 +5,7 @@ import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_typography.dart';
 import '../../core/utils/currency_formatter.dart';
 import '../../core/widgets/app_card.dart';
+import '../../core/widgets/date_range_filter_button.dart';
 import '../../core/widgets/status_badge.dart';
 import '../../core/sync/data_refresh_notifier.dart';
 import '../../widgets/journal_entry_detail_modal.dart';
@@ -25,6 +26,7 @@ class _JournalEntriesScreenState extends State<JournalEntriesScreen> {
   String _searchQuery = '';
   String _selectedStatus = 'All';
   String _dateFilter = 'ALL';
+  DateTimeRange? _customDateRange;
   bool _refreshing = false;
 
   @override
@@ -332,8 +334,12 @@ class _JournalEntriesScreenState extends State<JournalEntriesScreen> {
           je.sourceTransaction.toLowerCase().contains(_searchQuery.toLowerCase());
       final matchesStatus = _selectedStatus == 'All' ||
           je.status.toLowerCase() == _selectedStatus.toLowerCase();
-      if (filterStart != null && je.date.isBefore(filterStart)) return false;
-      if (filterEnd != null && je.date.isAfter(filterEnd)) return false;
+      if (_customDateRange != null) {
+        if (!matchesDateRange(je.date, _customDateRange)) return false;
+      } else {
+        if (filterStart != null && je.date.isBefore(filterStart)) return false;
+        if (filterEnd != null && je.date.isAfter(filterEnd)) return false;
+      }
       return matchesSearch && matchesStatus;
     }).toList();
 
@@ -412,7 +418,12 @@ class _JournalEntriesScreenState extends State<JournalEntriesScreen> {
                         ),
                       ),
                     ),
-                    const SizedBox(width: 14),
+                    const SizedBox(width: 10),
+                    DateRangeFilterButton(
+                      selectedRange: _customDateRange,
+                      onChanged: (range) => setState(() => _customDateRange = range),
+                    ),
+                    const SizedBox(width: 10),
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 10),
                       decoration: BoxDecoration(color: AppColors.surfaceSubtle, borderRadius: BorderRadius.circular(6), border: Border.all(color: AppColors.border)),

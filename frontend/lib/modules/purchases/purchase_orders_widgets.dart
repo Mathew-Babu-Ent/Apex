@@ -9,6 +9,7 @@ import '../../core/theme/app_typography.dart';
 import '../../core/utils/currency_formatter.dart';
 import '../../core/utils/receipt_pdf_helper.dart';
 import '../../core/widgets/app_card.dart';
+import '../../core/widgets/date_range_filter_button.dart';
 import '../../core/widgets/status_badge.dart';
 
 /// Exports a Purchase Order PDF using the shared PDF template generator.
@@ -697,6 +698,8 @@ class PurchaseOrdersSection extends StatelessWidget {
   final List<PurchaseOrderModel> purchaseOrders;
   final String searchQuery;
   final ValueChanged<String> onSearchChanged;
+  final DateTimeRange? dateRange;
+  final ValueChanged<DateTimeRange?>? onDateRangeChanged;
   final VoidCallback onCreatePo;
   final VoidCallback? onConvertedToBill;
 
@@ -705,6 +708,8 @@ class PurchaseOrdersSection extends StatelessWidget {
     required this.purchaseOrders,
     required this.searchQuery,
     required this.onSearchChanged,
+    this.dateRange,
+    this.onDateRangeChanged,
     required this.onCreatePo,
     this.onConvertedToBill,
   });
@@ -714,6 +719,7 @@ class PurchaseOrdersSection extends StatelessWidget {
     final store = ApexScope.of(context).apexStore;
     final q = searchQuery.trim().toLowerCase();
     final filtered = purchaseOrders.where((po) {
+      if (!matchesDateRange(po.orderDate, dateRange)) return false;
       if (q.isEmpty) return true;
       return po.poNumber.toLowerCase().contains(q) ||
           po.supplierName.toLowerCase().contains(q) ||
@@ -728,12 +734,25 @@ class PurchaseOrdersSection extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        TextField(
-          onChanged: onSearchChanged,
-          decoration: const InputDecoration(
-            hintText: 'Search POs by number, supplier name, notes...',
-            prefixIcon: Icon(Icons.search, size: 20),
-          ),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                onChanged: onSearchChanged,
+                decoration: const InputDecoration(
+                  hintText: 'Search POs by number, supplier name, notes...',
+                  prefixIcon: Icon(Icons.search, size: 20),
+                ),
+              ),
+            ),
+            if (onDateRangeChanged != null) ...[
+              const SizedBox(width: 10),
+              DateRangeFilterButton(
+                selectedRange: dateRange,
+                onChanged: onDateRangeChanged!,
+              ),
+            ],
+          ],
         ),
         const SizedBox(height: 16),
         Row(

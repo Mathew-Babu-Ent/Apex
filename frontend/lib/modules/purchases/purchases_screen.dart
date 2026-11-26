@@ -9,6 +9,7 @@ import '../../core/theme/app_typography.dart';
 import '../../core/utils/currency_formatter.dart';
 import '../../core/widgets/app_card.dart';
 import '../../core/widgets/app_table_pagination.dart';
+import '../../core/widgets/date_range_filter_button.dart';
 import '../../core/widgets/stat_card.dart';
 import '../../core/widgets/status_badge.dart';
 import 'vendor_credits_widgets.dart';
@@ -28,6 +29,7 @@ class PurchasesScreen extends StatefulWidget {
 class _PurchasesScreenState extends State<PurchasesScreen> {
   String _activeTab = 'BILLS'; // BILLS | PURCHASE_ORDERS | VENDOR_CREDITS | PAYMENT_VOUCHERS
   String _searchQuery = '';
+  DateTimeRange? _dateRange;
   String _selectedStatus = 'All';
   String _selectedPaymentSource = 'All';
   int _currentPage = 1;
@@ -511,7 +513,8 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
           b.category.toLowerCase().contains(_searchQuery.toLowerCase());
       final matchesStatus = _selectedStatus == 'All' || b.status == _selectedStatus;
       final matchesSource = _selectedPaymentSource == 'All' || b.paymentSource == _selectedPaymentSource;
-      return matchesSearch && matchesStatus && matchesSource;
+      final matchesDate = matchesDateRange(b.billDate, _dateRange);
+      return matchesSearch && matchesStatus && matchesSource && matchesDate;
     }).toList();
 
     final totalRecords = filteredBills.length;
@@ -674,6 +677,8 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
               purchaseOrders: store.purchaseOrders,
               searchQuery: _searchQuery,
               onSearchChanged: (val) => setState(() => _searchQuery = val),
+              dateRange: _dateRange,
+              onDateRangeChanged: (range) => setState(() => _dateRange = range),
               onCreatePo: _openCreatePoDialog,
               onConvertedToBill: () => setState(() {
                 _activeTab = 'BILLS';
@@ -685,6 +690,8 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
               vouchers: store.paymentVouchers,
               searchQuery: _searchQuery,
               onSearchChanged: (val) => setState(() => _searchQuery = val),
+              dateRange: _dateRange,
+              onDateRangeChanged: (range) => setState(() => _dateRange = range),
               onCreateVoucher: _openCreatePvDialog,
             ),
           ] else if (_activeTab == 'VENDOR_CREDITS') ...[
@@ -741,7 +748,15 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
                     ),
                   ),
                 ),
-                const SizedBox(width: 14),
+                const SizedBox(width: 10),
+                DateRangeFilterButton(
+                  selectedRange: _dateRange,
+                  onChanged: (range) => setState(() {
+                    _dateRange = range;
+                    _currentPage = 1;
+                  }),
+                ),
+                const SizedBox(width: 10),
                 // Status Filter
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -955,6 +970,7 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
   Widget _buildVendorCreditsSection(List<VendorCreditModel> allCredits) {
     final q = _searchQuery.trim().toLowerCase();
     final filtered = allCredits.where((vc) {
+      if (!matchesDateRange(vc.issueDate, _dateRange)) return false;
       if (q.isEmpty) return true;
       return vc.creditNumber.toLowerCase().contains(q) ||
           vc.supplierName.toLowerCase().contains(q) ||
@@ -1002,13 +1018,24 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
         const SizedBox(height: 20),
         AppCard(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          child: TextField(
-            onChanged: (val) => setState(() => _searchQuery = val),
-            decoration: const InputDecoration(
-              hintText: 'Search vendor credit #, supplier, linked bill #, or reason...',
-              prefixIcon: Icon(Icons.search, size: 20, color: AppColors.secondaryText),
-              contentPadding: EdgeInsets.symmetric(vertical: 10),
-            ),
+          child: Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  onChanged: (val) => setState(() => _searchQuery = val),
+                  decoration: const InputDecoration(
+                    hintText: 'Search vendor credit #, supplier, linked bill #, or reason...',
+                    prefixIcon: Icon(Icons.search, size: 20, color: AppColors.secondaryText),
+                    contentPadding: EdgeInsets.symmetric(vertical: 10),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              DateRangeFilterButton(
+                selectedRange: _dateRange,
+                onChanged: (range) => setState(() => _dateRange = range),
+              ),
+            ],
           ),
         ),
         const SizedBox(height: 20),

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../config/app_config.dart';
 import '../services/apex_scope.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
@@ -116,9 +117,9 @@ class _TermsAcceptanceModalState extends State<TermsAcceptanceModal> {
                                     borderRadius: BorderRadius.circular(4),
                                     border: Border.all(color: AppColors.primaryAccent),
                                   ),
-                                  child: const Text(
-                                    'v1.0.0',
-                                    style: TextStyle(
+                                  child: Text(
+                                    'v${AppConfig.defaultAppVersion}',
+                                    style: const TextStyle(
                                       color: Colors.white,
                                       fontSize: 11,
                                       fontWeight: FontWeight.bold,
@@ -263,8 +264,10 @@ class _TermsAcceptanceModalState extends State<TermsAcceptanceModal> {
                         ],
                       ),
                       const SizedBox(height: 14),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.end,
+                      Wrap(
+                        alignment: WrapAlignment.end,
+                        spacing: 12,
+                        runSpacing: 10,
                         children: [
                           OutlinedButton(
                             onPressed: _isSubmitting ? null : _handleDecline,
@@ -275,7 +278,6 @@ class _TermsAcceptanceModalState extends State<TermsAcceptanceModal> {
                             ),
                             child: const Text('Decline & Sign Out'),
                           ),
-                          const SizedBox(width: 12),
                           ElevatedButton(
                             onPressed: (!_hasAgreed || _isSubmitting) ? null : _handleAccept,
                             style: ElevatedButton.styleFrom(

@@ -11,6 +11,7 @@ import '../../core/theme/app_typography.dart';
 import '../../core/utils/currency_formatter.dart';
 import '../../core/widgets/app_card.dart';
 import '../../core/widgets/app_table_pagination.dart';
+import '../../core/widgets/date_range_filter_button.dart';
 import '../../core/widgets/stat_card.dart';
 import '../../core/widgets/status_badge.dart';
 
@@ -27,6 +28,7 @@ class ExpensesScreen extends StatefulWidget {
 class _ExpensesScreenState extends State<ExpensesScreen> with SingleTickerProviderStateMixin {
   late TabController _tabController;
   String _searchQuery = '';
+  DateTimeRange? _dateRange;
   String _selectedCategory = 'All';
   String _selectedSource = 'All';
   int _currentPage = 1;
@@ -313,7 +315,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> with SingleTickerProvid
           e.category.toLowerCase().contains(_searchQuery.toLowerCase());
       final matchesCategory = _selectedCategory == 'All' || e.category.contains(_selectedCategory);
       final matchesSource = _selectedSource == 'All' || e.paymentSource.toLowerCase() == _selectedSource.toLowerCase();
-      return matchesSearch && matchesCategory && matchesSource;
+      final matchesDate = matchesDateRange(e.date, _dateRange);
+      return matchesSearch && matchesCategory && matchesSource && matchesDate;
     }).toList();
 
     final totalRecords = filteredExpenses.length;
@@ -453,7 +456,15 @@ class _ExpensesScreenState extends State<ExpensesScreen> with SingleTickerProvid
                               ),
                             ),
                           ),
-                          const SizedBox(width: 14),
+                          const SizedBox(width: 10),
+                          DateRangeFilterButton(
+                            selectedRange: _dateRange,
+                            onChanged: (range) => setState(() {
+                              _dateRange = range;
+                              _currentPage = 1;
+                            }),
+                          ),
+                          const SizedBox(width: 10),
                           Container(
                             padding: const EdgeInsets.symmetric(horizontal: 10),
                             decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(6), border: Border.all(color: AppColors.border)),

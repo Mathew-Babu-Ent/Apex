@@ -4,7 +4,6 @@ import '../sync/sync_engine.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import '../widgets/update_lock_overlay.dart';
-import '../widgets/terms_of_service_modal.dart';
 import '../../modules/dashboard/dashboard_screen.dart';
 import '../../modules/pos/pos_screen.dart';
 import '../../modules/invoicing/invoicing_screen.dart';
@@ -278,13 +277,10 @@ class _AppShellState extends State<AppShell> {
   Widget build(BuildContext context) {
     final scope = ApexScope.of(context);
     final auth = scope.authService;
-    final needsTermsAcceptance = auth.currentUser != null && !auth.currentUser!.hasAcceptedCurrentTerms;
 
     return Scaffold(
       backgroundColor: AppColors.primaryBackground,
-      body: Stack(
-        children: [
-          Row(
+      body: Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               // Fixed Collapsible Left Sidebar (No top bar; bottom dock)
@@ -377,19 +373,7 @@ class _AppShellState extends State<AppShell> {
           ),
         ],
       ),
-      if (needsTermsAcceptance)
-        Container(
-          color: Colors.black.withValues(alpha: 0.65),
-          alignment: Alignment.center,
-          child: TermsOfServiceModal(
-            onAccepted: () {
-              setState(() {});
-            },
-          ),
-        ),
-    ],
-  ),
-);
+    );
   }
 
   // Sidebar Header: Logo, Notification Bell & Collapse Action (Branch box deleted)

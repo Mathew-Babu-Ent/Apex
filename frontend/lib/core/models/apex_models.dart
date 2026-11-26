@@ -1,5 +1,6 @@
 // Clean domain models matching Apex Fastify + Prisma PostgreSQL API payloads.
 // Completely replaces static demo fixtures with typed JSON parsers and serializers.
+import '../config/app_config.dart';
 
 double _toDouble(dynamic value, [double fallback = 0.0]) {
   if (value == null) return fallback;
@@ -34,7 +35,8 @@ class AuthUserModel {
     this.tosAcceptedVersion,
   });
 
-  bool get hasAcceptedCurrentTerms => tosAcceptedVersion == '1.0.0';
+  bool get hasAcceptedCurrentTerms =>
+      tosAcceptedVersion == AppConfig.defaultAppVersion;
 
   factory AuthUserModel.fromJson(Map<String, dynamic> json) => AuthUserModel(
         id: json['id']?.toString() ?? '',
@@ -382,6 +384,7 @@ class SupplierModel {
   final String? contactPerson;
   final String? email;
   final String? phone;
+  final DateTime createdAt;
 
   SupplierModel({
     required this.id,
@@ -389,7 +392,8 @@ class SupplierModel {
     this.contactPerson,
     this.email,
     this.phone,
-  });
+    DateTime? createdAt,
+  }) : createdAt = createdAt ?? DateTime.now();
 
   factory SupplierModel.fromJson(Map<String, dynamic> json) => SupplierModel(
         id: json['id']?.toString() ?? '',
@@ -397,7 +401,17 @@ class SupplierModel {
         contactPerson: json['contactPerson']?.toString(),
         email: json['email']?.toString(),
         phone: json['phone']?.toString(),
+        createdAt: _toDate(json['createdAt']),
       );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        if (contactPerson != null) 'contactPerson': contactPerson,
+        if (email != null) 'email': email,
+        if (phone != null) 'phone': phone,
+        'createdAt': createdAt.toIso8601String(),
+      };
 }
 
 class CartItemModel {
@@ -935,6 +949,42 @@ class StockMovementModel {
       createdAt: _toDate(json['timestamp'] ?? json['createdAt']),
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'productId': productId,
+        'product': {
+          'id': productId,
+          'name': productName,
+          'sku': productSku,
+        },
+        'productName': productName,
+        'timestamp': date.toIso8601String(),
+        'movementType': type,
+        'quantity': quantity,
+        'costPerUnit': costPerUnit,
+        'totalCost': totalCost,
+        'paymentMethod': paymentMethod,
+        'cashAmount': cashAmount,
+        'bankAmount': bankAmount,
+        'creditAmount': creditAmount,
+        'referenceId': reference,
+        'createdBy': {'fullName': recordedBy},
+        if (supplierId != null) 'supplierId': supplierId,
+        'supplier': {
+          'id': supplierId,
+          'name': supplierName,
+          'contactPerson': supplierContactPerson,
+          'phone': supplierPhone,
+          'email': supplierEmail,
+        },
+        if (journalEntryId != null) 'journalEntryId': journalEntryId,
+        if (journalEntryNumber != null) 'journalEntryNumber': journalEntryNumber,
+        'hasReceipt': hasReceipt,
+        if (receiptPhotoName != null) 'receiptFileName': receiptPhotoName,
+        if (note != null) 'note': note,
+        'createdAt': createdAt.toIso8601String(),
+      };
 }
 
 class PurchaseBillItemModel {
@@ -969,6 +1019,15 @@ class PurchaseBillItemModel {
       taxRate: rawRate > 1.0 ? rawRate / 100.0 : rawRate,
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        if (productId != null) 'productId': productId,
+        'description': description,
+        if (specifications != null) 'specifications': specifications,
+        'quantity': quantity,
+        'unitCost': unitCost,
+        'taxRate': taxRate,
+      };
 }
 
 class PurchaseBillModel {

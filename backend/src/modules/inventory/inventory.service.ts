@@ -465,7 +465,11 @@ export class InventoryService {
   /**
    * Create a new product and, when initialStock > 0, record its stock movement + double-entry journal.
    */
-  static async createProduct(companyId: string, userId: string, input: CreateProductInput) {
+  static async createProduct(
+    companyId: string,
+    userId: string,
+    input: CreateProductInput & { id?: string }
+  ) {
     await this.assertSkuMatchesCompanyFormat(companyId, input.sku, rawPrisma);
     if (input.categoryId) {
       await assertTenantOwned(
@@ -473,6 +477,12 @@ export class InventoryService {
         'Product Category',
         input.categoryId
       );
+    }
+    if (input.id) {
+      const idTaken = await rawPrisma.product.findUnique({ where: { id: input.id } });
+      if (idTaken) {
+        throw new ConflictError('Product ID already exists.');
+      }
     }
     return rawPrisma.$transaction(async (tx) => {
       return this.createProductInTx(tx, companyId, userId, input);
@@ -483,7 +493,7 @@ export class InventoryService {
     tx: Prisma.TransactionClient,
     companyId: string,
     userId: string,
-    input: CreateProductInput
+    input: CreateProductInput & { id?: string }
   ) {
     const normalizedSku = await this.assertSkuMatchesCompanyFormat(companyId, input.sku, tx);
 
@@ -533,6 +543,7 @@ export class InventoryService {
 
     const product = await tx.product.create({
       data: {
+        ...(input.id ? { id: input.id } : {}),
         companyId,
         name: input.name,
         description: input.description || undefined,
@@ -1432,9 +1443,16 @@ export class InventoryService {
     return supplier;
   }
 
-  static async createSupplier(companyId: string, input: CreateSupplierInput) {
+  static async createSupplier(companyId: string, input: CreateSupplierInput & { id?: string }) {
+    if (input.id) {
+      const taken = await rawPrisma.supplier.findUnique({ where: { id: input.id } });
+      if (taken) {
+        throw new ConflictError('Supplier ID already exists.');
+      }
+    }
     return rawPrisma.supplier.create({
       data: {
+        ...(input.id ? { id: input.id } : {}),
         companyId,
         name: input.name,
         contactPerson: input.contactPerson,
@@ -1471,7 +1489,13 @@ export class InventoryService {
   /**
    * Categories Management
    */
-  static async createCategory(companyId: string, input: CreateCategoryInput) {
+  static async createCategory(companyId: string, input: CreateCategoryInput & { id?: string }) {
+    if (input.id) {
+      const taken = await rawPrisma.productCategory.findUnique({ where: { id: input.id } });
+      if (taken) {
+        throw new ConflictError('Category ID already exists.');
+      }
+    }
     const existing = await rawPrisma.productCategory.findFirst({
       where: {
         companyId,
@@ -1492,6 +1516,7 @@ export class InventoryService {
 
     return rawPrisma.productCategory.create({
       data: {
+        ...(input.id ? { id: input.id } : {}),
         companyId,
         name: input.name.trim(),
         parentId: input.parentId,

@@ -7,6 +7,7 @@ import '../../core/theme/app_typography.dart';
 import '../../core/utils/currency_formatter.dart';
 import '../../core/utils/receipt_pdf_helper.dart';
 import '../../core/widgets/app_card.dart';
+import '../../core/widgets/date_range_filter_button.dart';
 import '../../core/widgets/stat_card.dart';
 import '../../core/widgets/status_badge.dart';
 
@@ -28,6 +29,8 @@ class _BankReconciliationTabState extends State<BankReconciliationTab> {
   String? _selectedStatementLineId;
   bool _busy = false;
   String? _statusMessage;
+  String _searchQuery = '';
+  DateTimeRange? _dateRange;
 
   Future<void> _openSession(String id) async {
     setState(() {
@@ -200,12 +203,44 @@ class _BankReconciliationTabState extends State<BankReconciliationTab> {
     final rec = _activeDetail;
 
     if (rec == null) {
+      final q = _searchQuery.trim().toLowerCase();
+      final filteredSessions = sessions.where((s) {
+        if (!matchesDateRange(s.statementDate, _dateRange)) return false;
+        if (q.isEmpty) return true;
+        return s.reconciliationNumber.toLowerCase().contains(q) ||
+            s.bankAccountCode.toLowerCase().contains(q) ||
+            s.bankAccountName.toLowerCase().contains(q) ||
+            s.displayStatus.toLowerCase().contains(q);
+      }).toList();
+
       return AppCard(
-        title: 'Bank Reconciliation Sessions (${sessions.length})',
-        action: ElevatedButton.icon(
-          onPressed: _busy ? null : _openNewReconciliationModal,
-          icon: const Icon(Icons.add, size: 17),
-          label: const Text('New Reconciliation'),
+        title: 'Bank Reconciliation Sessions (${filteredSessions.length})',
+        action: Wrap(
+          spacing: 10,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            SizedBox(
+              width: 220,
+              child: TextField(
+                onChanged: (val) => setState(() => _searchQuery = val),
+                decoration: const InputDecoration(
+                  hintText: 'Search ref # or account...',
+                  prefixIcon: Icon(Icons.search, size: 17),
+                  isDense: true,
+                  contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                ),
+              ),
+            ),
+            DateRangeFilterButton(
+              selectedRange: _dateRange,
+              onChanged: (range) => setState(() => _dateRange = range),
+            ),
+            ElevatedButton.icon(
+              onPressed: _busy ? null : _openNewReconciliationModal,
+              icon: const Icon(Icons.add, size: 17),
+              label: const Text('New Reconciliation'),
+            ),
+          ],
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -214,14 +249,19 @@ class _BankReconciliationTabState extends State<BankReconciliationTab> {
               Text(_statusMessage!, style: AppTypography.metadata.copyWith(color: AppColors.danger)),
               const SizedBox(height: 12),
             ],
-            if (sessions.isEmpty)
+            if (filteredSessions.isEmpty)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 42),
                 child: Column(
                   children: [
                     const Icon(Icons.fact_check_outlined, size: 40, color: AppColors.mutedText),
                     const SizedBox(height: 12),
-                    Text('No bank reconciliation sessions yet.', style: AppTypography.bodyMedium),
+                    Text(
+                      sessions.isEmpty
+                          ? 'No bank reconciliation sessions yet.'
+                          : 'No reconciliation sessions match your search or date range.',
+                      style: AppTypography.bodyMedium,
+                    ),
                     const SizedBox(height: 6),
                     Text(
                       'Import a CSV or OFX bank statement to match statement transactions against Bank Ledger (1020).',
@@ -260,7 +300,7 @@ class _BankReconciliationTabState extends State<BankReconciliationTab> {
                             ),
                         ],
                       ),
-                      ...sessions.map((s) {
+                      ...filteredSessions.map((s) {
                         final isBal = s.difference.abs() < 0.001;
                         return TableRow(
                           decoration: const BoxDecoration(

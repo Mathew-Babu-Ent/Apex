@@ -11,6 +11,7 @@ import '../../core/utils/currency_formatter.dart';
 import '../../core/utils/receipt_pdf_helper.dart';
 import '../../core/widgets/app_card.dart';
 import '../../core/widgets/app_table_pagination.dart';
+import '../../core/widgets/date_range_filter_button.dart';
 import '../../core/widgets/status_badge.dart';
 import '../../core/sync/data_refresh_notifier.dart';
 import '../../widgets/clickable_entity_link.dart';
@@ -36,6 +37,7 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
   String _selectedSmartView = 'All Invoices';
   String _selectedTypeFilter = 'ALL'; // ALL | SALES | PURCHASES | EXPENSES
   String _searchQuery = '';
+  DateTimeRange? _dateRange;
   int _currentPage = 1;
   int _pageSize = 15;
   bool _isLoading = false;
@@ -1563,7 +1565,8 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
           inv.invoiceNumber.toLowerCase().contains(q) ||
           inv.customerName.toLowerCase().contains(q) ||
           inv.notes.toLowerCase().contains(q);
-      return matchesFilter && matchesSmart && matchesSearch;
+      final matchesDate = matchesDateRange(inv.issueDate, _dateRange);
+      return matchesFilter && matchesSmart && matchesSearch && matchesDate;
     }).toList();
 
     final totalRecords = filteredInvoices.length;
@@ -1819,6 +1822,8 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
               estimates: store.estimates,
               searchQuery: _searchQuery,
               onSearchChanged: (val) => setState(() => _searchQuery = val),
+              dateRange: _dateRange,
+              onDateRangeChanged: (range) => setState(() => _dateRange = range),
               onOpenEstimate: (est) => setState(() => _selectedEstimate = est),
               onCreateEstimate: _openCreateEstimateDialog,
               onConvertedToInvoice: (inv) => setState(() {
@@ -1832,6 +1837,8 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
               deliveryNotes: store.deliveryNotes,
               searchQuery: _searchQuery,
               onSearchChanged: (val) => setState(() => _searchQuery = val),
+              dateRange: _dateRange,
+              onDateRangeChanged: (range) => setState(() => _dateRange = range),
               onCreateDeliveryNote: () => _openCreateDeliveryNoteDialog(),
             ),
           ] else if (isReceiptVoucherView) ...[
@@ -1839,6 +1846,8 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
               vouchers: store.receiptVouchers,
               searchQuery: _searchQuery,
               onSearchChanged: (val) => setState(() => _searchQuery = val),
+              dateRange: _dateRange,
+              onDateRangeChanged: (range) => setState(() => _dateRange = range),
               onCreateVoucher: () => _openCreateReceiptVoucherDialog(),
             ),
           ] else if (isCreditNoteView) ...[
@@ -1880,16 +1889,30 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
 
           const SizedBox(height: 14),
 
-          // Search Field
-          TextField(
-            onChanged: (val) => setState(() {
-              _searchQuery = val;
-              _currentPage = 1;
-            }),
-            decoration: const InputDecoration(
-              hintText: 'Search invoices by invoice #, customer name, notes...',
-              prefixIcon: Icon(Icons.search, size: 20),
-            ),
+          // Search Field + Date Range Picker
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  onChanged: (val) => setState(() {
+                    _searchQuery = val;
+                    _currentPage = 1;
+                  }),
+                  decoration: const InputDecoration(
+                    hintText: 'Search invoices by invoice #, customer name, notes...',
+                    prefixIcon: Icon(Icons.search, size: 20),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              DateRangeFilterButton(
+                selectedRange: _dateRange,
+                onChanged: (range) => setState(() {
+                  _dateRange = range;
+                  _currentPage = 1;
+                }),
+              ),
+            ],
           ),
 
           const SizedBox(height: 18),
@@ -2115,6 +2138,7 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
   Widget _buildCreditNotesSection(List<CreditNoteModel> allNotes) {
     final q = _searchQuery.trim().toLowerCase();
     final filtered = allNotes.where((cn) {
+      if (!matchesDateRange(cn.issueDate, _dateRange)) return false;
       if (q.isEmpty) return true;
       return cn.creditNoteNumber.toLowerCase().contains(q) ||
           cn.customerName.toLowerCase().contains(q) ||
@@ -2130,12 +2154,23 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        TextField(
-          onChanged: (val) => setState(() => _searchQuery = val),
-          decoration: const InputDecoration(
-            hintText: 'Search credit notes by CN #, linked invoice #, customer, reason...',
-            prefixIcon: Icon(Icons.search, size: 20),
-          ),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                onChanged: (val) => setState(() => _searchQuery = val),
+                decoration: const InputDecoration(
+                  hintText: 'Search credit notes by CN #, linked invoice #, customer, reason...',
+                  prefixIcon: Icon(Icons.search, size: 20),
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            DateRangeFilterButton(
+              selectedRange: _dateRange,
+              onChanged: (range) => setState(() => _dateRange = range),
+            ),
+          ],
         ),
         const SizedBox(height: 18),
         Row(

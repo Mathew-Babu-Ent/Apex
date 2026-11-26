@@ -8,6 +8,7 @@ import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_typography.dart';
 import '../../core/utils/currency_formatter.dart';
 import '../../core/widgets/app_card.dart';
+import '../../core/widgets/date_range_filter_button.dart';
 import '../../core/widgets/stat_card.dart';
 import '../../core/widgets/status_badge.dart';
 import 'bank_reconciliation_tab.dart';
@@ -28,6 +29,8 @@ class _BankingScreenState extends State<BankingScreen> with SingleTickerProvider
   late TabController _tabController;
   int _activeTabIndex = 0;
   bool _refreshing = false;
+  String _txSearchQuery = '';
+  DateTimeRange? _txDateRange;
 
   @override
   void initState() {
@@ -438,21 +441,58 @@ class _BankingScreenState extends State<BankingScreen> with SingleTickerProvider
               ),
             ),
           ] else if (_activeTabIndex == 1) ...[
-            AppCard(
-              title: 'Liquid Cash & Bank Transactions (${transactions.length})',
-              action: OutlinedButton.icon(
-                onPressed: () => _exportCsv(transactions),
-                icon: const Icon(Icons.file_download_outlined, size: 16),
-                label: const Text('Export CSV'),
-              ),
-              child: transactions.isEmpty
-                  ? Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 42),
-                      child: Center(
-                        child: Text('No Cash or Bank journal movements posted yet.', style: AppTypography.bodySecondary),
+            Builder(builder: (context) {
+              final q = _txSearchQuery.trim().toLowerCase();
+              final filteredTxs = transactions.where((tx) {
+                if (!matchesDateRange(tx.date, _txDateRange)) return false;
+                if (q.isEmpty) return true;
+                return tx.reference.toLowerCase().contains(q) ||
+                    tx.description.toLowerCase().contains(q) ||
+                    tx.account.toLowerCase().contains(q);
+              }).toList();
+
+              return AppCard(
+                title: 'Liquid Cash & Bank Transactions (${filteredTxs.length})',
+                action: Wrap(
+                  spacing: 10,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    SizedBox(
+                      width: 240,
+                      child: TextField(
+                        onChanged: (val) => setState(() => _txSearchQuery = val),
+                        decoration: const InputDecoration(
+                          hintText: 'Search ref, account, note...',
+                          prefixIcon: Icon(Icons.search, size: 17),
+                          isDense: true,
+                          contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        ),
                       ),
-                    )
-                  : SingleChildScrollView(
+                    ),
+                    DateRangeFilterButton(
+                      selectedRange: _txDateRange,
+                      onChanged: (range) => setState(() => _txDateRange = range),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () => _exportCsv(filteredTxs),
+                      icon: const Icon(Icons.file_download_outlined, size: 16),
+                      label: const Text('Export CSV'),
+                    ),
+                  ],
+                ),
+                child: filteredTxs.isEmpty
+                    ? Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 42),
+                        child: Center(
+                          child: Text(
+                            transactions.isEmpty
+                                ? 'No Cash or Bank journal movements posted yet.'
+                                : 'No Cash or Bank movements match your search or date range.',
+                            style: AppTypography.bodySecondary,
+                          ),
+                        ),
+                      )
+                    : SingleChildScrollView(
                       scrollDirection: Axis.horizontal,
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(minWidth: 820),
@@ -479,7 +519,7 @@ class _BankingScreenState extends State<BankingScreen> with SingleTickerProvider
                                 Padding(padding: const EdgeInsets.all(12), child: Text('STATUS', style: AppTypography.tableHeader, textAlign: TextAlign.center)),
                               ],
                             ),
-                            ...transactions.map((tx) {
+                            ...filteredTxs.map((tx) {
                               final isReversed = tx.status.toLowerCase() == 'reversed';
                               return TableRow(
                                 decoration: const BoxDecoration(
@@ -532,7 +572,8 @@ class _BankingScreenState extends State<BankingScreen> with SingleTickerProvider
                         ),
                       ),
                     ),
-            ),
+              );
+            }),
           ] else ...[
             BankReconciliationTab(liquidAccounts: liquidAccounts),
           ],

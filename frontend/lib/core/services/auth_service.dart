@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
+import '../config/app_config.dart';
 import '../models/apex_models.dart';
 import '../network/api_client.dart';
 import 'token_store.dart';
@@ -53,25 +55,43 @@ class AuthService extends ChangeNotifier {
 
     if (savedToken != null && savedToken.isNotEmpty) {
       apiClient.updateToken(savedToken);
+      var hasCachedSession = false;
       if (savedSession != null && savedSession.isNotEmpty) {
         try {
           _hydrateFromMap(jsonDecode(savedSession) as Map<String, dynamic>);
+          hasCachedSession = _currentUser != null && _currentCompany != null;
         } catch (_) {
           await tokenStore.clearAuth();
         }
       }
-      // Validate token live if backend is reachable
-      try {
-        await refreshProfileAndCompany();
-      } on ApiException catch (e) {
-        if (e.statusCode == 401 || e.statusCode == 403) {
-          await logout();
+      if (hasCachedSession) {
+        // Non-blocking background token/profile refresh so cold start never stalls offline
+        unawaited(_refreshSessionInBackground());
+      } else {
+        try {
+          await refreshProfileAndCompany();
+        } on ApiException catch (e) {
+          if (e.statusCode == 401 || e.statusCode == 403) {
+            await logout();
+          }
         }
       }
     }
 
     _isInitialized = true;
     notifyListeners();
+  }
+
+  Future<void> _refreshSessionInBackground() async {
+    try {
+      await refreshProfileAndCompany();
+    } on ApiException catch (e) {
+      if (e.statusCode == 401 || e.statusCode == 403) {
+        await logout();
+      }
+    } catch (_) {
+      // Transient offline / timeout error — keep cached local session active
+    }
   }
 
   Future<void> setBackendUrl(String url) async {
@@ -170,7 +190,10 @@ class AuthService extends ChangeNotifier {
       apiClient.updateToken(token);
       await tokenStore.saveToken(token);
       _hydrateFromMap(res);
-      await refreshProfileAndCompany();
+      await _persistSessionSnapshot();
+      try {
+        await refreshProfileAndCompany();
+      } catch (_) {}
       notifyListeners();
       return (success: true, error: null);
     } on ApiException catch (e) {
@@ -372,7 +395,8 @@ class AuthService extends ChangeNotifier {
   }
 
   Future<Map<String, dynamic>> acceptTerms() async {
-    final res = await apiClient.postJson('/api/v1/legal/terms/accept', {'version': '1.0.0'});
+    final version = AppConfig.defaultAppVersion;
+    final res = await apiClient.postJson('/api/v1/legal/terms/accept', {'version': version});
     if (res['success'] == true) {
       if (_currentUser != null) {
         _currentUser = AuthUserModel(
@@ -380,7 +404,7 @@ class AuthService extends ChangeNotifier {
           email: _currentUser!.email,
           fullName: _currentUser!.fullName,
           isMfaEnabled: _currentUser!.isMfaEnabled,
-          tosAcceptedVersion: '1.0.0',
+          tosAcceptedVersion: version,
         );
         await _persistSessionSnapshot();
       }

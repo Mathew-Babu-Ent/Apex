@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import '../config/app_config.dart';
 import '../services/apex_scope.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
@@ -56,7 +57,7 @@ class _TermsOfServiceModalState extends State<TermsOfServiceModal> {
                         Text('Apex Terms of Service', style: AppTypography.sectionHeading.copyWith(fontSize: 18)),
                         const SizedBox(height: 2),
                         Text(
-                          'Commercial SaaS Agreement • Version 1.0.0 (Bahrain Jurisdiction)',
+                          'Commercial SaaS Agreement • Version ${AppConfig.defaultAppVersion} (Bahrain Jurisdiction)',
                           style: AppTypography.metadata.copyWith(color: AppColors.secondaryText),
                         ),
                       ],
@@ -69,7 +70,7 @@ class _TermsOfServiceModalState extends State<TermsOfServiceModal> {
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: Text(
-                      'v1.0.0',
+                      'v${AppConfig.defaultAppVersion}',
                       style: GoogleFonts.plusJakartaSans(
                         fontSize: 11,
                         fontWeight: FontWeight.bold,

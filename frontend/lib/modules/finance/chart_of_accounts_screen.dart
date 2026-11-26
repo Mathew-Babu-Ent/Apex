@@ -7,6 +7,7 @@ import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_typography.dart';
 import '../../core/utils/currency_formatter.dart';
 import '../../core/widgets/app_card.dart';
+import '../../core/widgets/date_range_filter_button.dart';
 import '../../core/widgets/status_badge.dart';
 
 /// Chart of Accounts Screen adhering to updated V1.1 specifications.
@@ -27,6 +28,7 @@ class _ChartOfAccountsScreenState extends State<ChartOfAccountsScreen> {
   final Set<String> _watchlistAccounts = {'1010', '1020', '1200', '2010', '4010', '5000'};
   String _selectedCategory = 'All';
   String _searchQuery = '';
+  DateTimeRange? _accountDateRange;
   bool _refreshing = false;
 
   (DateTime, DateTime) _getDateRange() {
@@ -758,7 +760,8 @@ class _ChartOfAccountsScreenState extends State<ChartOfAccountsScreen> {
           a.category.toLowerCase() == _selectedCategory.toLowerCase();
       final matchesSearch = a.name.toLowerCase().contains(_searchQuery.toLowerCase()) ||
           a.code.toLowerCase().contains(_searchQuery.toLowerCase());
-      return matchesSmart && matchesCat && matchesSearch;
+      final matchesDate = matchesDateRange(a.createdAt, _accountDateRange);
+      return matchesSmart && matchesCat && matchesSearch && matchesDate;
     }).toList();
 
     return SingleChildScrollView(
@@ -867,6 +870,10 @@ class _ChartOfAccountsScreenState extends State<ChartOfAccountsScreen> {
                       contentPadding: EdgeInsets.symmetric(vertical: 10),
                     ),
                   ),
+                ),
+                DateRangeFilterButton(
+                  selectedRange: _accountDateRange,
+                  onChanged: (range) => setState(() => _accountDateRange = range),
                 ),
                 Wrap(
                   spacing: 6,

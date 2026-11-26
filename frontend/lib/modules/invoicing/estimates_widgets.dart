@@ -9,6 +9,7 @@ import '../../core/theme/app_typography.dart';
 import '../../core/utils/currency_formatter.dart';
 import '../../core/utils/receipt_pdf_helper.dart';
 import '../../core/widgets/app_card.dart';
+import '../../core/widgets/date_range_filter_button.dart';
 import '../../core/widgets/status_badge.dart';
 
 /// Exports an Estimate / Quotation PDF using the shared 5-family template engine.
@@ -939,6 +940,8 @@ class EstimatesSection extends StatelessWidget {
   final List<EstimateModel> estimates;
   final String searchQuery;
   final ValueChanged<String> onSearchChanged;
+  final DateTimeRange? dateRange;
+  final ValueChanged<DateTimeRange?>? onDateRangeChanged;
   final ValueChanged<EstimateModel> onOpenEstimate;
   final VoidCallback onCreateEstimate;
   final void Function(InvoiceModel inv)? onConvertedToInvoice;
@@ -948,6 +951,8 @@ class EstimatesSection extends StatelessWidget {
     required this.estimates,
     required this.searchQuery,
     required this.onSearchChanged,
+    this.dateRange,
+    this.onDateRangeChanged,
     required this.onOpenEstimate,
     required this.onCreateEstimate,
     this.onConvertedToInvoice,
@@ -957,6 +962,7 @@ class EstimatesSection extends StatelessWidget {
   Widget build(BuildContext context) {
     final q = searchQuery.trim().toLowerCase();
     final filtered = estimates.where((e) {
+      if (!matchesDateRange(e.issueDate, dateRange)) return false;
       if (q.isEmpty) return true;
       return e.estimateNumber.toLowerCase().contains(q) ||
           e.customerName.toLowerCase().contains(q) ||
@@ -972,12 +978,25 @@ class EstimatesSection extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        TextField(
-          onChanged: onSearchChanged,
-          decoration: const InputDecoration(
-            hintText: 'Search estimates by quote #, customer, subject...',
-            prefixIcon: Icon(Icons.search, size: 20),
-          ),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                onChanged: onSearchChanged,
+                decoration: const InputDecoration(
+                  hintText: 'Search estimates by quote #, customer, subject...',
+                  prefixIcon: Icon(Icons.search, size: 20),
+                ),
+              ),
+            ),
+            if (onDateRangeChanged != null) ...[
+              const SizedBox(width: 10),
+              DateRangeFilterButton(
+                selectedRange: dateRange,
+                onChanged: onDateRangeChanged!,
+              ),
+            ],
+          ],
         ),
         const SizedBox(height: 16),
         Row(

@@ -13,6 +13,7 @@ import '../../core/theme/app_typography.dart';
 import '../../core/utils/currency_formatter.dart';
 import '../../core/widgets/app_card.dart';
 import '../../core/widgets/app_table_pagination.dart';
+import '../../core/widgets/date_range_filter_button.dart';
 
 /// Inventory, Supplier & Stock Valuation Control Screen:
 /// - Single unified "Log Stock Movement" modal (create product inline OR log existing product intake/adjustment).
@@ -30,6 +31,7 @@ class InventoryScreen extends StatefulWidget {
 class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProviderStateMixin {
   late TabController _tabController;
   String _searchQuery = '';
+  DateTimeRange? _dateRange;
   String _selectedCategoryFilter = 'All';
   bool _lowStockOnly = false;
   int _catalogPage = 1;
@@ -1898,6 +1900,7 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
     final filteredProducts = store.products.where((p) {
       if (_lowStockOnly && !p.isLowStock) return false;
       if (_selectedCategoryFilter != 'All' && p.category != _selectedCategoryFilter) return false;
+      if (!matchesDateRange(p.createdAt, _dateRange)) return false;
       if (_searchQuery.isNotEmpty) {
         final q = _searchQuery.toLowerCase();
         return p.name.toLowerCase().contains(q) ||
@@ -1910,7 +1913,17 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
     final lowStockCount = store.products.where((p) => p.isLowStock).length;
     final dueRemindersCount = store.products.where((p) => p.isReminderDue).length;
     final totalStockValuation = store.products.fold(0.0, (sum, p) => sum + p.totalValuation);
-    final movements = store.stockMovements;
+    final movements = store.stockMovements.where((m) {
+      if (!matchesDateRange(m.date, _dateRange)) return false;
+      if (_searchQuery.isNotEmpty) {
+        final q = _searchQuery.toLowerCase();
+        return m.productName.toLowerCase().contains(q) ||
+            m.productSku.toLowerCase().contains(q) ||
+            m.reference.toLowerCase().contains(q) ||
+            m.supplierName.toLowerCase().contains(q);
+      }
+      return true;
+    }).toList();
 
     final totalProducts = filteredProducts.length;
     final maxCatalogPage = math.max(1, (totalProducts / _catalogPageSize).ceil());
@@ -2044,6 +2057,15 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                                   isDense: true,
                                 ),
                               ),
+                            ),
+                            const SizedBox(width: 10),
+                            DateRangeFilterButton(
+                              selectedRange: _dateRange,
+                              onChanged: (range) => setState(() {
+                                _dateRange = range;
+                                _catalogPage = 1;
+                                _movementPage = 1;
+                              }),
                             ),
                             const SizedBox(width: 12),
                             SizedBox(
@@ -2301,13 +2323,39 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
+                            Expanded(
+                              child: Row(
+                                children: [
+                                  SizedBox(
+                                    width: 260,
+                                    child: TextField(
+                                      onChanged: (val) => setState(() {
+                                        _searchQuery = val;
+                                        _movementPage = 1;
+                                      }),
+                                      decoration: const InputDecoration(
+                                        hintText: 'Search product, SKU, ref, supplier...',
+                                        prefixIcon: Icon(Icons.search, size: 17),
+                                        isDense: true,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  DateRangeFilterButton(
+                                    selectedRange: _dateRange,
+                                    onChanged: (range) => setState(() {
+                                      _dateRange = range;
+                                      _catalogPage = 1;
+                                      _movementPage = 1;
+                                    }),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 12),
                             Text(
                               'Chronological stock movements synced with Double-Entry Accounting',
                               style: AppTypography.metadata,
-                            ),
-                            Text(
-                              'Use the "Log Stock Movement" button above to record purchases or adjustments.',
-                              style: AppTypography.metadata.copyWith(color: AppColors.primaryAccent),
                             ),
                           ],
                         ),

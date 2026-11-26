@@ -3,15 +3,18 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../database/local_database.dart';
+import '../database/local_repository.dart';
 import '../database/outbox_repository.dart';
+import '../models/apex_models.dart';
 import '../network/api_client.dart';
 
 enum SyncStatus { idle, syncing, offline, error }
 
-/// Background Synchronization Engine for Apex V1.1.0 Offline-First Architecture.
+/// Background Synchronization Engine for Apex v1.2.1 Offline-First Architecture.
 /// Manages asynchronous 2-way syncing between local SQLite and cloud PostgreSQL.
 class SyncEngine extends ChangeNotifier {
   final ApiClient apiClient;
+  VoidCallback? onPullCompleted;
 
   SyncStatus _status = SyncStatus.idle;
   bool _isOnline = true;
@@ -19,17 +22,30 @@ class SyncEngine extends ChangeNotifier {
   DateTime? _lastSyncTime;
   String? _lastError;
   Timer? _syncTimer;
+  Timer? _initialSyncTimer;
+  bool _disposed = false;
   StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
 
-  SyncEngine({required this.apiClient, bool autoStart = false}) {
+  SyncEngine({
+    required this.apiClient,
+    this.onPullCompleted,
+    bool autoStart = false,
+  }) {
     if (autoStart) {
       start();
     }
   }
 
   void start() {
+    if (_disposed) return;
+    _connectivitySub?.cancel();
+    _initialSyncTimer?.cancel();
     _initConnectivityListener();
     _startPeriodicSync();
+    // Kick off non-blocking initial delta sync shortly after workspace opens.
+    _initialSyncTimer = Timer(const Duration(milliseconds: 800), () {
+      if (!_disposed && _syncTimer != null) unawaited(syncNow());
+    });
   }
 
   SyncStatus get status => _status;
@@ -53,8 +69,17 @@ class SyncEngine extends ChangeNotifier {
 
   void _startPeriodicSync() {
     _syncTimer?.cancel();
-    // Non-blocking hourly background cloud backup replication (default: 1 hour)
-    _syncTimer = Timer.periodic(const Duration(hours: 1), (_) => syncNow());
+    // Non-blocking periodic background synchronization every 2 minutes
+    _syncTimer = Timer.periodic(const Duration(minutes: 2), (_) => syncNow());
+  }
+
+  /// Exposed for explicit incremental pulls before background module refreshes.
+  Future<void> pullNow() async {
+    if (_status == SyncStatus.syncing || !LocalDatabase.isInitialized) return;
+    try {
+      await _pullUpdates();
+      onPullCompleted?.call();
+    } catch (_) {}
   }
 
   /// Triggers an immediate 2-way sync cycle.
@@ -126,95 +151,178 @@ class SyncEngine extends ChangeNotifier {
       since = metadataRows.first['value']?.toString();
     }
 
-    final queryParams = since != null ? '?since=$since' : '';
+    final queryParams = since != null && since.isNotEmpty
+        ? '?limit=500&since=${Uri.encodeQueryComponent(since)}'
+        : '?limit=500';
     final response = await apiClient.getJson('/api/v1/sync/pull$queryParams');
 
     final batch = db.batch();
+    String detectedCompanyId = '';
 
-    // Ingest Products
+    // Ingest Products (with description & created_at preserved)
     if (response['products'] is List) {
-        for (final p in (response['products'] as List).whereType<Map<String, dynamic>>()) {
-          batch.insert(
-            'local_products',
-            {
-              'id': p['id']?.toString() ?? '',
-              'company_id': p['companyId']?.toString() ?? '',
-              'sku': p['sku']?.toString() ?? '',
-              'barcode': p['barcode']?.toString(),
-              'name': p['name']?.toString() ?? '',
-              'cost_price': (p['costPrice'] as num?)?.toDouble() ?? 0.0,
-              'selling_price': (p['sellingPrice'] as num?)?.toDouble() ?? 0.0,
-              'stock_quantity': (p['stockQuantity'] as num?)?.toInt() ?? 0,
-              'min_threshold': (p['minThreshold'] as num?)?.toInt() ?? 5,
-              'category_id': p['categoryId']?.toString(),
-              'category_name': p['category'] is Map ? p['category']['name']?.toString() : null,
-              'unit': p['unit']?.toString() ?? 'pcs',
-              'tax_rate': (p['taxRate'] as num?)?.toDouble() ?? 0.10,
-              'updated_at': p['updatedAt']?.toString() ?? DateTime.now().toIso8601String(),
-            },
-            conflictAlgorithm: ConflictAlgorithm.replace,
-          );
-        }
-      }
-
-      // Ingest Categories
-      if (response['categories'] is List) {
-        for (final c in (response['categories'] as List).whereType<Map<String, dynamic>>()) {
-          batch.insert(
-            'local_categories',
-            {
-              'id': c['id']?.toString() ?? '',
-              'company_id': c['companyId']?.toString() ?? '',
-              'name': c['name']?.toString() ?? '',
-              'color_hex': c['colorHex']?.toString(),
-              'updated_at': c['createdAt']?.toString() ?? DateTime.now().toIso8601String(),
-            },
-            conflictAlgorithm: ConflictAlgorithm.replace,
-          );
-        }
-      }
-
-      // Ingest Customers
-      if (response['customers'] is List) {
-        for (final c in (response['customers'] as List).whereType<Map<String, dynamic>>()) {
-          batch.insert(
-            'local_customers',
-            {
-              'id': c['id']?.toString() ?? '',
-              'company_id': c['companyId']?.toString() ?? '',
-              'name': c['name']?.toString() ?? '',
-              'phone': c['phone']?.toString(),
-              'email': c['email']?.toString(),
-              'category': c['category']?.toString() ?? 'REGULAR',
-              'cr_number': c['crNumber']?.toString(),
-              'vat_number': c['vatNumber']?.toString(),
-              'receivables_balance': (c['receivablesBalance'] as num?)?.toDouble() ?? 0.0,
-              'payables_balance': (c['payablesBalance'] as num?)?.toDouble() ?? 0.0,
-              'updated_at': c['createdAt']?.toString() ?? DateTime.now().toIso8601String(),
-            },
-            conflictAlgorithm: ConflictAlgorithm.replace,
-          );
-        }
-      }
-
-      await batch.commit(noResult: true);
-
-      // Record server time as new last_sync_timestamp
-      if (response['serverTime'] != null) {
-        await db.insert(
-          'sync_metadata',
+      for (final p in (response['products'] as List).whereType<Map<String, dynamic>>()) {
+        final cid = p['companyId']?.toString() ?? '';
+        if (detectedCompanyId.isEmpty && cid.isNotEmpty) detectedCompanyId = cid;
+        batch.insert(
+          'local_products',
           {
-            'key': 'last_sync_timestamp',
-            'value': response['serverTime'].toString(),
-            'updated_at': DateTime.now().toIso8601String(),
+            'id': p['id']?.toString() ?? '',
+            'company_id': cid,
+            'sku': p['sku']?.toString() ?? '',
+            'barcode': p['barcode']?.toString(),
+            'name': p['name']?.toString() ?? '',
+            'description': p['description']?.toString(),
+            'cost_price': (p['costPrice'] as num?)?.toDouble() ?? 0.0,
+            'selling_price': (p['sellingPrice'] as num?)?.toDouble() ?? 0.0,
+            'stock_quantity': (p['stockQuantity'] as num?)?.toInt() ?? 0,
+            'min_threshold': (p['minThreshold'] as num?)?.toInt() ?? 5,
+            'category_id': p['categoryId']?.toString(),
+            'category_name': p['category'] is Map ? p['category']['name']?.toString() : null,
+            'unit': p['unit']?.toString() ?? 'pcs',
+            'tax_rate': (p['taxRate'] as num?)?.toDouble() ?? 0.10,
+            'created_at': p['createdAt']?.toString() ?? p['updatedAt']?.toString() ?? DateTime.now().toIso8601String(),
+            'updated_at': p['updatedAt']?.toString() ?? DateTime.now().toIso8601String(),
           },
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
       }
+    }
+
+    // Ingest Categories
+    if (response['categories'] is List) {
+      for (final c in (response['categories'] as List).whereType<Map<String, dynamic>>()) {
+        final cid = c['companyId']?.toString() ?? '';
+        if (detectedCompanyId.isEmpty && cid.isNotEmpty) detectedCompanyId = cid;
+        batch.insert(
+          'local_categories',
+          {
+            'id': c['id']?.toString() ?? '',
+            'company_id': cid,
+            'name': c['name']?.toString() ?? '',
+            'color_hex': c['colorHex']?.toString(),
+            'updated_at': c['createdAt']?.toString() ?? DateTime.now().toIso8601String(),
+          },
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+    }
+
+    // Ingest Suppliers
+    if (response['suppliers'] is List) {
+      for (final s in (response['suppliers'] as List).whereType<Map<String, dynamic>>()) {
+        final cid = s['companyId']?.toString() ?? '';
+        if (detectedCompanyId.isEmpty && cid.isNotEmpty) detectedCompanyId = cid;
+        batch.insert(
+          'local_suppliers',
+          {
+            'id': s['id']?.toString() ?? '',
+            'company_id': cid,
+            'name': s['name']?.toString() ?? '',
+            'contact_person': s['contactPerson']?.toString(),
+            'email': s['email']?.toString(),
+            'phone': s['phone']?.toString(),
+            'created_at': s['createdAt']?.toString() ?? DateTime.now().toIso8601String(),
+          },
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+    }
+
+    // Ingest Customers
+    if (response['customers'] is List) {
+      for (final c in (response['customers'] as List).whereType<Map<String, dynamic>>()) {
+        final cid = c['companyId']?.toString() ?? '';
+        if (detectedCompanyId.isEmpty && cid.isNotEmpty) detectedCompanyId = cid;
+        batch.insert(
+          'local_customers',
+          {
+            'id': c['id']?.toString() ?? '',
+            'company_id': cid,
+            'name': c['name']?.toString() ?? '',
+            'phone': c['phone']?.toString(),
+            'email': c['email']?.toString(),
+            'category': c['category']?.toString() ?? 'REGULAR',
+            'cr_number': c['crNumber']?.toString(),
+            'vat_number': c['vatNumber']?.toString(),
+            'receivables_balance': (c['receivablesBalance'] as num?)?.toDouble() ?? 0.0,
+            'payables_balance': (c['payablesBalance'] as num?)?.toDouble() ?? 0.0,
+            'updated_at': c['createdAt']?.toString() ?? DateTime.now().toIso8601String(),
+          },
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+    }
+
+    await batch.commit(noResult: true);
+
+    // Ingest Accounts (Chart of Accounts with live balances, replacing placeholders)
+    if (response['accounts'] is List) {
+      final rawAccs = (response['accounts'] as List).whereType<Map<String, dynamic>>().toList();
+      if (rawAccs.isNotEmpty) {
+        final cid = rawAccs.first['companyId']?.toString() ?? detectedCompanyId;
+        if (cid.isNotEmpty) {
+          final parsed = rawAccs.map(AccountModel.fromJson).toList();
+          await LocalRepository.saveAccounts(parsed, cid);
+        }
+      }
+    }
+
+    // Ingest Journal Entries
+    if (response['journalEntries'] is List) {
+      final rawJournals = (response['journalEntries'] as List).whereType<Map<String, dynamic>>().toList();
+      if (rawJournals.isNotEmpty) {
+        final cid = rawJournals.first['companyId']?.toString() ?? detectedCompanyId;
+        if (cid.isNotEmpty) {
+          final parsed = rawJournals.map(JournalEntryModel.fromJson).toList();
+          await LocalRepository.saveJournalEntries(parsed, cid);
+        }
+      }
+    }
+
+    // Ingest Expenses
+    if (response['expenses'] is List) {
+      final rawExps = (response['expenses'] as List).whereType<Map<String, dynamic>>().toList();
+      if (rawExps.isNotEmpty) {
+        final cid = rawExps.first['companyId']?.toString() ?? detectedCompanyId;
+        if (cid.isNotEmpty) {
+          final parsed = rawExps.map(ExpenseModel.fromJson).toList();
+          await LocalRepository.saveExpenses(parsed, cid);
+        }
+      }
+    }
+
+    // Ingest Sales
+    if (response['sales'] is List) {
+      final rawSales = (response['sales'] as List).whereType<Map<String, dynamic>>().toList();
+      if (rawSales.isNotEmpty) {
+        final cid = rawSales.first['companyId']?.toString() ?? detectedCompanyId;
+        if (cid.isNotEmpty) {
+          await LocalRepository.saveCloudSales(rawSales, cid);
+        }
+      }
+    }
+
+    // Record server time as new last_sync_timestamp
+    if (response['serverTime'] != null) {
+      await db.insert(
+        'sync_metadata',
+        {
+          'key': 'last_sync_timestamp',
+          'value': response['serverTime'].toString(),
+          'updated_at': DateTime.now().toIso8601String(),
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+
+    onPullCompleted?.call();
   }
 
   @override
   void dispose() {
+    _disposed = true;
+    _initialSyncTimer?.cancel();
     _syncTimer?.cancel();
     _connectivitySub?.cancel();
     super.dispose();

@@ -5,6 +5,7 @@ import '../../../core/services/apex_scope.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/app_card.dart';
+import '../../../core/widgets/date_range_filter_button.dart';
 import '../../../core/widgets/status_badge.dart';
 
 /// Employee & Member Management Screen adhering to Section 15 of the Blueprint.
@@ -21,6 +22,7 @@ class MembersScreen extends StatefulWidget {
 class _MembersScreenState extends State<MembersScreen> {
   String _selectedTab = 'All Members';
   String _searchQuery = '';
+  DateTimeRange? _dateRange;
 
   void _openInviteDialog() {
     final store = ApexScope.of(context).apexStore;
@@ -357,6 +359,7 @@ class _MembersScreenState extends State<MembersScreen> {
       if (_selectedTab == 'Pending' && s != 'PENDING') return false;
       if (_selectedTab == 'Suspended' && s != 'SUSPENDED') return false;
 
+      if (!matchesDateRange(m.joinedDate, _dateRange)) return false;
       final q = _searchQuery.toLowerCase();
       return m.name.toLowerCase().contains(q) || m.email.toLowerCase().contains(q);
     }).toList();
@@ -438,16 +441,26 @@ class _MembersScreenState extends State<MembersScreen> {
                 }).toList(),
               ),
 
-              // Search Input
-              SizedBox(
-                width: 280,
-                child: TextField(
-                  onChanged: (val) => setState(() => _searchQuery = val),
-                  decoration: const InputDecoration(
-                    hintText: 'Search members by name or email...',
-                    prefixIcon: Icon(Icons.search, size: 18, color: AppColors.secondaryText),
+              // Search Input + Joined Date Range Picker
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(
+                    width: 240,
+                    child: TextField(
+                      onChanged: (val) => setState(() => _searchQuery = val),
+                      decoration: const InputDecoration(
+                        hintText: 'Search members by name or email...',
+                        prefixIcon: Icon(Icons.search, size: 18, color: AppColors.secondaryText),
+                      ),
+                    ),
                   ),
-                ),
+                  const SizedBox(width: 8),
+                  DateRangeFilterButton(
+                    selectedRange: _dateRange,
+                    onChanged: (range) => setState(() => _dateRange = range),
+                  ),
+                ],
               ),
             ],
           ),

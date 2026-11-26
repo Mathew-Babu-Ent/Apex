@@ -9,6 +9,7 @@ import '../../core/widgets/app_table_pagination.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_typography.dart';
 import '../../core/widgets/app_card.dart';
+import '../../core/widgets/date_range_filter_button.dart';
 import '../../core/widgets/status_badge.dart';
 
 /// Activity Logs & Audit History Screen adhering to Section 17 of the Blueprint.
@@ -28,6 +29,7 @@ class _ActivityLogsScreenState extends State<ActivityLogsScreen> {
   String _selectedCategory = 'All';
   String _selectedResult = 'All Results';
   String _searchQuery = '';
+  DateTimeRange? _dateRange;
   int _logPage = 1;
   int _logPageSize = 20;
 
@@ -142,8 +144,9 @@ class _ActivityLogsScreenState extends State<ActivityLogsScreen> {
     final actionSet = {'All Actions', ...store.activityLogs.map((l) => l.action)};
 
     final filteredLogs = store.activityLogs.where((log) {
-      // Timeframe check
+      // Timeframe & custom date range check
       if (!_matchesTimeframe(log.timestamp)) return false;
+      if (!matchesDateRange(log.timestamp, _dateRange)) return false;
 
       // Category check
       if (_selectedCategory != 'All' && log.category != _selectedCategory) return false;
@@ -179,6 +182,7 @@ class _ActivityLogsScreenState extends State<ActivityLogsScreen> {
         : filteredLogs.skip(logStart).take(_logPageSize).toList();
 
     final isFiltered = _selectedTimeframe != 'All Time' ||
+        _dateRange != null ||
         _selectedMember != 'All Members' ||
         _selectedAction != 'All Actions' ||
         _selectedCategory != 'All' ||
@@ -319,7 +323,7 @@ class _ActivityLogsScreenState extends State<ActivityLogsScreen> {
                           ),
                         ),
 
-                        // Search Input
+                        // Search Input + Date Range Picker
                         SizedBox(
                           width: 200,
                           child: TextField(
@@ -330,6 +334,13 @@ class _ActivityLogsScreenState extends State<ActivityLogsScreen> {
                               contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                             ),
                           ),
+                        ),
+                        DateRangeFilterButton(
+                          selectedRange: _dateRange,
+                          onChanged: (range) => setState(() {
+                            _dateRange = range;
+                            _logPage = 1;
+                          }),
                         ),
                       ],
                     );

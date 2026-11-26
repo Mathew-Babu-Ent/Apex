@@ -23,6 +23,7 @@ class LocalRepository {
           'sku': p.sku,
           'barcode': p.barcode,
           'name': p.name,
+          'description': p.description,
           'cost_price': p.purchaseCost,
           'selling_price': p.sellingPrice,
           'stock_quantity': p.stockQuantity,
@@ -31,6 +32,7 @@ class LocalRepository {
           'category_name': p.category,
           'unit': p.unit,
           'tax_rate': p.taxRate,
+          'created_at': p.createdAt.toIso8601String(),
           'updated_at': DateTime.now().toIso8601String(),
         },
         conflictAlgorithm: ConflictAlgorithm.replace,
@@ -53,6 +55,7 @@ class LocalRepository {
       return ProductModel(
         id: r['id'] as String,
         name: r['name'] as String,
+        description: r['description']?.toString(),
         sku: r['sku'] as String,
         barcode: r['barcode']?.toString() ?? '',
         category: r['category_name'] as String? ?? 'General',
@@ -63,9 +66,100 @@ class LocalRepository {
         reorderThreshold: (r['min_threshold'] as num?)?.toInt() ?? 5,
         unit: r['unit'] as String? ?? 'pcs',
         taxRate: (r['tax_rate'] as num?)?.toDouble() ?? 0.10,
-        createdAt: DateTime.tryParse(r['updated_at'] as String? ?? '') ?? DateTime.now(),
+        createdAt: DateTime.tryParse(r['created_at'] as String? ?? r['updated_at'] as String? ?? '') ?? DateTime.now(),
       );
     }).toList();
+  }
+
+  // =========================================================================
+  // SUPPLIERS & STOCK MOVEMENTS
+  // =========================================================================
+
+  static Future<void> saveSuppliers(List<SupplierModel> suppliers, String companyId) async {
+    if (!LocalDatabase.isInitialized || suppliers.isEmpty) return;
+    final db = LocalDatabase.instance;
+    final batch = db.batch();
+    for (final s in suppliers) {
+      batch.insert(
+        'local_suppliers',
+        {
+          'id': s.id,
+          'company_id': companyId,
+          'name': s.name,
+          'contact_person': s.contactPerson,
+          'email': s.email,
+          'phone': s.phone,
+          'created_at': s.createdAt.toIso8601String(),
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  static Future<List<SupplierModel>> loadSuppliers(String companyId) async {
+    if (!LocalDatabase.isInitialized) return [];
+    final db = LocalDatabase.instance;
+    final rows = await db.query(
+      'local_suppliers',
+      where: 'company_id = ?',
+      whereArgs: [companyId],
+      orderBy: 'name ASC',
+    );
+    return rows.map((r) {
+      return SupplierModel(
+        id: r['id'] as String,
+        name: r['name'] as String,
+        contactPerson: r['contact_person']?.toString(),
+        email: r['email']?.toString(),
+        phone: r['phone']?.toString(),
+        createdAt: DateTime.tryParse(r['created_at']?.toString() ?? '') ?? DateTime.now(),
+      );
+    }).toList();
+  }
+
+  static Future<void> saveStockMovements(List<StockMovementModel> movements, String companyId) async {
+    if (!LocalDatabase.isInitialized || movements.isEmpty) return;
+    final db = LocalDatabase.instance;
+    final batch = db.batch();
+    for (final m in movements) {
+      batch.insert(
+        'local_stock_movements',
+        {
+          'id': m.id,
+          'company_id': companyId,
+          'product_id': m.productId,
+          'movement_type': m.type,
+          'quantity': m.quantity,
+          'date': m.date.toIso8601String(),
+          'json_data': jsonEncode(m.toJson()),
+          'created_at': m.createdAt.toIso8601String(),
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  static Future<List<StockMovementModel>> loadStockMovements(String companyId) async {
+    if (!LocalDatabase.isInitialized) return [];
+    final db = LocalDatabase.instance;
+    final rows = await db.query(
+      'local_stock_movements',
+      where: 'company_id = ?',
+      whereArgs: [companyId],
+      orderBy: 'date DESC',
+    );
+    return rows
+        .map((r) {
+          try {
+            final d = jsonDecode(r['json_data'] as String? ?? '{}');
+            if (d is Map<String, dynamic>) return StockMovementModel.fromJson(d);
+          } catch (_) {}
+          return null;
+        })
+        .whereType<StockMovementModel>()
+        .toList();
   }
 
   // =========================================================================
@@ -310,10 +404,23 @@ class LocalRepository {
   // ACCOUNTS (Chart of Accounts Local Cache)
   // =========================================================================
 
-  static Future<void> saveAccounts(List<AccountModel> accounts, String companyId) async {
+  static Future<void> saveAccounts(
+    List<AccountModel> accounts,
+    String companyId, {
+    bool pruneSeededPlaceholders = true,
+  }) async {
     if (!LocalDatabase.isInitialized || accounts.isEmpty) return;
     final db = LocalDatabase.instance;
     final batch = db.batch();
+
+    if (pruneSeededPlaceholders && accounts.any((a) => !a.id.startsWith('std-'))) {
+      // Remove synthetic offline placeholder accounts once real server UUIDs arrive.
+      batch.delete(
+        'local_accounts',
+        where: "company_id = ? AND id LIKE 'std-%'",
+        whereArgs: [companyId],
+      );
+    }
 
     for (final a in accounts) {
       batch.insert(
@@ -327,6 +434,7 @@ class LocalRepository {
           'normal_balance': a.normalBalance,
           'is_system': a.isSystem ? 1 : 0,
           'balance': a.currentBalance,
+          'created_at': a.createdAt.toIso8601String(),
         },
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
@@ -397,6 +505,7 @@ class LocalRepository {
         currentBalance: (r['balance'] as num?)?.toDouble() ?? 0.0,
         isSystem: (r['is_system'] as int? ?? 0) == 1,
         isActive: true,
+        createdAt: DateTime.tryParse(r['created_at']?.toString() ?? '') ?? DateTime.now(),
       );
     }).toList();
   }
@@ -417,7 +526,7 @@ class LocalRepository {
           'id': p.id,
           'company_id': companyId,
           'bill_number': p.billNumber,
-          'supplier_id': null,
+          'supplier_id': p.supplierId,
           'supplier_name': p.vendorCompany,
           'bill_date': p.billDate.toIso8601String(),
           'due_date': p.dueDate.toIso8601String(),
@@ -428,6 +537,9 @@ class LocalRepository {
           'credited_amount': p.creditedAmount,
           'status': p.status,
           'notes': p.notes,
+          'payment_source': p.paymentSource,
+          'category': p.category,
+          'items_json': jsonEncode(p.items.map((i) => i.toJson()).toList()),
           'created_at': DateTime.now().toIso8601String(),
         },
         conflictAlgorithm: ConflictAlgorithm.replace,
@@ -447,9 +559,21 @@ class LocalRepository {
     );
 
     return rows.map((r) {
+      List<PurchaseBillItemModel> items = const [];
+      try {
+        final rawItems = r['items_json']?.toString();
+        if (rawItems != null && rawItems.isNotEmpty) {
+          final decoded = jsonDecode(rawItems);
+          if (decoded is List) {
+            items = decoded.whereType<Map<String, dynamic>>().map(PurchaseBillItemModel.fromJson).toList();
+          }
+        }
+      } catch (_) {}
+
       return PurchaseBillModel(
         id: r['id'] as String,
         billNumber: r['bill_number'] as String,
+        supplierId: r['supplier_id'] as String?,
         vendorName: r['supplier_name'] as String? ?? 'Supplier',
         vendorCompany: r['supplier_name'] as String? ?? 'Supplier',
         vendorPhone: '—',
@@ -462,9 +586,9 @@ class LocalRepository {
         paidAmount: (r['paid_amount'] as num?)?.toDouble() ?? 0.0,
         creditedAmount: (r['credited_amount'] as num?)?.toDouble() ?? 0.0,
         status: r['status'] as String? ?? 'ISSUED',
-        paymentSource: 'CASH',
-        category: 'Stock',
-        items: const [],
+        paymentSource: r['payment_source'] as String? ?? 'CASH',
+        category: r['category'] as String? ?? 'Stock',
+        items: items,
         notes: r['notes'] as String? ?? '',
       );
     }).toList();
@@ -630,9 +754,43 @@ class LocalRepository {
       where: 'company_id = ?',
       whereArgs: [companyId],
       orderBy: 'created_at DESC',
-      limit: 100,
+      limit: 250,
     );
     return rows;
+  }
+
+  /// Persists cloud-pulled POS sales into SQLite without overwriting existing lines unnecessarily.
+  static Future<void> saveCloudSales(
+    List<Map<String, dynamic>> sales,
+    String companyId,
+  ) async {
+    if (!LocalDatabase.isInitialized || sales.isEmpty) return;
+    final db = LocalDatabase.instance;
+    final batch = db.batch();
+    for (final s in sales) {
+      final cust = s['customer'] is Map ? s['customer'] as Map<String, dynamic> : null;
+      batch.insert(
+        'local_sales',
+        {
+          'id': s['id']?.toString() ?? '',
+          'company_id': companyId,
+          'receipt_number': s['receiptNumber']?.toString() ?? s['saleNumber']?.toString() ?? '',
+          'cashier_id': s['cashierId']?.toString() ?? '',
+          'cashier_name': s['cashierName']?.toString() ?? 'Staff',
+          'customer_id': s['customerId']?.toString() ?? cust?['id']?.toString(),
+          'customer_name': cust?['name']?.toString() ?? s['customerName']?.toString() ?? 'Walk-in Customer',
+          'subtotal': (s['subtotal'] as num?)?.toDouble() ?? 0.0,
+          'tax_total': (s['taxTotal'] as num?)?.toDouble() ?? 0.0,
+          'total': (s['total'] as num?)?.toDouble() ?? 0.0,
+          'payment_method': s['paymentMethod']?.toString() ?? 'CASH',
+          'status': s['status']?.toString() ?? 'COMPLETED',
+          'notes': s['notes']?.toString(),
+          'created_at': s['createdAt']?.toString() ?? DateTime.now().toIso8601String(),
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    await batch.commit(noResult: true);
   }
 
   // =========================================================================

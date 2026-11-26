@@ -1,6 +1,6 @@
 # Apex Privacy Policy (DRAFT)
 
-**Document Version:** 1.0.0  
+**Document Version:** 1.2.1  
 **Effective Date:** 25 November 2026  
 **Governing Jurisdiction:** Kingdom of Bahrain (Law No. 30 of 2018 - Personal Data Protection Law "PDPL")  
 **Notice:** *This draft policy must be reviewed by legal counsel before public commercial execution.*

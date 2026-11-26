@@ -19,9 +19,10 @@ class ApexSplashScreen extends StatelessWidget {
 
     return Scaffold(
       backgroundColor: const Color(0xFF0F172A), // Clean deep slate
-      body: Stack(
-        alignment: Alignment.center,
-        children: [
+      body: SizedBox.expand(
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
           // Center clean brand core
           Column(
             mainAxisSize: MainAxisSize.min,
@@ -98,31 +99,36 @@ class ApexSplashScreen extends StatelessWidget {
           // Bottom Version Tag
           Positioned(
             bottom: 24,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 6,
-                  height: 6,
-                  decoration: const BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: Color(0xFF10B981),
+            left: 0,
+            right: 0,
+            child: Center(
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 6,
+                    height: 6,
+                    decoration: const BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: Color(0xFF10B981),
+                    ),
                   ),
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  'v$version • Bahrain Commercial Suite',
-                  style: GoogleFonts.plusJakartaSans(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w500,
-                    letterSpacing: 0.3,
-                    color: const Color(0xFF64748B),
+                  const SizedBox(width: 8),
+                  Text(
+                    'v$version • Bahrain Commercial Suite',
+                    style: GoogleFonts.plusJakartaSans(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w500,
+                      letterSpacing: 0.3,
+                      color: const Color(0xFF64748B),
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ],
+        ),
       ),
     );
   }

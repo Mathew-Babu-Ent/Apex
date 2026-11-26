@@ -1,6 +1,6 @@
 # Apex Commercial SaaS Agreement & Terms of Service (DRAFT)
 
-**Document Version:** 1.0.0  
+**Document Version:** 1.2.1  
 **Effective Date:** 25 November 2026  
 **Governing Jurisdiction:** Kingdom of Bahrain  
 **Notice:** *This draft agreement must be reviewed by legal counsel before public commercial execution.*

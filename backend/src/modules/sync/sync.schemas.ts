@@ -2,7 +2,19 @@ import { z } from 'zod';
 
 export const syncMutationSchema = z.object({
   id: z.string().uuid(),
-  entityType: z.enum(['SALE', 'EXPENSE', 'INVOICE', 'CUSTOMER', 'PRODUCT', 'STOCK_MOVEMENT']),
+  entityType: z.enum([
+    'SALE',
+    'EXPENSE',
+    'INVOICE',
+    'CUSTOMER',
+    'PRODUCT',
+    'CATEGORY',
+    'SUPPLIER',
+    'STOCK_MOVEMENT',
+    'ACCOUNT',
+    'JOURNAL_ENTRY',
+    'PURCHASE_BILL',
+  ]),
   action: z.enum(['CREATE', 'UPDATE', 'DELETE']),
   entityId: z.string(),
   payload: z.record(z.any()),
@@ -17,7 +29,7 @@ export const pushSyncSchema = z.object({
 
 export const pullSyncQuerySchema = z.object({
   since: z.string().optional(),
-  limit: z.coerce.number().int().min(1).max(500).default(100),
+  limit: z.coerce.number().int().min(1).max(500).default(250),
 });
 
 export type SyncMutation = z.infer<typeof syncMutationSchema>;

@@ -9,6 +9,7 @@ import '../../core/theme/app_typography.dart';
 import '../../core/utils/currency_formatter.dart';
 import '../../core/utils/receipt_pdf_helper.dart';
 import '../../core/widgets/app_card.dart';
+import '../../core/widgets/date_range_filter_button.dart';
 import '../../core/widgets/status_badge.dart';
 
 /// Exports a standardized Official Payment Voucher PDF (`PV-*`) with triple signature blocks.
@@ -315,6 +316,8 @@ class PaymentVouchersSection extends StatelessWidget {
   final List<PaymentVoucherModel> vouchers;
   final String searchQuery;
   final ValueChanged<String> onSearchChanged;
+  final DateTimeRange? dateRange;
+  final ValueChanged<DateTimeRange?>? onDateRangeChanged;
   final VoidCallback onCreateVoucher;
 
   const PaymentVouchersSection({
@@ -322,6 +325,8 @@ class PaymentVouchersSection extends StatelessWidget {
     required this.vouchers,
     required this.searchQuery,
     required this.onSearchChanged,
+    this.dateRange,
+    this.onDateRangeChanged,
     required this.onCreateVoucher,
   });
 
@@ -330,6 +335,7 @@ class PaymentVouchersSection extends StatelessWidget {
     final store = ApexScope.of(context).apexStore;
     final q = searchQuery.trim().toLowerCase();
     final filtered = vouchers.where((v) {
+      if (!matchesDateRange(v.issueDate, dateRange)) return false;
       if (q.isEmpty) return true;
       return v.voucherNumber.toLowerCase().contains(q) ||
           v.supplierName.toLowerCase().contains(q) ||
@@ -344,12 +350,25 @@ class PaymentVouchersSection extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        TextField(
-          onChanged: onSearchChanged,
-          decoration: const InputDecoration(
-            hintText: 'Search payment vouchers by PV #, payee, cheque/transfer ref...',
-            prefixIcon: Icon(Icons.search, size: 20),
-          ),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                onChanged: onSearchChanged,
+                decoration: const InputDecoration(
+                  hintText: 'Search payment vouchers by PV #, payee, cheque/transfer ref...',
+                  prefixIcon: Icon(Icons.search, size: 20),
+                ),
+              ),
+            ),
+            if (onDateRangeChanged != null) ...[
+              const SizedBox(width: 10),
+              DateRangeFilterButton(
+                selectedRange: dateRange,
+                onChanged: onDateRangeChanged!,
+              ),
+            ],
+          ],
         ),
         const SizedBox(height: 16),
         Row(

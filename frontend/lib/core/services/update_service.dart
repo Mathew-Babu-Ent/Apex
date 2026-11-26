@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter/foundation.dart';
@@ -135,7 +136,8 @@ class UpdateService extends ChangeNotifier {
         // Ignore corrupt local cache; server refresh will overwrite.
       }
     }
-    await checkForUpdates();
+    // Do not block cold-start splash waiting for release metadata over the network.
+    unawaited(checkForUpdates());
   }
 
   Future<void> checkForUpdates() async {

@@ -71,11 +71,25 @@ describe('V1.1.0 Offline Sync Engine Schemas & Validation', () => {
     }
   });
 
-  it('validates pull sync query with default limit of 100', () => {
+  it('validates pull sync query with default limit of 250', () => {
     const parsed = pullSyncQuerySchema.parse({
       since: '2026-11-15T00:00:00.000Z',
     });
     expect(parsed.since).toBe('2026-11-15T00:00:00.000Z');
-    expect(parsed.limit).toBe(100);
+    expect(parsed.limit).toBe(250);
+  });
+
+  it('accepts expanded offline entity types (CATEGORY, SUPPLIER, ACCOUNT, JOURNAL_ENTRY, PURCHASE_BILL)', () => {
+    for (const entityType of ['CATEGORY', 'SUPPLIER', 'ACCOUNT', 'JOURNAL_ENTRY', 'PURCHASE_BILL'] as const) {
+      const parsed = syncMutationSchema.safeParse({
+        id: '33333333-3333-4333-8333-333333333333',
+        entityType,
+        action: 'CREATE',
+        entityId: '44444444-4444-4444-8444-444444444444',
+        payload: { name: 'Offline Record' },
+        clientTimestamp: '2026-11-26T12:00:00.000Z',
+      });
+      expect(parsed.success).toBe(true);
+    }
   });
 });

@@ -9,6 +9,7 @@ import '../../core/theme/app_typography.dart';
 import '../../core/utils/currency_formatter.dart';
 import '../../core/utils/receipt_pdf_helper.dart';
 import '../../core/widgets/app_card.dart';
+import '../../core/widgets/date_range_filter_button.dart';
 import '../../core/widgets/status_badge.dart';
 
 /// Exports a strictly price-redacted Delivery Note Packing Slip PDF.
@@ -772,6 +773,8 @@ class DeliveryNotesSection extends StatelessWidget {
   final List<DeliveryNoteModel> deliveryNotes;
   final String searchQuery;
   final ValueChanged<String> onSearchChanged;
+  final DateTimeRange? dateRange;
+  final ValueChanged<DateTimeRange?>? onDateRangeChanged;
   final VoidCallback onCreateDeliveryNote;
 
   const DeliveryNotesSection({
@@ -779,6 +782,8 @@ class DeliveryNotesSection extends StatelessWidget {
     required this.deliveryNotes,
     required this.searchQuery,
     required this.onSearchChanged,
+    this.dateRange,
+    this.onDateRangeChanged,
     required this.onCreateDeliveryNote,
   });
 
@@ -786,6 +791,7 @@ class DeliveryNotesSection extends StatelessWidget {
   Widget build(BuildContext context) {
     final q = searchQuery.trim().toLowerCase();
     final filtered = deliveryNotes.where((d) {
+      if (!matchesDateRange(d.deliveryDate, dateRange)) return false;
       if (q.isEmpty) return true;
       return d.dnNumber.toLowerCase().contains(q) ||
           d.customerName.toLowerCase().contains(q) ||
@@ -799,12 +805,25 @@ class DeliveryNotesSection extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        TextField(
-          onChanged: onSearchChanged,
-          decoration: const InputDecoration(
-            hintText: 'Search delivery notes by DN #, customer, driver...',
-            prefixIcon: Icon(Icons.search, size: 20),
-          ),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                onChanged: onSearchChanged,
+                decoration: const InputDecoration(
+                  hintText: 'Search delivery notes by DN #, customer, driver...',
+                  prefixIcon: Icon(Icons.search, size: 20),
+                ),
+              ),
+            ),
+            if (onDateRangeChanged != null) ...[
+              const SizedBox(width: 10),
+              DateRangeFilterButton(
+                selectedRange: dateRange,
+                onChanged: onDateRangeChanged!,
+              ),
+            ],
+          ],
         ),
         const SizedBox(height: 16),
         Row(
@@ -930,6 +949,8 @@ class ReceiptVouchersSection extends StatelessWidget {
   final List<ReceiptVoucherModel> vouchers;
   final String searchQuery;
   final ValueChanged<String> onSearchChanged;
+  final DateTimeRange? dateRange;
+  final ValueChanged<DateTimeRange?>? onDateRangeChanged;
   final VoidCallback onCreateVoucher;
 
   const ReceiptVouchersSection({
@@ -937,6 +958,8 @@ class ReceiptVouchersSection extends StatelessWidget {
     required this.vouchers,
     required this.searchQuery,
     required this.onSearchChanged,
+    this.dateRange,
+    this.onDateRangeChanged,
     required this.onCreateVoucher,
   });
 
@@ -945,6 +968,7 @@ class ReceiptVouchersSection extends StatelessWidget {
     final store = ApexScope.of(context).apexStore;
     final q = searchQuery.trim().toLowerCase();
     final filtered = vouchers.where((v) {
+      if (!matchesDateRange(v.issueDate, dateRange)) return false;
       if (q.isEmpty) return true;
       return v.voucherNumber.toLowerCase().contains(q) ||
           v.customerName.toLowerCase().contains(q) ||
@@ -958,12 +982,25 @@ class ReceiptVouchersSection extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        TextField(
-          onChanged: onSearchChanged,
-          decoration: const InputDecoration(
-            hintText: 'Search receipt vouchers by RV #, customer, cheque/wire ref...',
-            prefixIcon: Icon(Icons.search, size: 20),
-          ),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                onChanged: onSearchChanged,
+                decoration: const InputDecoration(
+                  hintText: 'Search receipt vouchers by RV #, customer, cheque/wire ref...',
+                  prefixIcon: Icon(Icons.search, size: 20),
+                ),
+              ),
+            ),
+            if (onDateRangeChanged != null) ...[
+              const SizedBox(width: 10),
+              DateRangeFilterButton(
+                selectedRange: dateRange,
+                onChanged: onDateRangeChanged!,
+              ),
+            ],
+          ],
         ),
         const SizedBox(height: 16),
         Row(

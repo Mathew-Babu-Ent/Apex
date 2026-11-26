@@ -5,6 +5,7 @@ import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_typography.dart';
 import '../../core/utils/currency_formatter.dart';
 import '../../core/widgets/app_card.dart';
+import '../../core/widgets/date_range_filter_button.dart';
 import '../../core/widgets/status_badge.dart';
 import '../../core/sync/data_refresh_notifier.dart';
 import '../../widgets/journal_entry_detail_modal.dart';
@@ -26,9 +27,11 @@ class AccountsLedgerScreen extends StatefulWidget {
 class _AccountsLedgerScreenState extends State<AccountsLedgerScreen> {
   AccountModel? _selectedAccount;
   String _searchQuery = '';
+  DateTimeRange? _overviewDateRange;
   String _selectedCategoryTab = 'All';
   String _txSourceFilter = 'All';
   String _ledgerDateFilter = 'ALL';
+  DateTimeRange? _ledgerDateRange;
   String _ledgerSearchQuery = '';
   bool _refreshing = false;
 
@@ -237,7 +240,8 @@ class _AccountsLedgerScreenState extends State<AccountsLedgerScreen> {
       final matchesSearch = a.name.toLowerCase().contains(q) ||
           a.code.toLowerCase().contains(q) ||
           'acc-${a.code}'.contains(q);
-      return matchesCat && matchesSearch;
+      final matchesDate = matchesDateRange(a.createdAt, _overviewDateRange);
+      return matchesCat && matchesSearch && matchesDate;
     }).toList();
 
     return SingleChildScrollView(
@@ -302,6 +306,10 @@ class _AccountsLedgerScreenState extends State<AccountsLedgerScreen> {
                       contentPadding: EdgeInsets.symmetric(vertical: 10),
                     ),
                   ),
+                ),
+                DateRangeFilterButton(
+                  selectedRange: _overviewDateRange,
+                  onChanged: (range) => setState(() => _overviewDateRange = range),
                 ),
                 Wrap(
                   spacing: 6,
@@ -513,8 +521,12 @@ class _AccountsLedgerScreenState extends State<AccountsLedgerScreen> {
 
     final filteredTxs = txList.where((tx) {
       if (effectiveFilter != 'All' && tx.source != effectiveFilter) return false;
-      if (filterStart != null && tx.date.isBefore(filterStart)) return false;
-      if (filterEnd != null && tx.date.isAfter(filterEnd)) return false;
+      if (_ledgerDateRange != null) {
+        if (!matchesDateRange(tx.date, _ledgerDateRange)) return false;
+      } else {
+        if (filterStart != null && tx.date.isBefore(filterStart)) return false;
+        if (filterEnd != null && tx.date.isAfter(filterEnd)) return false;
+      }
       if (_ledgerSearchQuery.trim().isNotEmpty) {
         final q = _ledgerSearchQuery.toLowerCase();
         final matchesRef = tx.ref.toLowerCase().contains(q);
@@ -630,7 +642,12 @@ class _AccountsLedgerScreenState extends State<AccountsLedgerScreen> {
                           ),
                         ),
                       ),
-                      const SizedBox(width: 14),
+                      const SizedBox(width: 10),
+                      DateRangeFilterButton(
+                        selectedRange: _ledgerDateRange,
+                        onChanged: (range) => setState(() => _ledgerDateRange = range),
+                      ),
+                      const SizedBox(width: 10),
                       DropdownButtonHideUnderline(
                         child: DropdownButton<String>(
                           value: effectiveFilter,

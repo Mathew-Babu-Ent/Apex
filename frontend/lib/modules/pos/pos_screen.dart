@@ -8,6 +8,7 @@ import '../../core/theme/app_typography.dart';
 import '../../core/utils/currency_formatter.dart';
 import '../../core/utils/esc_pos_helper.dart';
 import '../../core/utils/receipt_pdf_helper.dart';
+import '../../core/widgets/date_range_filter_button.dart';
 import '../../core/widgets/status_badge.dart';
 import '../auth/offline_pin_dialog.dart';
 import '../settings/virtual_hardware_simulator.dart';
@@ -30,6 +31,7 @@ class PosScreen extends StatefulWidget {
 class _PosScreenState extends State<PosScreen> {
   String _selectedCategory = 'All';
   String _searchQuery = '';
+  DateTimeRange? _dateRange;
   final List<CartItemModel> _cart = [];
   double _overallDiscount = 0.0;
 
@@ -885,7 +887,8 @@ class _PosScreenState extends State<PosScreen> {
           final matchesSearch = p.name.toLowerCase().contains(_searchQuery.toLowerCase()) ||
               p.sku.toLowerCase().contains(_searchQuery.toLowerCase()) ||
               p.barcode.contains(_searchQuery);
-          return matchesCategory && matchesSearch;
+          final matchesDate = matchesDateRange(p.createdAt, _dateRange);
+          return matchesCategory && matchesSearch && matchesDate;
         }).toList();
 
         return LayoutBuilder(
@@ -920,6 +923,11 @@ class _PosScreenState extends State<PosScreen> {
                               prefixIcon: Icon(Icons.search, size: 20, color: AppColors.secondaryText),
                             ),
                           ),
+                        ),
+                        const SizedBox(width: 8),
+                        DateRangeFilterButton(
+                          selectedRange: _dateRange,
+                          onChanged: (range) => setState(() => _dateRange = range),
                         ),
                         const SizedBox(width: 10),
                         if (store.activePosSessionId == null)

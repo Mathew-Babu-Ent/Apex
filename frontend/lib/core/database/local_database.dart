@@ -78,6 +78,17 @@ class LocalDatabase {
               await db.execute('ALTER TABLE $tbl ADD COLUMN credited_amount REAL NOT NULL DEFAULT 0.0;');
             } catch (_) {}
           }
+          for (final stmt in [
+            'ALTER TABLE local_products ADD COLUMN created_at TEXT;',
+            'ALTER TABLE local_accounts ADD COLUMN created_at TEXT;',
+            'ALTER TABLE local_purchases ADD COLUMN items_json TEXT;',
+            'ALTER TABLE local_purchases ADD COLUMN payment_source TEXT;',
+            'ALTER TABLE local_purchases ADD COLUMN category TEXT;',
+          ]) {
+            try {
+              await db.execute(stmt);
+            } catch (_) {}
+          }
         },
       ),
     );
@@ -125,6 +136,32 @@ class LocalDatabase {
         name TEXT NOT NULL,
         color_hex TEXT,
         updated_at TEXT NOT NULL
+      );
+    ''');
+
+    // 2b. Local Suppliers & Stock Movements
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS local_suppliers (
+        id TEXT PRIMARY KEY,
+        company_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        contact_person TEXT,
+        email TEXT,
+        phone TEXT,
+        created_at TEXT NOT NULL
+      );
+    ''');
+
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS local_stock_movements (
+        id TEXT PRIMARY KEY,
+        company_id TEXT NOT NULL,
+        product_id TEXT NOT NULL,
+        movement_type TEXT NOT NULL,
+        quantity INTEGER NOT NULL DEFAULT 0,
+        date TEXT NOT NULL,
+        json_data TEXT NOT NULL,
+        created_at TEXT NOT NULL
       );
     ''');
 
