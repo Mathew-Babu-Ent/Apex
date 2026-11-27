@@ -1,7 +1,19 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:path_provider/path_provider.dart';
+import '../utils/xlsx_export_helper.dart';
+
+class PickedSpreadsheetFile {
+  final String fileName;
+  final String csvOrTextContent;
+
+  const PickedSpreadsheetFile({
+    required this.fileName,
+    required this.csvOrTextContent,
+  });
+}
 
 class PickedAttachmentFile {
   final String fileName;
@@ -187,6 +199,141 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
       fileName: fileName,
       dataUri: 'data:$mime;base64,${base64Encode(bytes)}',
       byteLength: bytes.length,
+    );
+  }
+
+  /// Opens native OS file picker for `.csv`, `.xlsx`, `.ofx`, `.qfx`, or `.txt` files.
+  /// Automatically extracts & converts native Excel `.xlsx` worksheets into CSV text cleanly.
+  static Future<PickedSpreadsheetFile?> pickSpreadsheetFile() async {
+    String? chosenPath;
+
+    if (Platform.isWindows) {
+      const script = r'''
+Add-Type -AssemblyName System.Windows.Forms
+$dlg = New-Object System.Windows.Forms.OpenFileDialog
+$dlg.Title = 'Select Spreadsheet or Bank Statement (.csv, .xlsx, .ofx, .qfx)'
+$dlg.Filter = 'Spreadsheets & Bank Statements (*.csv;*.xlsx;*.ofx;*.qfx;*.txt)|*.csv;*.xlsx;*.ofx;*.qfx;*.txt|All files (*.*)|*.*'
+$dlg.Multiselect = $false
+if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+  Write-Output $dlg.FileName
+}
+''';
+      final result = await Process.run(
+        'powershell',
+        ['-NoProfile', '-NonInteractive', '-STA', '-Command', script],
+      );
+      if (result.exitCode == 0) {
+        final raw = result.stdout.toString().trim();
+        if (raw.isNotEmpty) {
+          chosenPath = raw.split(RegExp(r'\r?\n')).last.trim();
+        }
+      }
+    } else if (Platform.isMacOS) {
+      final result = await Process.run('osascript', [
+        '-e',
+        'POSIX path of (choose file with prompt "Select CSV, XLSX, or OFX file")',
+      ]);
+      if (result.exitCode == 0) {
+        final raw = result.stdout.toString().trim();
+        if (raw.isNotEmpty) chosenPath = raw;
+      }
+    } else if (Platform.isLinux) {
+      final result = await Process.run('zenity', [
+        '--file-selection',
+        '--title=Select CSV, XLSX, or OFX file',
+        '--file-filter=Spreadsheets & Bank Statements | *.csv *.xlsx *.ofx *.qfx *.txt',
+      ]);
+      if (result.exitCode == 0) {
+        final raw = result.stdout.toString().trim();
+        if (raw.isNotEmpty) chosenPath = raw;
+      }
+    }
+
+    if (chosenPath == null || chosenPath.isEmpty) return null;
+    final file = File(chosenPath);
+    if (!await file.exists()) return null;
+
+    final bytes = await file.readAsBytes();
+    final fileName = chosenPath.split(RegExp(r'[/\\]')).last;
+    if (fileName.toLowerCase().endsWith('.xlsx')) {
+      final csv = _extractFirstSheetCsvFromXlsx(bytes);
+      return PickedSpreadsheetFile(fileName: fileName, csvOrTextContent: csv);
+    }
+
+    return PickedSpreadsheetFile(
+      fileName: fileName,
+      csvOrTextContent: utf8.decode(bytes, allowMalformed: true),
+    );
+  }
+
+  /// Reads OpenXML `xl/worksheets/sheet1.xml` & `xl/sharedStrings.xml` from `.xlsx` ZIP bytes.
+  static String _extractFirstSheetCsvFromXlsx(Uint8List zipBytes) {
+    final bd = ByteData.sublistView(zipBytes);
+    // Scan backward for End of Central Directory (0x06054B50)
+    int eocdOffset = -1;
+    final minOffset = (zipBytes.length - 65557).clamp(0, zipBytes.length);
+    for (int i = zipBytes.length - 22; i >= minOffset; i--) {
+      if (bd.getUint32(i, Endian.little) == 0x06054B50) {
+        eocdOffset = i;
+        break;
+      }
+    }
+    if (eocdOffset < 0) {
+      throw const FormatException('Invalid .xlsx archive: missing ZIP central directory.');
+    }
+
+    final totalEntries = bd.getUint16(eocdOffset + 10, Endian.little);
+    int cdCursor = bd.getUint32(eocdOffset + 16, Endian.little);
+    String? sheetXml;
+    String? sharedStringsXml;
+
+    for (int n = 0; n < totalEntries && cdCursor + 46 <= zipBytes.length; n++) {
+      if (bd.getUint32(cdCursor, Endian.little) != 0x02014B50) break;
+      final method = bd.getUint16(cdCursor + 10, Endian.little);
+      final compSize = bd.getUint32(cdCursor + 20, Endian.little);
+      final nameLen = bd.getUint16(cdCursor + 28, Endian.little);
+      final extraLen = bd.getUint16(cdCursor + 30, Endian.little);
+      final commentLen = bd.getUint16(cdCursor + 32, Endian.little);
+      final localOffset = bd.getUint32(cdCursor + 42, Endian.little);
+
+      final entryName = utf8.decode(
+        zipBytes.sublist(cdCursor + 46, cdCursor + 46 + nameLen),
+        allowMalformed: true,
+      );
+      cdCursor += 46 + nameLen + extraLen + commentLen;
+
+      if (entryName != 'xl/worksheets/sheet1.xml' && entryName != 'xl/sharedStrings.xml') {
+        continue;
+      }
+
+      if (localOffset + 30 > zipBytes.length || bd.getUint32(localOffset, Endian.little) != 0x04034B50) {
+        continue;
+      }
+      final lhNameLen = bd.getUint16(localOffset + 26, Endian.little);
+      final lhExtraLen = bd.getUint16(localOffset + 28, Endian.little);
+      final dataStart = localOffset + 30 + lhNameLen + lhExtraLen;
+      if (dataStart + compSize > zipBytes.length) continue;
+
+      final rawSlice = zipBytes.sublist(dataStart, dataStart + compSize);
+      final List<int> decodedBytes;
+      if (method == 0) {
+        decodedBytes = rawSlice;
+      } else if (method == 8) {
+        decodedBytes = ZLibCodec(raw: true).decode(rawSlice);
+      } else {
+        continue;
+      }
+      final text = utf8.decode(decodedBytes, allowMalformed: true);
+      if (entryName == 'xl/worksheets/sheet1.xml') sheetXml = text;
+      if (entryName == 'xl/sharedStrings.xml') sharedStringsXml = text;
+    }
+
+    if (sheetXml == null) {
+      throw const FormatException('Could not locate sheet1.xml inside .xlsx workbook.');
+    }
+    return XlsxExportHelper.sheetXmlToCsv(
+      sheetXml: sheetXml,
+      sharedStringsXml: sharedStringsXml,
     );
   }
 

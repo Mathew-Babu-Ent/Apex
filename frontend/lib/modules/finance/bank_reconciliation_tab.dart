@@ -4,6 +4,7 @@ import '../../core/models/apex_models.dart';
 import '../../core/services/apex_scope.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_typography.dart';
+import '../../core/utils/bahrain_bank_presets.dart';
 import '../../core/utils/currency_formatter.dart';
 import '../../core/utils/receipt_pdf_helper.dart';
 import '../../core/widgets/app_card.dart';
@@ -136,6 +137,46 @@ class _BankReconciliationTabState extends State<BankReconciliationTab> {
     if (rec == null || rec.isCompleted) return;
     setState(() => _busy = true);
     final res = await ApexScope.of(context).apexStore.matchReconciliationLine(rec.id, statementLineId, journalLineId);
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      if (res.success && res.reconciliation != null) {
+        _activeDetail = res.reconciliation;
+        _unmatchedBook = res.unmatchedBookLines;
+        _selectedStatementLineId = null;
+      }
+    });
+    _showFeedback(res.success, res.message);
+  }
+
+  Future<void> _openPostAndMatchDialog(BankReconciliationLineModel line) async {
+    final rec = _activeDetail;
+    if (rec == null || rec.isCompleted || line.isMatched) return;
+    final store = ApexScope.of(context).apexStore;
+    final suggested = store.suggestRuleForDescription(line.description ?? line.reference ?? '');
+
+    final result = await showDialog<Map<String, dynamic>>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => _PostAndMatchLineDialog(
+        line: line,
+        accounts: store.chartOfAccounts.where((a) => a.isActive).toList(),
+        suggestedRule: suggested,
+      ),
+    );
+    if (result == null || !mounted) return;
+
+    setState(() => _busy = true);
+    final res = await store.postBankLineAndMatch(
+      reconciliationId: rec.id,
+      lineId: line.id,
+      accountCode: result['accountCode'] as String,
+      categoryName: result['categoryName'] as String?,
+      description: result['description'] as String?,
+      hasVat: result['hasVat'] == true,
+      createExpenseRecord: result['createExpenseRecord'] != false,
+      saveRuleKeyword: result['saveRuleKeyword'] as String?,
+    );
     if (!mounted) return;
     setState(() {
       _busy = false;
@@ -550,13 +591,19 @@ class _BankReconciliationTabState extends State<BankReconciliationTab> {
                                       onPressed: _busy ? null : () => _pairSelectedLine(line.id, null),
                                       child: const Text('Unmatch'),
                                     )
-                                  else
+                                  else ...[
+                                    OutlinedButton(
+                                      onPressed: _busy ? null : () => _openPostAndMatchDialog(line),
+                                      child: const Text('Post & Match'),
+                                    ),
+                                    const SizedBox(width: 6),
                                     OutlinedButton(
                                       onPressed: _busy
                                           ? null
                                           : () => setState(() => _selectedStatementLineId = isSelected ? null : line.id),
                                       child: Text(isSelected ? 'Selected' : 'Pair'),
                                     ),
+                                  ],
                                 ],
                               ],
                             ),
@@ -650,6 +697,8 @@ class _NewReconciliationDialogState extends State<_NewReconciliationDialog> {
   late final TextEditingController _balanceCtrl;
   final _csvCtrl = TextEditingController();
   String _format = 'AUTO';
+  String _bankPreset = 'AUTO';
+  String? _loadedFileName;
   bool _autoMatch = true;
 
   @override
@@ -657,6 +706,25 @@ class _NewReconciliationDialogState extends State<_NewReconciliationDialog> {
     super.initState();
     _accountId = widget.initialAccount.id;
     _balanceCtrl = TextEditingController(text: widget.initialAccount.currentBalance.toStringAsFixed(3));
+  }
+
+  Future<void> _pickFile() async {
+    final picked = await PlatformHelper.pickSpreadsheetFile();
+    if (picked == null || !mounted) return;
+    final normalized = BahrainBankPresetHelper.normalizeStatementToCanonicalCsv(
+      picked.csvOrTextContent,
+      preset: _bankPreset,
+    );
+    final lowerName = picked.fileName.toLowerCase();
+    setState(() {
+      _csvCtrl.text = normalized;
+      _loadedFileName = picked.fileName;
+      if (lowerName.endsWith('.ofx') || lowerName.endsWith('.qfx')) {
+        _format = 'OFX';
+      } else {
+        _format = 'CSV';
+      }
+    });
   }
 
   @override
@@ -711,24 +779,74 @@ class _NewReconciliationDialogState extends State<_NewReconciliationDialog> {
                 ],
               ),
               const SizedBox(height: 12),
-              DropdownButtonFormField<String>(
-                initialValue: _format,
-                decoration: const InputDecoration(labelText: 'Statement Format'),
-                items: const [
-                  DropdownMenuItem(value: 'AUTO', child: Text('Auto-Detect (CSV or OFX/QFX)')),
-                  DropdownMenuItem(value: 'CSV', child: Text('CSV (Date, Reference, Description, Amount)')),
-                  DropdownMenuItem(value: 'OFX', child: Text('OFX / QFX Bank Statement')),
+              Row(
+                children: [
+                  Expanded(
+                    child: DropdownButtonFormField<String>(
+                      initialValue: _format,
+                      decoration: const InputDecoration(labelText: 'Statement Format'),
+                      items: const [
+                        DropdownMenuItem(value: 'AUTO', child: Text('Auto-Detect (CSV or OFX/QFX)')),
+                        DropdownMenuItem(value: 'CSV', child: Text('CSV (Date, Reference, Description, Amount)')),
+                        DropdownMenuItem(value: 'OFX', child: Text('OFX / QFX Bank Statement')),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) setState(() => _format = v);
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: DropdownButtonFormField<String>(
+                      initialValue: _bankPreset,
+                      decoration: const InputDecoration(labelText: 'Bahrain Bank Preset'),
+                      items: BahrainBankPresetHelper.presetIds
+                          .map((id) => DropdownMenuItem(value: id, child: Text(BahrainBankPresetHelper.labelFor(id))))
+                          .toList(),
+                      onChanged: (v) {
+                        if (v != null) {
+                          setState(() {
+                            _bankPreset = v;
+                            if (_csvCtrl.text.trim().isNotEmpty) {
+                              _csvCtrl.text = BahrainBankPresetHelper.normalizeStatementToCanonicalCsv(
+                                _csvCtrl.text,
+                                preset: v,
+                              );
+                            }
+                          });
+                        }
+                      },
+                    ),
+                  ),
                 ],
-                onChanged: (v) {
-                  if (v != null) setState(() => _format = v);
-                },
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: _pickFile,
+                    icon: const Icon(Icons.upload_file_outlined, size: 17),
+                    label: Text(_loadedFileName != null ? 'Loaded: $_loadedFileName' : 'Pick CSV / XLSX / OFX File'),
+                  ),
+                  const SizedBox(width: 8),
+                  if (_csvCtrl.text.trim().isNotEmpty)
+                    TextButton(
+                      onPressed: () => setState(() {
+                        _csvCtrl.text = BahrainBankPresetHelper.normalizeStatementToCanonicalCsv(
+                          _csvCtrl.text,
+                          preset: _bankPreset,
+                        );
+                      }),
+                      child: const Text('Normalize Bahrain Columns'),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
               TextField(
                 controller: _csvCtrl,
                 maxLines: 6,
                 decoration: const InputDecoration(
-                  labelText: 'Paste CSV / OFX Statement (Optional — max 1,000 rows)',
+                  labelText: 'Paste or Load Statement (Optional — max 1,000 rows)',
                   hintText: 'Date,Reference,Description,Amount\n2026-11-25,REF-101,Cash Deposit,500.000',
                   alignLabelWithHint: true,
                 ),
@@ -749,12 +867,16 @@ class _NewReconciliationDialogState extends State<_NewReconciliationDialog> {
                     onPressed: () {
                       final bal = double.tryParse(_balanceCtrl.text.trim());
                       if (bal == null) return;
+                      final rawText = _csvCtrl.text.trim();
+                      final normalized = rawText.isEmpty
+                          ? ''
+                          : BahrainBankPresetHelper.normalizeStatementToCanonicalCsv(rawText, preset: _bankPreset);
                       Navigator.pop(context, {
                         if (_accountId.isNotEmpty) 'bankAccountId': _accountId,
                         'statementDate': _dateCtrl.text.trim(),
                         'statementBalance': bal,
                         'format': _format,
-                        if (_csvCtrl.text.trim().isNotEmpty) 'rawStatement': _csvCtrl.text.trim(),
+                        if (normalized.isNotEmpty) 'rawStatement': normalized,
                         'autoMatch': _autoMatch,
                       });
                     },
@@ -780,7 +902,28 @@ class _ImportStatementDialog extends StatefulWidget {
 class _ImportStatementDialogState extends State<_ImportStatementDialog> {
   final _ctrl = TextEditingController();
   String _format = 'AUTO';
+  String _bankPreset = 'AUTO';
+  String? _loadedFileName;
   bool _autoMatch = true;
+
+  Future<void> _pickFile() async {
+    final picked = await PlatformHelper.pickSpreadsheetFile();
+    if (picked == null || !mounted) return;
+    final normalized = BahrainBankPresetHelper.normalizeStatementToCanonicalCsv(
+      picked.csvOrTextContent,
+      preset: _bankPreset,
+    );
+    final lowerName = picked.fileName.toLowerCase();
+    setState(() {
+      _ctrl.text = normalized;
+      _loadedFileName = picked.fileName;
+      if (lowerName.endsWith('.ofx') || lowerName.endsWith('.qfx')) {
+        _format = 'OFX';
+      } else {
+        _format = 'CSV';
+      }
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -788,30 +931,58 @@ class _ImportStatementDialogState extends State<_ImportStatementDialog> {
       backgroundColor: AppColors.surface,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       child: Container(
-        width: 520,
+        width: 580,
         padding: const EdgeInsets.all(24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text('Import CSV / OFX Statement Lines', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            const Text('Import CSV / Excel / OFX Statement Lines', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
             const Divider(height: 18, color: AppColors.border),
-            DropdownButtonFormField<String>(
-              initialValue: _format,
-              decoration: const InputDecoration(labelText: 'Format'),
-              items: const [
-                DropdownMenuItem(value: 'AUTO', child: Text('Auto-Detect (CSV / OFX)')),
-                DropdownMenuItem(value: 'CSV', child: Text('CSV')),
-                DropdownMenuItem(value: 'OFX', child: Text('OFX / QFX')),
+            Row(
+              children: [
+                Expanded(
+                  child: DropdownButtonFormField<String>(
+                    initialValue: _format,
+                    decoration: const InputDecoration(labelText: 'Format'),
+                    items: const [
+                      DropdownMenuItem(value: 'AUTO', child: Text('Auto-Detect (CSV / OFX)')),
+                      DropdownMenuItem(value: 'CSV', child: Text('CSV')),
+                      DropdownMenuItem(value: 'OFX', child: Text('OFX / QFX')),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setState(() => _format = v);
+                    },
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: DropdownButtonFormField<String>(
+                    initialValue: _bankPreset,
+                    decoration: const InputDecoration(labelText: 'Bahrain Bank Preset'),
+                    items: BahrainBankPresetHelper.presetIds
+                        .map((id) => DropdownMenuItem(value: id, child: Text(BahrainBankPresetHelper.labelFor(id))))
+                        .toList(),
+                    onChanged: (v) {
+                      if (v != null) setState(() => _bankPreset = v);
+                    },
+                  ),
+                ),
               ],
-              onChanged: (v) {
-                if (v != null) setState(() => _format = v);
-              },
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 10),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: OutlinedButton.icon(
+                onPressed: _pickFile,
+                icon: const Icon(Icons.upload_file_outlined, size: 17),
+                label: Text(_loadedFileName != null ? 'Loaded: $_loadedFileName' : 'Pick CSV / XLSX / OFX File'),
+              ),
+            ),
+            const SizedBox(height: 10),
             TextField(
               controller: _ctrl,
-              maxLines: 8,
+              maxLines: 7,
               decoration: const InputDecoration(
                 labelText: 'Statement Content (max 1,000 rows)',
                 hintText: 'Date,Reference,Description,Amount\n2026-11-25,REF-101,Deposit,250.000',
@@ -830,14 +1001,216 @@ class _ImportStatementDialogState extends State<_ImportStatementDialog> {
                 const SizedBox(width: 10),
                 ElevatedButton(
                   onPressed: () {
-                    if (_ctrl.text.trim().isEmpty) return;
-                    Navigator.pop(context, (rawStatement: _ctrl.text.trim(), format: _format, autoMatch: _autoMatch));
+                    final rawText = _ctrl.text.trim();
+                    if (rawText.isEmpty) return;
+                    final normalized = BahrainBankPresetHelper.normalizeStatementToCanonicalCsv(
+                      rawText,
+                      preset: _bankPreset,
+                    );
+                    Navigator.pop(context, (rawStatement: normalized, format: _format, autoMatch: _autoMatch));
                   },
                   child: const Text('Import Lines'),
                 ),
               ],
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _PostAndMatchLineDialog extends StatefulWidget {
+  final BankReconciliationLineModel line;
+  final List<AccountModel> accounts;
+  final CategorizationRuleModel? suggestedRule;
+
+  const _PostAndMatchLineDialog({
+    required this.line,
+    required this.accounts,
+    this.suggestedRule,
+  });
+
+  @override
+  State<_PostAndMatchLineDialog> createState() => _PostAndMatchLineDialogState();
+}
+
+class _PostAndMatchLineDialogState extends State<_PostAndMatchLineDialog> {
+  late String _accountCode;
+  late final TextEditingController _categoryCtrl;
+  late final TextEditingController _descCtrl;
+  late final TextEditingController _keywordCtrl;
+  bool _hasVat = false;
+  late bool _createExpense;
+  bool _saveRule = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final isOutflow = widget.line.amount < 0;
+    _createExpense = isOutflow;
+
+    final preferredDefault = widget.suggestedRule?.accountCode ?? (isOutflow ? '6090' : '4010');
+    final availableCodes = widget.accounts.map((a) => a.code).toSet();
+    _accountCode = availableCodes.contains(preferredDefault)
+        ? preferredDefault
+        : (widget.accounts.isNotEmpty ? widget.accounts.first.code : '6090');
+
+    final matchedAcc = widget.accounts.where((a) => a.code == _accountCode).firstOrNull;
+    _categoryCtrl = TextEditingController(
+      text: widget.suggestedRule?.categoryName ?? matchedAcc?.name ?? 'Operating Expense',
+    );
+    _descCtrl = TextEditingController(text: widget.line.description ?? widget.line.reference ?? 'Bank transaction');
+    final firstWord = (widget.line.description ?? '').trim().split(RegExp(r'\s+')).first;
+    _keywordCtrl = TextEditingController(
+      text: widget.suggestedRule?.keyword ?? (firstWord.length >= 2 ? firstWord.toUpperCase() : ''),
+    );
+    _hasVat = widget.suggestedRule != null ? widget.suggestedRule!.vatRate > 0 : false;
+  }
+
+  @override
+  void dispose() {
+    _categoryCtrl.dispose();
+    _descCtrl.dispose();
+    _keywordCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isOutflow = widget.line.amount < 0;
+    final absAmt = widget.line.amount.abs();
+
+    return Dialog(
+      backgroundColor: AppColors.surface,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      child: Container(
+        width: 520,
+        padding: const EdgeInsets.all(24),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text('Categorize, Post & Match Bank Line', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                  IconButton(onPressed: () => Navigator.pop(context), icon: const Icon(Icons.close)),
+                ],
+              ),
+              const Divider(height: 16, color: AppColors.border),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: AppColors.primaryBackground,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: AppColors.border),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      isOutflow ? 'Bank Outflow (DR Expense / Asset)' : 'Bank Inflow (CR Revenue / Liability)',
+                      style: AppTypography.metadata.copyWith(fontWeight: FontWeight.w600),
+                    ),
+                    Text(
+                      CurrencyFormatter.formatBHD(absAmt),
+                      style: AppTypography.financialTableAmount.copyWith(
+                        fontWeight: FontWeight.bold,
+                        color: isOutflow ? AppColors.danger : AppColors.success,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (widget.suggestedRule != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  'Matched saved keyword rule "${widget.suggestedRule!.keyword}" -> ${widget.suggestedRule!.accountCode} (${widget.suggestedRule!.categoryName})',
+                  style: const TextStyle(fontSize: 12, color: AppColors.primaryAccent, fontWeight: FontWeight.w600),
+                ),
+              ],
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                initialValue: widget.accounts.any((a) => a.code == _accountCode) ? _accountCode : null,
+                decoration: const InputDecoration(labelText: 'Offset GL Account *'),
+                items: widget.accounts
+                    .map((a) => DropdownMenuItem(value: a.code, child: Text('${a.code} — ${a.name} (${a.category})')))
+                    .toList(),
+                onChanged: (v) {
+                  if (v != null) {
+                    final acc = widget.accounts.firstWhere((a) => a.code == v);
+                    setState(() {
+                      _accountCode = v;
+                      _categoryCtrl.text = acc.name;
+                    });
+                  }
+                },
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _categoryCtrl,
+                decoration: const InputDecoration(labelText: 'Expense / Category Label'),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _descCtrl,
+                decoration: const InputDecoration(labelText: 'Journal & Ledger Description'),
+              ),
+              const SizedBox(height: 8),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                value: _hasVat,
+                onChanged: (v) => setState(() => _hasVat = v ?? false),
+                title: const Text('Split 10% Bahrain VAT automatically (GL 2110)', style: TextStyle(fontSize: 13)),
+              ),
+              if (isOutflow)
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: _createExpense,
+                  onChanged: (v) => setState(() => _createExpense = v ?? true),
+                  title: const Text('Also create Expense ledger record', style: TextStyle(fontSize: 13)),
+                ),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                value: _saveRule,
+                onChanged: (v) => setState(() => _saveRule = v ?? false),
+                title: const Text('Save merchant keyword rule for future statements', style: TextStyle(fontSize: 13)),
+              ),
+              if (_saveRule)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: TextField(
+                    controller: _keywordCtrl,
+                    decoration: const InputDecoration(labelText: 'Keyword (e.g. BATELCO, EWA, TALABAT)'),
+                  ),
+                ),
+              const SizedBox(height: 10),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  OutlinedButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+                  const SizedBox(width: 10),
+                  ElevatedButton.icon(
+                    onPressed: () {
+                      Navigator.pop(context, {
+                        'accountCode': _accountCode,
+                        'categoryName': _categoryCtrl.text.trim(),
+                        'description': _descCtrl.text.trim(),
+                        'hasVat': _hasVat,
+                        'createExpenseRecord': _createExpense,
+                        if (_saveRule && _keywordCtrl.text.trim().length >= 2)
+                          'saveRuleKeyword': _keywordCtrl.text.trim(),
+                      });
+                    },
+                    icon: const Icon(Icons.check_circle_outline, size: 17),
+                    label: const Text('Post Journal & Match'),
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
       ),
     );

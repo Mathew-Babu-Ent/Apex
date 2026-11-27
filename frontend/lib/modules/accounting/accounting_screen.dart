@@ -7,6 +7,7 @@ import '../../core/utils/currency_formatter.dart';
 import '../../core/widgets/app_card.dart';
 import '../../core/widgets/stat_card.dart';
 import '../../core/widgets/status_badge.dart';
+import '../onboarding/month1_onboarding_dialog.dart';
 
 /// Accounting & Financial Management Interface (Experience B) adhering to Section 12.
 /// Features Chart of Accounts, Journal Entries with double-entry balance check, and Trial Balance.
@@ -58,10 +59,20 @@ class _AccountingScreenState extends State<AccountingScreen> with SingleTickerPr
                   Text('Double-entry bookkeeping source of truth. Fully GAAP & standard tax compliant.', style: AppTypography.bodySecondary),
                 ],
               ),
-              ElevatedButton.icon(
-                onPressed: _openNewJournalEntryModal,
-                icon: const Icon(Icons.add, size: 18),
-                label: const Text('New Journal Entry'),
+              Row(
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: () => Month1OnboardingDialog.open(context, initialTab: 0),
+                    icon: const Icon(Icons.upload_file_outlined, size: 17),
+                    label: const Text('Import Opening Books'),
+                  ),
+                  const SizedBox(width: 10),
+                  ElevatedButton.icon(
+                    onPressed: _openNewJournalEntryModal,
+                    icon: const Icon(Icons.add, size: 18),
+                    label: const Text('New Journal Entry'),
+                  ),
+                ],
               ),
             ],
           ),

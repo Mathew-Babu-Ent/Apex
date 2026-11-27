@@ -232,6 +232,6 @@ class StatementExportHelper {
     sb.writeln('');
     sb.writeln('"TOTALS","","","${totalInvoiced.toStringAsFixed(3)}","${totalPaid.toStringAsFixed(3)}","${closingBalance.toStringAsFixed(3)}",""');
 
-    return sb.toString();
+    return '\uFEFF${sb.toString()}';
   }
 }

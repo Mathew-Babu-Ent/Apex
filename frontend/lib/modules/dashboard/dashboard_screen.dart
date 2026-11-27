@@ -7,6 +7,7 @@ import '../../core/utils/currency_formatter.dart';
 import '../../core/widgets/app_card.dart';
 import '../../core/widgets/stat_card.dart';
 import '../../core/widgets/status_badge.dart';
+import '../onboarding/month1_onboarding_dialog.dart';
 import 'widgets/dashboard_onboarding_card.dart';
 
 /// Owner Dashboard adhering to Section 6 of the Frontend Design Blueprint.
@@ -62,29 +63,40 @@ class _DashboardScreenState extends State<DashboardScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           // Header & Date Filter
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Dashboard', style: AppTypography.pageHeading),
-                  const SizedBox(height: 4),
-                  Text("Live operational & ledger metrics from PostgreSQL.", style: AppTypography.bodySecondary),
-                ],
-              ),
-              Row(
-                children: [
-                  IconButton(
-                    tooltip: 'Refresh Live Metrics',
-                    onPressed: store.isLoading
-                        ? null
-                        : () => store.refreshAll(timeframe: _mapTimeframe(_selectedDateRange)),
-                    icon: const Icon(Icons.refresh_rounded, size: 20),
-                  ),
-                  const SizedBox(width: 8),
-                  Container(
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 16,
+              runSpacing: 12,
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Dashboard', style: AppTypography.pageHeading),
+                    const SizedBox(height: 4),
+                    Text("Live operational & ledger metrics from local DB & cloud sync.", style: AppTypography.bodySecondary),
+                  ],
+                ),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: () => Month1OnboardingDialog.open(context),
+                      icon: const Icon(Icons.upload_file_outlined, size: 17),
+                      label: const Text('Import Month-1 Books'),
+                    ),
+                    IconButton(
+                      tooltip: 'Refresh Live Metrics',
+                      onPressed: store.isLoading
+                          ? null
+                          : () => store.refreshAll(timeframe: _mapTimeframe(_selectedDateRange)),
+                      icon: const Icon(Icons.refresh_rounded, size: 20),
+                    ),
+                    Container(
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                     decoration: BoxDecoration(
                       color: AppColors.surface,
@@ -107,10 +119,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         },
                       ),
                     ),
-                  ),
-                ],
-              ),
-            ],
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
 
           const SizedBox(height: 24),

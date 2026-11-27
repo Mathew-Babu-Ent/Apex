@@ -455,6 +455,80 @@ class LocalDatabase {
       );
     ''');
 
+    // 11. Team, RBAC, Audit Logs & Expense Configuration (Complete Local DB)
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS local_members (
+        id TEXT PRIMARY KEY,
+        company_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        json_data TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+    ''');
+
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS local_roles (
+        id TEXT PRIMARY KEY,
+        company_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        json_data TEXT NOT NULL
+      );
+    ''');
+
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS local_activity_logs (
+        id TEXT PRIMARY KEY,
+        company_id TEXT NOT NULL,
+        timestamp TEXT NOT NULL,
+        json_data TEXT NOT NULL
+      );
+    ''');
+
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS local_expense_categories (
+        id TEXT PRIMARY KEY,
+        company_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        json_data TEXT NOT NULL
+      );
+    ''');
+
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS local_recurring_expenses (
+        id TEXT PRIMARY KEY,
+        company_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        json_data TEXT NOT NULL
+      );
+    ''');
+
+    // 12. Month-1 Categorization Rules & Reversible Import Batches
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS local_categorization_rules (
+        id TEXT PRIMARY KEY,
+        company_id TEXT NOT NULL,
+        keyword TEXT NOT NULL,
+        account_code TEXT NOT NULL,
+        account_name TEXT NOT NULL,
+        category_name TEXT NOT NULL,
+        vat_rate REAL NOT NULL DEFAULT 0.10,
+        created_at TEXT NOT NULL
+      );
+    ''');
+
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS local_import_batches (
+        id TEXT PRIMARY KEY,
+        company_id TEXT NOT NULL,
+        batch_type TEXT NOT NULL,
+        cut_off_date TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'COMMITTED',
+        created_ids_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL
+      );
+    ''');
+
     await batch.commit(noResult: true);
   }
 }

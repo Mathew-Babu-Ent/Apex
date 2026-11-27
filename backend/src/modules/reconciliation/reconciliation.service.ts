@@ -89,7 +89,7 @@ export class ReconciliationService {
   /**
    * Recomputes `ledgerBalance`, `clearedBalance` (matched lines net), and `difference` (`statementBalance - ledgerBalance`).
    */
-  private static async recalculateHeaderInTx(
+  static async recalculateHeaderInTx(
     tx: Prisma.TransactionClient,
     companyId: string,
     reconciliationId: string

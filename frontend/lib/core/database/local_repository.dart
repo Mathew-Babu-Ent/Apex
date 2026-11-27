@@ -1266,4 +1266,328 @@ class LocalRepository {
         .whereType<BankReconciliationModel>()
         .toList();
   }
+
+  // =========================================================================
+  // TEAM, RBAC, AUDIT LOGS & EXPENSE CONFIG (Complete Local DB Coverage)
+  // =========================================================================
+
+  static Future<void> saveMembers(List<MemberModel> items, String companyId) async {
+    if (!LocalDatabase.isInitialized || items.isEmpty) return;
+    final db = LocalDatabase.instance;
+    final batch = db.batch();
+    for (final m in items) {
+      batch.insert(
+        'local_members',
+        {
+          'id': m.id,
+          'company_id': companyId,
+          'name': m.name,
+          'json_data': jsonEncode(m.toJson()),
+          'created_at': m.joinedDate.toIso8601String(),
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  static Future<List<MemberModel>> loadMembers(String companyId) async {
+    if (!LocalDatabase.isInitialized) return [];
+    final db = LocalDatabase.instance;
+    final rows = await db.query(
+      'local_members',
+      where: 'company_id = ?',
+      whereArgs: [companyId],
+      orderBy: 'created_at DESC',
+    );
+    return rows
+        .map((r) {
+          try {
+            final d = jsonDecode(r['json_data'] as String? ?? '{}');
+            if (d is Map<String, dynamic>) return MemberModel.fromJson(d);
+          } catch (_) {}
+          return null;
+        })
+        .whereType<MemberModel>()
+        .toList();
+  }
+
+  static Future<void> saveRoles(List<RoleModel> items, String companyId) async {
+    if (!LocalDatabase.isInitialized || items.isEmpty) return;
+    final db = LocalDatabase.instance;
+    final batch = db.batch();
+    for (final r in items) {
+      batch.insert(
+        'local_roles',
+        {
+          'id': r.id,
+          'company_id': companyId,
+          'name': r.name,
+          'json_data': jsonEncode(r.toJson()),
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  static Future<List<RoleModel>> loadRoles(String companyId) async {
+    if (!LocalDatabase.isInitialized) return [];
+    final db = LocalDatabase.instance;
+    final rows = await db.query(
+      'local_roles',
+      where: 'company_id = ?',
+      whereArgs: [companyId],
+      orderBy: 'name ASC',
+    );
+    return rows
+        .map((r) {
+          try {
+            final d = jsonDecode(r['json_data'] as String? ?? '{}');
+            if (d is Map<String, dynamic>) return RoleModel.fromJson(d);
+          } catch (_) {}
+          return null;
+        })
+        .whereType<RoleModel>()
+        .toList();
+  }
+
+  static Future<void> saveActivityLogs(List<ActivityLogModel> items, String companyId) async {
+    if (!LocalDatabase.isInitialized || items.isEmpty) return;
+    final db = LocalDatabase.instance;
+    final batch = db.batch();
+    for (final log in items) {
+      batch.insert(
+        'local_activity_logs',
+        {
+          'id': log.id,
+          'company_id': companyId,
+          'timestamp': log.timestamp.toIso8601String(),
+          'json_data': jsonEncode(log.toJson()),
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  static Future<List<ActivityLogModel>> loadActivityLogs(String companyId) async {
+    if (!LocalDatabase.isInitialized) return [];
+    final db = LocalDatabase.instance;
+    final rows = await db.query(
+      'local_activity_logs',
+      where: 'company_id = ?',
+      whereArgs: [companyId],
+      orderBy: 'timestamp DESC',
+      limit: 250,
+    );
+    return rows
+        .map((r) {
+          try {
+            final d = jsonDecode(r['json_data'] as String? ?? '{}');
+            if (d is Map<String, dynamic>) return ActivityLogModel.fromJson(d);
+          } catch (_) {}
+          return null;
+        })
+        .whereType<ActivityLogModel>()
+        .toList();
+  }
+
+  static Future<void> saveExpenseCategories(List<ExpenseCategoryModel> items, String companyId) async {
+    if (!LocalDatabase.isInitialized || items.isEmpty) return;
+    final db = LocalDatabase.instance;
+    final batch = db.batch();
+    for (final c in items) {
+      batch.insert(
+        'local_expense_categories',
+        {
+          'id': c.id,
+          'company_id': companyId,
+          'name': c.name,
+          'json_data': jsonEncode(c.toJson()),
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  static Future<List<ExpenseCategoryModel>> loadExpenseCategories(String companyId) async {
+    if (!LocalDatabase.isInitialized) return [];
+    final db = LocalDatabase.instance;
+    final rows = await db.query(
+      'local_expense_categories',
+      where: 'company_id = ?',
+      whereArgs: [companyId],
+      orderBy: 'name ASC',
+    );
+    return rows
+        .map((r) {
+          try {
+            final d = jsonDecode(r['json_data'] as String? ?? '{}');
+            if (d is Map<String, dynamic>) return ExpenseCategoryModel.fromJson(d);
+          } catch (_) {}
+          return null;
+        })
+        .whereType<ExpenseCategoryModel>()
+        .toList();
+  }
+
+  static Future<void> saveRecurringExpenses(List<RecurringExpenseModel> items, String companyId) async {
+    if (!LocalDatabase.isInitialized || items.isEmpty) return;
+    final db = LocalDatabase.instance;
+    final batch = db.batch();
+    for (final r in items) {
+      batch.insert(
+        'local_recurring_expenses',
+        {
+          'id': r.id,
+          'company_id': companyId,
+          'title': r.title,
+          'json_data': jsonEncode(r.toJson()),
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  static Future<List<RecurringExpenseModel>> loadRecurringExpenses(String companyId) async {
+    if (!LocalDatabase.isInitialized) return [];
+    final db = LocalDatabase.instance;
+    final rows = await db.query(
+      'local_recurring_expenses',
+      where: 'company_id = ?',
+      whereArgs: [companyId],
+      orderBy: 'title ASC',
+    );
+    return rows
+        .map((r) {
+          try {
+            final d = jsonDecode(r['json_data'] as String? ?? '{}');
+            if (d is Map<String, dynamic>) return RecurringExpenseModel.fromJson(d);
+          } catch (_) {}
+          return null;
+        })
+        .whereType<RecurringExpenseModel>()
+        .toList();
+  }
+
+  // =========================================================================
+  // MONTH-1 ONBOARDING RULES & IMPORT BATCHES
+  // =========================================================================
+
+  static Future<void> saveCategorizationRules(List<CategorizationRuleModel> rules, String companyId) async {
+    if (!LocalDatabase.isInitialized || rules.isEmpty) return;
+    final db = LocalDatabase.instance;
+    final batch = db.batch();
+    for (final rule in rules) {
+      batch.insert(
+        'local_categorization_rules',
+        {
+          'id': rule.id,
+          'company_id': companyId,
+          'keyword': rule.keyword,
+          'account_code': rule.accountCode,
+          'account_name': rule.accountName,
+          'category_name': rule.categoryName,
+          'vat_rate': rule.vatRate,
+          'created_at': rule.createdAt.toIso8601String(),
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  static Future<List<CategorizationRuleModel>> loadCategorizationRules(String companyId) async {
+    if (!LocalDatabase.isInitialized) return [];
+    final db = LocalDatabase.instance;
+    final rows = await db.query(
+      'local_categorization_rules',
+      where: 'company_id = ?',
+      whereArgs: [companyId],
+      orderBy: 'created_at DESC',
+    );
+    return rows.map((r) {
+      return CategorizationRuleModel(
+        id: r['id'] as String,
+        keyword: r['keyword'] as String? ?? '',
+        accountCode: r['account_code'] as String? ?? '6090',
+        accountName: r['account_name'] as String? ?? 'Other Expenses',
+        categoryName: r['category_name'] as String? ?? 'Operating Expense',
+        vatRate: (r['vat_rate'] as num?)?.toDouble() ?? 0.10,
+        createdAt: DateTime.tryParse(r['created_at']?.toString() ?? ''),
+      );
+    }).toList();
+  }
+
+  static Future<void> deleteCategorizationRule(String id, String companyId) async {
+    if (!LocalDatabase.isInitialized) return;
+    final db = LocalDatabase.instance;
+    await db.delete(
+      'local_categorization_rules',
+      where: 'id = ? AND company_id = ?',
+      whereArgs: [id, companyId],
+    );
+  }
+
+  static Future<void> saveImportBatches(List<ImportBatchModel> batches, String companyId) async {
+    if (!LocalDatabase.isInitialized || batches.isEmpty) return;
+    final db = LocalDatabase.instance;
+    final batch = db.batch();
+    for (final b in batches) {
+      batch.insert(
+        'local_import_batches',
+        {
+          'id': b.id,
+          'company_id': companyId,
+          'batch_type': b.batchType,
+          'cut_off_date': b.cutOffDate,
+          'summary': b.summary,
+          'status': b.status,
+          'created_ids_json': jsonEncode(b.createdIds),
+          'created_at': b.createdAt.toIso8601String(),
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  static Future<List<ImportBatchModel>> loadImportBatches(String companyId) async {
+    if (!LocalDatabase.isInitialized) return [];
+    final db = LocalDatabase.instance;
+    final rows = await db.query(
+      'local_import_batches',
+      where: 'company_id = ?',
+      whereArgs: [companyId],
+      orderBy: 'created_at DESC',
+    );
+    return rows.map((r) {
+      List<String> ids = const [];
+      try {
+        final decoded = jsonDecode(r['created_ids_json']?.toString() ?? '[]');
+        if (decoded is List) ids = decoded.map((e) => e.toString()).toList();
+      } catch (_) {}
+      return ImportBatchModel(
+        id: r['id'] as String,
+        batchType: r['batch_type'] as String? ?? 'TRIAL_BALANCE',
+        cutOffDate: r['cut_off_date'] as String? ?? '',
+        summary: r['summary'] as String? ?? '',
+        status: r['status'] as String? ?? 'COMMITTED',
+        createdIds: ids,
+        createdAt: DateTime.tryParse(r['created_at']?.toString() ?? ''),
+      );
+    }).toList();
+  }
+
+  static Future<void> deleteExpenseById(String expenseId, String companyId) async {
+    if (!LocalDatabase.isInitialized) return;
+    await LocalDatabase.instance.delete(
+      'local_expenses',
+      where: 'id = ? AND company_id = ?',
+      whereArgs: [expenseId, companyId],
+    );
+  }
 }

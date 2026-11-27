@@ -303,6 +303,45 @@ class SyncEngine extends ChangeNotifier {
       }
     }
 
+    // Ingest Expense Categories, Recurring Expenses, Members, Roles & Activity Logs
+    if (detectedCompanyId.isNotEmpty) {
+      if (response['expenseCategories'] is List) {
+        final list = (response['expenseCategories'] as List)
+            .whereType<Map<String, dynamic>>()
+            .map(ExpenseCategoryModel.fromJson)
+            .toList();
+        await LocalRepository.saveExpenseCategories(list, detectedCompanyId);
+      }
+      if (response['recurringExpenses'] is List) {
+        final list = (response['recurringExpenses'] as List)
+            .whereType<Map<String, dynamic>>()
+            .map(RecurringExpenseModel.fromJson)
+            .toList();
+        await LocalRepository.saveRecurringExpenses(list, detectedCompanyId);
+      }
+      if (response['members'] is List) {
+        final list = (response['members'] as List)
+            .whereType<Map<String, dynamic>>()
+            .map(MemberModel.fromJson)
+            .toList();
+        await LocalRepository.saveMembers(list, detectedCompanyId);
+      }
+      if (response['roles'] is List) {
+        final list = (response['roles'] as List)
+            .whereType<Map<String, dynamic>>()
+            .map(RoleModel.fromJson)
+            .toList();
+        await LocalRepository.saveRoles(list, detectedCompanyId);
+      }
+      if (response['activityLogs'] is List) {
+        final list = (response['activityLogs'] as List)
+            .whereType<Map<String, dynamic>>()
+            .map(ActivityLogModel.fromJson)
+            .toList();
+        await LocalRepository.saveActivityLogs(list, detectedCompanyId);
+      }
+    }
+
     // Record server time as new last_sync_timestamp
     if (response['serverTime'] != null) {
       await db.insert(

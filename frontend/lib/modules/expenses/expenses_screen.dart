@@ -12,6 +12,7 @@ import '../../core/utils/currency_formatter.dart';
 import '../../core/widgets/app_card.dart';
 import '../../core/widgets/app_table_pagination.dart';
 import '../../core/widgets/date_range_filter_button.dart';
+import '../onboarding/month1_onboarding_dialog.dart';
 import '../../core/widgets/stat_card.dart';
 import '../../core/widgets/status_badge.dart';
 
@@ -354,6 +355,12 @@ class _ExpensesScreenState extends State<ExpensesScreen> with SingleTickerProvid
                         ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
                         : const Icon(Icons.refresh, size: 20),
                     tooltip: 'Refresh Expenses',
+                  ),
+                  const SizedBox(width: 8),
+                  OutlinedButton.icon(
+                    onPressed: () => Month1OnboardingDialog.open(context, initialTab: 2),
+                    icon: const Icon(Icons.cleaning_services_outlined, size: 17),
+                    label: const Text('Import & Clean CSV/XLSX'),
                   ),
                   const SizedBox(width: 8),
                   ElevatedButton.icon(

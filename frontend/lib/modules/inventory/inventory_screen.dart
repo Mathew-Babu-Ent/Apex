@@ -14,6 +14,7 @@ import '../../core/utils/currency_formatter.dart';
 import '../../core/widgets/app_card.dart';
 import '../../core/widgets/app_table_pagination.dart';
 import '../../core/widgets/date_range_filter_button.dart';
+import '../onboarding/month1_onboarding_dialog.dart';
 
 /// Inventory, Supplier & Stock Valuation Control Screen:
 /// - Single unified "Log Stock Movement" modal (create product inline OR log existing product intake/adjustment).
@@ -1984,6 +1985,12 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
               ),
               Row(
                 children: [
+                  OutlinedButton.icon(
+                    onPressed: () => Month1OnboardingDialog.open(context, initialTab: 2),
+                    icon: const Icon(Icons.upload_file_outlined, size: 17),
+                    label: const Text('Import Stock'),
+                  ),
+                  const SizedBox(width: 8),
                   OutlinedButton.icon(
                     onPressed: _openSkuFormatDialog,
                     icon: const Icon(Icons.qr_code_2_outlined, size: 17),

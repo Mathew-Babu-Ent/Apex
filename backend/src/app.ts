@@ -34,6 +34,7 @@ import { purchaseOrdersRoutes } from './modules/purchase-orders/purchase-orders.
 import { vouchersRoutes } from './modules/vouchers/vouchers.controller.js';
 import { deliveryNotesRoutes } from './modules/delivery-notes/delivery-notes.controller.js';
 import { reconciliationRoutes } from './modules/reconciliation/reconciliation.controller.js';
+import { onboardingRoutes } from './modules/onboarding/onboarding.controller.js';
 
 export async function buildApp(): Promise<FastifyInstance> {
   const app = fastify({
@@ -90,7 +91,7 @@ export async function buildApp(): Promise<FastifyInstance> {
         info: {
           title: 'Apex Financial OS & POS API',
           description: 'Comprehensive REST API documentation for Apex POS, Accounting, Inventory & Financial Engine',
-          version: '1.2.0',
+          version: '1.2.1',
         },
         servers: [
           {
@@ -182,6 +183,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(releasesRoutes, { prefix: '/api/v1/releases' });
   await app.register(syncRoutes, { prefix: '/api/v1/sync' });
   await app.register(legalRoutes, { prefix: '/api/v1/legal' });
+  await app.register(onboardingRoutes, { prefix: '/api/v1/onboarding' });
 
   // Healthcheck Route with Live DB Probe
   app.get(

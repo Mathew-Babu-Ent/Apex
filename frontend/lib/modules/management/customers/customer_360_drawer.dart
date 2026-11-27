@@ -7,7 +7,9 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/utils/currency_formatter.dart';
 import '../../../core/utils/statement_pdf_helper.dart';
+import '../../../core/utils/xlsx_export_helper.dart';
 import '../../../core/widgets/app_card.dart';
+import '../../../core/widgets/date_range_filter_button.dart';
 
 /// Embedded Customer 360 Slide-over Drawer
 /// Provides a comprehensive customer overview, balance breakdown, full chronological
@@ -90,6 +92,19 @@ class _Customer360DrawerState extends State<Customer360Drawer> {
     }
 
     final store = ApexScope.of(context).apexStore;
+
+    // Instant local preview (<5ms) before live cloud refresh
+    if (_statementData == null && mounted) {
+      setState(() {
+        _statementData = store.buildLocalCustomerStatement(
+          widget.customerId,
+          startDate: startStr,
+          endDate: endStr,
+        );
+        _loading = false;
+      });
+    }
+
     final data = await store.getCustomerStatement(
       widget.customerId,
       startDate: startStr,
@@ -97,61 +112,15 @@ class _Customer360DrawerState extends State<Customer360Drawer> {
     );
 
     if (!mounted) return;
-
-    if (data != null) {
-      setState(() {
-        _statementData = data;
-        _loading = false;
-      });
-    } else {
-      // Fallback: build statement from local store data
-      final custInvs = store.invoices.where((i) => i.customerId == widget.customerId).toList();
-      double invoiced = 0;
-      double paid = 0;
-      List<Map<String, dynamic>> txs = [];
-      for (final inv in custInvs) {
-        invoiced += inv.totalAmount;
-        paid += inv.paidAmount;
-        txs.add({
-          'date': inv.issueDate.toIso8601String(),
-          'reference': inv.invoiceNumber,
-          'type': 'INVOICE',
-          'description': 'Tax Invoice ${inv.invoiceNumber}',
-          'debit': inv.totalAmount,
-          'credit': 0.0,
-          'runningBalance': invoiced - paid,
-          'status': inv.status,
-        });
-        if (inv.paidAmount > 0) {
-          txs.add({
-            'date': inv.issueDate.toIso8601String(),
-            'reference': 'PAY-${inv.invoiceNumber}',
-            'type': 'PAYMENT',
-            'description': 'Payment for ${inv.invoiceNumber}',
-            'debit': 0.0,
-            'credit': inv.paidAmount,
-            'runningBalance': invoiced - paid,
-            'status': 'COMPLETED',
-          });
-        }
-      }
-
-      setState(() {
-        _statementData = {
-          'customer': {
-            'id': widget.customerId,
-            'name': widget.customerName,
-            'category': 'CUSTOMER',
-          },
-          'openingBalance': 0.0,
-          'totalInvoiced': invoiced,
-          'totalPaid': paid,
-          'closingBalance': invoiced - paid,
-          'transactions': txs,
-        };
-        _loading = false;
-      });
-    }
+    setState(() {
+      _statementData = data ??
+          store.buildLocalCustomerStatement(
+            widget.customerId,
+            startDate: startStr,
+            endDate: endStr,
+          );
+      _loading = false;
+    });
   }
 
   Future<void> _exportPdf() async {
@@ -205,6 +174,59 @@ class _Customer360DrawerState extends State<Customer360Drawer> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Export error: $e'), backgroundColor: AppColors.danger),
+      );
+    }
+  }
+
+  Future<void> _exportXlsx() async {
+    if (_statementData == null) return;
+    try {
+      final scope = ApexScope.of(context);
+      final company = scope.authService.currentCompany;
+      final folder = await scope.apexStore.ensureDefaultReceiptsFolder();
+
+      final cust = _statementData!['customer'] as Map<String, dynamic>? ?? {};
+      final rawTxs = _statementData!['transactions'] as List? ?? [];
+      final txItems = rawTxs.map((t) {
+        final m = t as Map<String, dynamic>;
+        return StatementTransactionItem(
+          date: m['date']?.toString() ?? '',
+          reference: m['reference']?.toString() ?? '',
+          description: m['description']?.toString() ?? '',
+          debit: (m['debit'] as num?)?.toDouble() ?? 0.0,
+          credit: (m['credit'] as num?)?.toDouble() ?? 0.0,
+          runningBalance: (m['runningBalance'] as num?)?.toDouble() ?? 0.0,
+          status: m['status']?.toString() ?? '',
+        );
+      }).toList();
+
+      final rangeLabel = _dateRangeOption == 'CUSTOM' && _customStart != null && _customEnd != null
+          ? '${DateFormat('yyyy-MM-dd').format(_customStart!)} to ${DateFormat('yyyy-MM-dd').format(_customEnd!)}'
+          : (_dateRangeOption == 'ALL' ? 'All Time' : _dateRangeOption);
+
+      final bytes = XlsxExportHelper.buildStatementXlsx(
+        companyName: company?.name ?? 'Apex Commercial Enterprise',
+        customerName: cust['name']?.toString() ?? widget.customerName,
+        dateRangeLabel: rangeLabel,
+        openingBalance: (_statementData!['openingBalance'] as num?)?.toDouble() ?? 0.0,
+        totalInvoiced: (_statementData!['totalInvoiced'] as num?)?.toDouble() ?? 0.0,
+        totalPaid: (_statementData!['totalPaid'] as num?)?.toDouble() ?? 0.0,
+        closingBalance: (_statementData!['closingBalance'] as num?)?.toDouble() ?? 0.0,
+        transactions: txItems,
+      );
+
+      final fileName = 'SOA_${widget.customerName.replaceAll(RegExp(r'\s+'), '_')}_${DateFormat('yyyyMMdd').format(DateTime.now())}.xlsx';
+      await PlatformHelper.saveFileToDirectory(folder, fileName, bytes);
+      await PlatformHelper.writeTempAttachmentAndOpen(fileName, bytes);
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Native Excel workbook saved as $fileName'), backgroundColor: AppColors.success),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Excel export error: $e'), backgroundColor: AppColors.danger),
       );
     }
   }
@@ -330,30 +352,57 @@ class _Customer360DrawerState extends State<Customer360Drawer> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
             color: AppColors.surfaceSubtle,
-            child: Row(
+            child: Wrap(
+              spacing: 6,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 const Text('Period: ', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12)),
-                const SizedBox(width: 6),
                 _buildDateChip('ALL', 'All Time'),
-                const SizedBox(width: 6),
                 _buildDateChip('THIS_MONTH', 'This Month'),
-                const SizedBox(width: 6),
                 _buildDateChip('THIS_YEAR', 'This Year'),
-                const Spacer(),
+                DateRangeFilterButton(
+                  selectedRange: _customStart != null && _customEnd != null
+                      ? DateTimeRange(start: _customStart!, end: _customEnd!)
+                      : null,
+                  defaultLabel: 'Custom',
+                  onChanged: (range) {
+                    setState(() {
+                      if (range == null) {
+                        _dateRangeOption = 'ALL';
+                        _customStart = null;
+                        _customEnd = null;
+                      } else {
+                        _dateRangeOption = 'CUSTOM';
+                        _customStart = range.start;
+                        _customEnd = range.end;
+                      }
+                    });
+                    _fetchStatement();
+                  },
+                ),
                 OutlinedButton.icon(
-                  onPressed: _exportCsv,
-                  icon: const Icon(Icons.table_chart_outlined, size: 16),
-                  label: const Text('Excel (.csv)'),
+                  onPressed: _exportXlsx,
+                  icon: const Icon(Icons.grid_on_rounded, size: 15),
+                  label: const Text('Excel (.xlsx)'),
                   style: OutlinedButton.styleFrom(
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                     textStyle: const TextStyle(fontSize: 12),
                   ),
                 ),
-                const SizedBox(width: 8),
+                OutlinedButton.icon(
+                  onPressed: _exportCsv,
+                  icon: const Icon(Icons.table_chart_outlined, size: 15),
+                  label: const Text('CSV'),
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                    textStyle: const TextStyle(fontSize: 12),
+                  ),
+                ),
                 ElevatedButton.icon(
                   onPressed: _exportPdf,
                   icon: const Icon(Icons.picture_as_pdf, size: 16),
-                  label: const Text('Export PDF'),
+                  label: const Text('PDF'),
                   style: ElevatedButton.styleFrom(
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                     textStyle: const TextStyle(fontSize: 12),

@@ -186,6 +186,17 @@ class RoleModel {
       permissions: permKeys.where((k) => k.isNotEmpty).toList(),
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'description': description,
+        'priority': priority,
+        'colorHex': colorHex,
+        'isSystem': isSystem,
+        'memberCount': memberCount,
+        'permissions': permissions,
+      };
 }
 
 class PermissionItem {
@@ -280,6 +291,17 @@ class MemberModel {
       lastActive: json['lastActive']?.toString() ?? 'Active',
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'userId': userId,
+        'fullName': name,
+        'email': email,
+        'status': status,
+        'roleIds': roleIds,
+        'joinedAt': joinedDate.toIso8601String(),
+        'lastActive': lastActive,
+      };
 }
 
 class ProductModel {
@@ -612,6 +634,16 @@ class ActivityLogModel {
       result: 'Success',
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'createdAt': timestamp.toIso8601String(),
+        'memberName': memberName,
+        'action': action,
+        'entityType': category,
+        'entityId': relatedRecord,
+        'result': result,
+      };
 }
 
 class InvoiceLineModel {
@@ -1127,6 +1159,12 @@ class ExpenseCategoryModel {
         name: json['name']?.toString() ?? '',
         defaultAccountId: json['defaultAccountId']?.toString(),
       );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        if (defaultAccountId != null) 'defaultAccountId': defaultAccountId,
+      };
 }
 
 class ExpenseModel {
@@ -1234,6 +1272,19 @@ class RecurringExpenseModel {
       status: json['isActive'] == false ? 'Paused' : 'Active',
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        'category': {'name': category},
+        'description': description,
+        'amount': amount,
+        'paymentAccountCode': paymentSource == 'Cash' ? '1010' : '1020',
+        'frequency': frequency,
+        'lastRunDate': lastExpenseDate.toIso8601String(),
+        'nextDueDate': nextExpenseDate.toIso8601String(),
+        'isActive': status != 'Paused',
+      };
 }
 
 class CustomerModel {
@@ -2571,7 +2622,87 @@ class BankReconciliationModel {
         'totalLines': totalLines,
         'matchedLines': matchedLines,
         'unmatchedLines': unmatchedLines,
-        'lines': lines.map((l) => l.toJson()).toList(),
+      'lines': lines.map((l) => l.toJson()).toList(),
+      'createdAt': createdAt.toIso8601String(),
+    };
+}
+
+class CategorizationRuleModel {
+  final String id;
+  final String keyword;
+  final String accountCode;
+  final String accountName;
+  final String categoryName;
+  final double vatRate;
+  final DateTime createdAt;
+
+  CategorizationRuleModel({
+    required this.id,
+    required this.keyword,
+    required this.accountCode,
+    required this.accountName,
+    this.categoryName = 'Operating Expense',
+    this.vatRate = 0.10,
+    DateTime? createdAt,
+  }) : createdAt = createdAt ?? DateTime.now();
+
+  factory CategorizationRuleModel.fromJson(Map<String, dynamic> json) => CategorizationRuleModel(
+        id: json['id']?.toString() ?? '',
+        keyword: json['keyword']?.toString() ?? '',
+        accountCode: json['accountCode']?.toString() ?? '6090',
+        accountName: json['accountName']?.toString() ?? 'Other Expenses',
+        categoryName: json['categoryName']?.toString() ?? 'Operating Expense',
+        vatRate: _toDouble(json['vatRate'], 0.10),
+        createdAt: _toDate(json['createdAt']),
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'keyword': keyword,
+        'accountCode': accountCode,
+        'accountName': accountName,
+        'categoryName': categoryName,
+        'vatRate': vatRate,
+        'createdAt': createdAt.toIso8601String(),
+      };
+}
+
+class ImportBatchModel {
+  final String id;
+  final String batchType;
+  final String cutOffDate;
+  final String summary;
+  final String status; // COMMITTED | ROLLED_BACK
+  final List<String> createdIds;
+  final DateTime createdAt;
+
+  ImportBatchModel({
+    required this.id,
+    required this.batchType,
+    required this.cutOffDate,
+    required this.summary,
+    this.status = 'COMMITTED',
+    this.createdIds = const [],
+    DateTime? createdAt,
+  }) : createdAt = createdAt ?? DateTime.now();
+
+  factory ImportBatchModel.fromJson(Map<String, dynamic> json) => ImportBatchModel(
+        id: json['id']?.toString() ?? '',
+        batchType: json['batchType']?.toString() ?? 'TRIAL_BALANCE',
+        cutOffDate: json['cutOffDate']?.toString() ?? '',
+        summary: json['summary']?.toString() ?? '',
+        status: json['status']?.toString() ?? 'COMMITTED',
+        createdIds: (json['createdIds'] as List?)?.map((e) => e.toString()).toList() ?? const [],
+        createdAt: _toDate(json['createdAt']),
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'batchType': batchType,
+        'cutOffDate': cutOffDate,
+        'summary': summary,
+        'status': status,
+        'createdIds': createdIds,
         'createdAt': createdAt.toIso8601String(),
       };
 }

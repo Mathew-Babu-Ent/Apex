@@ -10,15 +10,27 @@ import { InventoryService } from '../inventory/inventory.service.js';
 import { JournalService } from '../accounting/journal.service.js';
 import {
   createAccountSchema,
+  liquidityTransferSchema,
   postManualJournalEntrySchema,
 } from '../accounting/accounting.schemas.js';
 import { PurchasesService } from '../purchases/purchases.service.js';
+import { CreditNotesService } from '../credit-notes/credit-notes.service.js';
+import { VendorCreditsService } from '../vendor-credits/vendor-credits.service.js';
+import { EstimatesService } from '../estimates/estimates.service.js';
+import { PurchaseOrdersService } from '../purchase-orders/purchase-orders.service.js';
+import { VouchersService } from '../vouchers/vouchers.service.js';
+import { DeliveryNotesService } from '../delivery-notes/delivery-notes.service.js';
 import { PushSyncInput, SyncMutation } from './sync.schemas.js';
 
-const SYNC_ENTITY_PERMISSION_MAP: Record<SyncMutation['entityType'], string> = {
+export const SYNC_ENTITY_PERMISSION_MAP: Record<SyncMutation['entityType'], string> = {
   SALE: 'sales.create',
   EXPENSE: 'expenses.create',
+  EXPENSE_CATEGORY: 'expenses.create',
+  EXPENSE_UPDATE: 'expenses.edit',
+  EXPENSE_DELETE: 'expenses.delete',
   INVOICE: 'invoicing.create',
+  INVOICE_STATUS: 'invoicing.edit',
+  INVOICE_CANCEL: 'invoicing.edit',
   CUSTOMER: 'invoicing.create',
   STOCK_MOVEMENT: 'inventory.adjust',
   PRODUCT: 'inventory.create',
@@ -26,7 +38,16 @@ const SYNC_ENTITY_PERMISSION_MAP: Record<SyncMutation['entityType'], string> = {
   SUPPLIER: 'inventory.create',
   ACCOUNT: 'accounting.accounts.manage',
   JOURNAL_ENTRY: 'accounting.journal.post',
+  LIQUIDITY_TRANSFER: 'accounting.transfers',
   PURCHASE_BILL: 'purchases.create',
+  PURCHASE_PAY: 'purchases.pay',
+  CREDIT_NOTE: 'invoicing.create',
+  VENDOR_CREDIT: 'purchases.create',
+  ESTIMATE: 'invoicing.create',
+  PURCHASE_ORDER: 'purchases.create',
+  RECEIPT_VOUCHER: 'invoicing.edit',
+  PAYMENT_VOUCHER: 'purchases.pay',
+  DELIVERY_NOTE: 'invoicing.create',
 };
 
 export class SyncService {
@@ -355,14 +376,238 @@ export class SyncService {
         return result;
       }
 
+      case 'EXPENSE_CATEGORY': {
+        const result = await ExpensesService.createCategory(companyId, mutation.payload as any);
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:EXPENSE_CATEGORY',
+            responseCode: 201,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
+      case 'EXPENSE_UPDATE': {
+        const result = await ExpensesService.editExpense(
+          companyId,
+          userId,
+          mutation.entityId,
+          mutation.payload as any
+        );
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:EXPENSE_UPDATE',
+            responseCode: 200,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
+      case 'EXPENSE_DELETE': {
+        const result = await ExpensesService.deleteExpense(companyId, userId, mutation.entityId);
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:EXPENSE_DELETE',
+            responseCode: 200,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
+      case 'INVOICE_STATUS': {
+        const result = await InvoicingService.updateInvoiceStatus(
+          companyId,
+          userId,
+          mutation.entityId,
+          mutation.payload as any
+        );
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:INVOICE_STATUS',
+            responseCode: 200,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
+      case 'INVOICE_CANCEL': {
+        const result = await InvoicingService.cancelInvoice(
+          companyId,
+          userId,
+          mutation.entityId,
+          mutation.payload as any
+        );
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:INVOICE_CANCEL',
+            responseCode: 200,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
+      case 'PURCHASE_PAY': {
+        const result = await PurchasesService.recordPayment(
+          companyId,
+          userId,
+          mutation.entityId,
+          mutation.payload as any
+        );
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:PURCHASE_PAY',
+            responseCode: 200,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
+      case 'LIQUIDITY_TRANSFER': {
+        const validated = liquidityTransferSchema.parse(mutation.payload);
+        const result = await JournalService.transferLiquidity({
+          companyId,
+          userId,
+          fromAccountCode: validated.fromAccountCode,
+          toAccountCode: validated.toAccountCode,
+          amount: validated.amount,
+          description: validated.description,
+        });
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:LIQUIDITY_TRANSFER',
+            responseCode: 201,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
+      case 'CREDIT_NOTE': {
+        const result = await CreditNotesService.createCreditNote(companyId, userId, mutation.payload as any);
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:CREDIT_NOTE',
+            responseCode: 201,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
+      case 'VENDOR_CREDIT': {
+        const result = await VendorCreditsService.createVendorCredit(companyId, userId, mutation.payload as any);
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:VENDOR_CREDIT',
+            responseCode: 201,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
+      case 'ESTIMATE': {
+        const result = await EstimatesService.createEstimate(companyId, userId, mutation.payload as any);
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:ESTIMATE',
+            responseCode: 201,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
+      case 'PURCHASE_ORDER': {
+        const result = await PurchaseOrdersService.createPurchaseOrder(companyId, userId, mutation.payload as any);
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:PURCHASE_ORDER',
+            responseCode: 201,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
+      case 'RECEIPT_VOUCHER': {
+        const result = await VouchersService.createReceiptVoucher(companyId, userId, mutation.payload as any);
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:RECEIPT_VOUCHER',
+            responseCode: 201,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
+      case 'PAYMENT_VOUCHER': {
+        const result = await VouchersService.createPaymentVoucher(companyId, userId, mutation.payload as any);
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:PAYMENT_VOUCHER',
+            responseCode: 201,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
+      case 'DELIVERY_NOTE': {
+        const result = await DeliveryNotesService.createDeliveryNote(companyId, userId, mutation.payload as any);
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:DELIVERY_NOTE',
+            responseCode: 201,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
       default:
         throw new Error(`Unsupported sync entity type: ${mutation.entityType}`);
     }
   }
 
   /**
-   * Pulls state changes across products, categories, suppliers, customers,
-   * accounts (with live ledger balances), journal entries, sales, and expenses.
+   * Pulls complete workspace state changes across inventory, accounting,
+   * sales/purchases/expenses, team/roles/logs, and document modules.
    */
   static async pull(companyId: string, since?: string, limit = 250) {
     const sinceDate = since ? new Date(since) : new Date(0);
@@ -377,6 +622,11 @@ export class SyncService {
       journalEntries,
       sales,
       expenses,
+      expenseCategories,
+      recurringExpenses,
+      members,
+      roles,
+      activityLogs,
     ] = await Promise.all([
       rawPrisma.product.findMany({
         where: {
@@ -458,6 +708,41 @@ export class SyncService {
         take: limit,
         orderBy: { createdAt: 'asc' },
       }),
+      rawPrisma.expenseCategory.findMany({
+        where: { companyId },
+        take: limit,
+        orderBy: { name: 'asc' },
+      }),
+      rawPrisma.recurringExpense.findMany({
+        where: { companyId },
+        include: { category: true },
+        take: limit,
+        orderBy: { nextExpenseDate: 'asc' },
+      }),
+      rawPrisma.companyMembership.findMany({
+        where: { companyId },
+        include: {
+          user: { select: { id: true, fullName: true, email: true } },
+          roles: { select: { roleId: true } },
+        },
+        take: limit,
+      }),
+      rawPrisma.role.findMany({
+        where: { companyId },
+        include: {
+          permissions: { include: { permission: { select: { key: true } } } },
+        },
+        take: limit,
+      }),
+      rawPrisma.auditLog.findMany({
+        where: {
+          companyId,
+          timestamp: { gte: sinceDate },
+        },
+        include: { user: { select: { fullName: true } } },
+        take: limit,
+        orderBy: { timestamp: 'desc' },
+      }),
     ]);
 
     const balanceMap = new Map<string, { debit: Decimal; credit: Decimal }>();
@@ -492,6 +777,11 @@ export class SyncService {
       journalEntries,
       sales,
       expenses,
+      expenseCategories,
+      recurringExpenses,
+      members,
+      roles,
+      activityLogs,
       serverTime: new Date().toISOString(),
     };
   }

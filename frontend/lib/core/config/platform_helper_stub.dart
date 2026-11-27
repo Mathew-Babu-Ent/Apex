@@ -1,3 +1,13 @@
+class PickedSpreadsheetFile {
+  final String fileName;
+  final String csvOrTextContent;
+
+  const PickedSpreadsheetFile({
+    required this.fileName,
+    required this.csvOrTextContent,
+  });
+}
+
 class PickedAttachmentFile {
   final String fileName;
   final String dataUri;
@@ -31,6 +41,10 @@ class PlatformHelper {
 
   static Future<PickedAttachmentFile?> pickAttachmentFile() async {
     throw UnsupportedError('File Explorer picker is available in the desktop app.');
+  }
+
+  static Future<PickedSpreadsheetFile?> pickSpreadsheetFile() async {
+    throw UnsupportedError('Spreadsheet file picker is available in the desktop app.');
   }
 
   static Future<String> writeTempAttachmentAndOpen(String filename, List<int> bytes) async {
