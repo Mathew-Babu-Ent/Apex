@@ -350,7 +350,7 @@ export class InventoryService {
     };
   }
 
-  private static formatMovement(m: {
+  static formatMovement(m: {
     id: string;
     companyId: string;
     productId: string;

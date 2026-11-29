@@ -30,7 +30,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
-        ApexScope.of(context).apexStore.loadDashboard(timeframe: _mapTimeframe(_selectedDateRange));
+        final store = ApexScope.of(context).apexStore;
+        if (!store.hasLoadedDashboard) {
+          store.loadDashboard(timeframe: _mapTimeframe(_selectedDateRange));
+        }
       }
     });
   }
@@ -52,6 +55,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final store = ApexScope.of(context).apexStore;
+    return ListenableBuilder(
+      listenable: store,
+      builder: (context, _) => _buildContent(context),
+    );
+  }
+
+  Widget _buildContent(BuildContext context) {
     final store = ApexScope.of(context).apexStore;
     final summary = store.dashboardSummary;
     final totalExpensesAndCogs = summary.costOfGoodsSold + summary.operatingExpenses;

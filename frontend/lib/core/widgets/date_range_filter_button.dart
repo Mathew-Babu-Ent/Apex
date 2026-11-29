@@ -63,29 +63,15 @@ class DateRangeFilterButton extends StatelessWidget {
         ));
         return;
       case DateRangePreset.custom:
-        final picked = await showDateRangePicker(
+        final picked = await showDialog<DateTimeRange>(
           context: context,
-          firstDate: DateTime(2020, 1, 1),
-          lastDate: DateTime(now.year + 5, 12, 31),
-          initialDateRange: selectedRange ??
-              DateTimeRange(
-                start: todayStart.subtract(const Duration(days: 30)),
-                end: todayEnd,
-              ),
-          helpText: 'Filter by Date Range',
-          builder: (ctx, child) {
-            return Theme(
-              data: Theme.of(ctx).copyWith(
-                colorScheme: ColorScheme.light(
-                  primary: AppColors.primaryAccent,
-                  onPrimary: Colors.white,
-                  surface: AppColors.surface,
-                  onSurface: AppColors.primaryText,
+          builder: (ctx) => _DesktopDateRangeDialog(
+            initialRange: selectedRange ??
+                DateTimeRange(
+                  start: todayStart.subtract(const Duration(days: 30)),
+                  end: todayEnd,
                 ),
-              ),
-              child: child!,
-            );
-          },
+          ),
         );
         if (picked != null) {
           onChanged(DateTimeRange(
@@ -110,40 +96,44 @@ class DateRangeFilterButton extends StatelessWidget {
             PopupMenuItem(
               value: DateRangePreset.all,
               child: Row(
+                mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(Icons.all_inclusive_rounded, size: 16),
                   SizedBox(width: 8),
-                  Text('All Dates'),
+                  Flexible(child: Text('All Dates', overflow: TextOverflow.ellipsis)),
                 ],
               ),
             ),
             PopupMenuItem(
               value: DateRangePreset.today,
               child: Row(
+                mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(Icons.today_outlined, size: 16),
                   SizedBox(width: 8),
-                  Text('Today'),
+                  Flexible(child: Text('Today', overflow: TextOverflow.ellipsis)),
                 ],
               ),
             ),
             PopupMenuItem(
               value: DateRangePreset.last7Days,
               child: Row(
+                mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(Icons.date_range_outlined, size: 16),
                   SizedBox(width: 8),
-                  Text('Last 7 Days'),
+                  Flexible(child: Text('Last 7 Days', overflow: TextOverflow.ellipsis)),
                 ],
               ),
             ),
             PopupMenuItem(
               value: DateRangePreset.thisMonth,
               child: Row(
+                mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(Icons.calendar_view_month_outlined, size: 16),
                   SizedBox(width: 8),
-                  Text('This Month'),
+                  Flexible(child: Text('This Month', overflow: TextOverflow.ellipsis)),
                 ],
               ),
             ),
@@ -151,10 +141,11 @@ class DateRangeFilterButton extends StatelessWidget {
             PopupMenuItem(
               value: DateRangePreset.custom,
               child: Row(
+                mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(Icons.edit_calendar_outlined, size: 16),
                   SizedBox(width: 8),
-                  Text('Custom Date Range...'),
+                  Flexible(child: Text('Custom Date Range...', overflow: TextOverflow.ellipsis)),
                 ],
               ),
             ),
@@ -217,6 +208,198 @@ class DateRangeFilterButton extends StatelessWidget {
           ),
         ],
       ],
+    );
+  }
+}
+
+/// Compact fixed-size desktop modal for picking a start & end date without
+/// stretching full-screen or vertically scrolling a multi-month calendar list.
+class _DesktopDateRangeDialog extends StatefulWidget {
+  final DateTimeRange initialRange;
+
+  const _DesktopDateRangeDialog({required this.initialRange});
+
+  @override
+  State<_DesktopDateRangeDialog> createState() => _DesktopDateRangeDialogState();
+}
+
+class _DesktopDateRangeDialogState extends State<_DesktopDateRangeDialog> {
+  late DateTime _startDate;
+  late DateTime _endDate;
+  bool _editingStart = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _startDate = DateTime(
+      widget.initialRange.start.year,
+      widget.initialRange.start.month,
+      widget.initialRange.start.day,
+    );
+    _endDate = DateTime(
+      widget.initialRange.end.year,
+      widget.initialRange.end.month,
+      widget.initialRange.end.day,
+    );
+    if (_endDate.isBefore(_startDate)) {
+      _endDate = _startDate;
+    }
+  }
+
+  void _applyQuickPreset(int daysBack) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    setState(() {
+      _endDate = today;
+      _startDate = daysBack == 0 ? today : today.subtract(Duration(days: daysBack));
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final fmt = DateFormat('dd MMM yyyy');
+    final firstDate = DateTime(2020, 1, 1);
+    final lastDate = DateTime(DateTime.now().year + 5, 12, 31);
+    final activeDate = _editingStart ? _startDate : _endDate;
+
+    return Dialog(
+      backgroundColor: AppColors.surface,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 480),
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('Select Date Range', style: AppTypography.cardHeading),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  ActionChip(
+                    label: const Text('Today'),
+                    onPressed: () => _applyQuickPreset(0),
+                  ),
+                  ActionChip(
+                    label: const Text('7 Days'),
+                    onPressed: () => _applyQuickPreset(6),
+                  ),
+                  ActionChip(
+                    label: const Text('30 Days'),
+                    onPressed: () => _applyQuickPreset(29),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: () => setState(() => _editingStart = true),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        decoration: BoxDecoration(
+                          color: _editingStart ? AppColors.primaryAccentLight : AppColors.surfaceSubtle,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: _editingStart ? AppColors.primaryAccent : AppColors.border,
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('From Date', style: AppTypography.metadata),
+                            const SizedBox(height: 2),
+                            Text(
+                              fmt.format(_startDate),
+                              style: AppTypography.bodyMedium.copyWith(fontWeight: FontWeight.w600),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: () => setState(() => _editingStart = false),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        decoration: BoxDecoration(
+                          color: !_editingStart ? AppColors.primaryAccentLight : AppColors.surfaceSubtle,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: !_editingStart ? AppColors.primaryAccent : AppColors.border,
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('To Date', style: AppTypography.metadata),
+                            const SizedBox(height: 2),
+                            Text(
+                              fmt.format(_endDate),
+                              style: AppTypography.bodyMedium.copyWith(fontWeight: FontWeight.w600),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              SizedBox(
+                height: 310,
+                child: CalendarDatePicker(
+                  key: ValueKey('${_editingStart ? 'start' : 'end'}-${activeDate.toIso8601String()}'),
+                  initialDate: activeDate,
+                  firstDate: _editingStart ? firstDate : _startDate,
+                  lastDate: lastDate,
+                  onDateChanged: (picked) {
+                    setState(() {
+                      if (_editingStart) {
+                        _startDate = picked;
+                        if (_endDate.isBefore(picked)) {
+                          _endDate = picked;
+                        }
+                        _editingStart = false;
+                      } else {
+                        _endDate = picked;
+                      }
+                    });
+                  },
+                ),
+              ),
+              const SizedBox(height: 10),
+              const Divider(height: 1, color: AppColors.borderSubtle),
+              const SizedBox(height: 12),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  OutlinedButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('Cancel'),
+                  ),
+                  const SizedBox(width: 10),
+                  ElevatedButton(
+                    onPressed: () => Navigator.pop(
+                      context,
+                      DateTimeRange(start: _startDate, end: _endDate),
+                    ),
+                    child: const Text('Apply Range'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

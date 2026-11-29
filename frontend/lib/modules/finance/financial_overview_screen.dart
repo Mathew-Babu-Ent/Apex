@@ -21,51 +21,28 @@ class FinancialOverviewScreen extends StatefulWidget {
 
 class _FinancialOverviewScreenState extends State<FinancialOverviewScreen> {
   bool _loadedOnce = false;
-  bool _loadingReports = false;
   String _activeReportTab = 'pl'; // pl | bs | tb
-  Map<String, dynamic>? _plReport;
-  Map<String, dynamic>? _bsReport;
-  Map<String, dynamic>? _tbReport;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     if (!_loadedOnce) {
       _loadedOnce = true;
-      _loadReports(refreshLedger: false);
+      final store = ApexScope.of(context).apexStore;
+      if (store.chartOfAccounts.isNotEmpty) {
+        store.cachedProfitAndLoss ??= store.buildLocalProfitAndLoss();
+        store.cachedBalanceSheet ??= store.buildLocalBalanceSheet();
+        store.cachedTrialBalance ??= store.buildLocalTrialBalance();
+      }
+      // Pure local-first: only hit the server automatically if no local/cached reports exist yet.
+      if (store.cachedProfitAndLoss == null &&
+          store.cachedBalanceSheet == null &&
+          store.cachedTrialBalance == null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) store.refreshFinancialReports(refreshLedger: false);
+        });
+      }
     }
-  }
-
-  Future<void> _loadReports({bool refreshLedger = true}) async {
-    if (_loadingReports) return;
-    final store = ApexScope.of(context).apexStore;
-
-    // Immediately show local offline financial statements derived from Chart of Accounts
-    // so Financial Overview & Statements render instantaneously without network blocking.
-    if (store.chartOfAccounts.isNotEmpty) {
-      setState(() {
-        _plReport ??= store.buildLocalProfitAndLoss();
-        _bsReport ??= store.buildLocalBalanceSheet();
-        _tbReport ??= store.buildLocalTrialBalance();
-      });
-    }
-
-    setState(() => _loadingReports = true);
-    if (refreshLedger) {
-      await Future.wait([store.loadAccounting(), store.loadDashboard()]);
-    }
-    final results = await Future.wait([
-      store.fetchFinancialReport('profit-and-loss'),
-      store.fetchFinancialReport('balance-sheet'),
-      store.fetchFinancialReport('trial-balance'),
-    ]);
-    if (!mounted) return;
-    setState(() {
-      _plReport = results[0]?['report'] as Map<String, dynamic>? ?? store.buildLocalProfitAndLoss();
-      _bsReport = results[1]?['report'] as Map<String, dynamic>? ?? store.buildLocalBalanceSheet();
-      _tbReport = results[2]?['report'] as Map<String, dynamic>? ?? store.buildLocalTrialBalance();
-      _loadingReports = false;
-    });
   }
 
   double _num(dynamic v) {
@@ -76,31 +53,43 @@ class _FinancialOverviewScreenState extends State<FinancialOverviewScreen> {
   @override
   Widget build(BuildContext context) {
     final store = ApexScope.of(context).apexStore;
+    return ListenableBuilder(
+      listenable: store,
+      builder: (context, _) => _buildContent(context),
+    );
+  }
 
-    final assetTotal = _bsReport != null
-        ? _num((_bsReport!['assets'] as Map?)?['total'])
+  Widget _buildContent(BuildContext context) {
+    final store = ApexScope.of(context).apexStore;
+    final plReport = store.cachedProfitAndLoss;
+    final bsReport = store.cachedBalanceSheet;
+    final tbReport = store.cachedTrialBalance;
+    final loadingReports = store.isLoadingReports;
+
+    final assetTotal = bsReport != null
+        ? _num((bsReport['assets'] as Map?)?['total'])
         : store.chartOfAccounts
             .where((a) => a.category.toLowerCase().startsWith('asset'))
             .fold(0.0, (sum, a) => sum + a.currentBalance);
 
-    final revenueTotal = _plReport != null
-        ? _num((_plReport!['revenue'] as Map?)?['total'])
+    final revenueTotal = plReport != null
+        ? _num((plReport['revenue'] as Map?)?['total'])
         : store.chartOfAccounts
             .where((a) => a.category.toLowerCase().startsWith('reven'))
             .fold(0.0, (sum, a) => sum + a.currentBalance);
 
-    final cogsTotal = _plReport != null
-        ? _num((_plReport!['costOfGoodsSold'] as Map?)?['total'])
+    final cogsTotal = plReport != null
+        ? _num((plReport['costOfGoodsSold'] as Map?)?['total'])
         : 0.0;
-    final opexTotal = _plReport != null
-        ? _num((_plReport!['operatingExpenses'] as Map?)?['total'])
+    final opexTotal = plReport != null
+        ? _num((plReport['operatingExpenses'] as Map?)?['total'])
         : store.chartOfAccounts
             .where((a) => a.category.toLowerCase().startsWith('expense'))
             .fold(0.0, (sum, a) => sum + a.currentBalance);
 
     final totalCost = cogsTotal + opexTotal;
-    final netProfit = _plReport != null
-        ? _num(_plReport!['netProfit'])
+    final netProfit = plReport != null
+        ? _num(plReport['netProfit'])
         : (revenueTotal - totalCost);
     final netMargin = revenueTotal > 0 ? (netProfit / revenueTotal) * 100 : 0.0;
 
@@ -135,15 +124,15 @@ class _FinancialOverviewScreenState extends State<FinancialOverviewScreen> {
                     runSpacing: 8,
                     children: [
                       OutlinedButton.icon(
-                        onPressed: _loadingReports ? null : () => _loadReports(refreshLedger: true),
-                        icon: _loadingReports
+                        onPressed: loadingReports ? null : () => store.refreshFinancialReports(refreshLedger: true),
+                        icon: loadingReports
                             ? const SizedBox(
                                 width: 14,
                                 height: 14,
                                 child: CircularProgressIndicator(strokeWidth: 2),
                               )
                             : const Icon(Icons.refresh, size: 16),
-                        label: Text(_loadingReports ? 'Refreshing...' : 'Refresh Reports'),
+                        label: Text(loadingReports ? 'Refreshing...' : 'Refresh Reports'),
                       ),
                       OutlinedButton.icon(
                         onPressed: () => widget.onNavigate?.call('chart_of_accounts'),
@@ -279,17 +268,17 @@ class _FinancialOverviewScreenState extends State<FinancialOverviewScreen> {
                       ],
                     ),
                     const Divider(height: 24, color: AppColors.borderSubtle),
-                    if (_loadingReports && _plReport == null && _bsReport == null && _tbReport == null)
+                    if (loadingReports && plReport == null && bsReport == null && tbReport == null)
                       const Padding(
                         padding: EdgeInsets.symmetric(vertical: 32),
                         child: Center(child: CircularProgressIndicator()),
                       )
                     else if (_activeReportTab == 'pl')
-                      _buildProfitAndLossView()
+                      _buildProfitAndLossView(plReport)
                     else if (_activeReportTab == 'bs')
-                      _buildBalanceSheetView()
+                      _buildBalanceSheetView(bsReport)
                     else
-                      _buildTrialBalanceView(),
+                      _buildTrialBalanceView(tbReport),
                   ],
                 ),
               ),
@@ -300,8 +289,7 @@ class _FinancialOverviewScreenState extends State<FinancialOverviewScreen> {
     );
   }
 
-  Widget _buildProfitAndLossView() {
-    final report = _plReport;
+  Widget _buildProfitAndLossView(Map<String, dynamic>? report) {
     if (report == null) {
       return Text('Click "Refresh Reports" to load live Profit & Loss statement.', style: AppTypography.bodySecondary);
     }
@@ -333,8 +321,7 @@ class _FinancialOverviewScreenState extends State<FinancialOverviewScreen> {
     );
   }
 
-  Widget _buildBalanceSheetView() {
-    final report = _bsReport;
+  Widget _buildBalanceSheetView(Map<String, dynamic>? report) {
     if (report == null) {
       return Text('Click "Refresh Reports" to load live Balance Sheet.', style: AppTypography.bodySecondary);
     }
@@ -371,8 +358,7 @@ class _FinancialOverviewScreenState extends State<FinancialOverviewScreen> {
     );
   }
 
-  Widget _buildTrialBalanceView() {
-    final report = _tbReport;
+  Widget _buildTrialBalanceView(Map<String, dynamic>? report) {
     if (report == null) {
       return Text('Click "Refresh Reports" to load live Trial Balance.', style: AppTypography.bodySecondary);
     }
@@ -513,7 +499,7 @@ class _FinancialOverviewScreenState extends State<FinancialOverviewScreen> {
             )
           else
             ...accounts.map((a) {
-              final amt = _num(a['amount']);
+              final amt = _num(a['amount'] ?? a['balance']);
               return Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                 child: Row(

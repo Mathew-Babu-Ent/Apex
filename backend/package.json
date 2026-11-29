@@ -13,6 +13,7 @@
     "seed:admin": "npm run build && node prisma/seed-admin.mjs",
     "prisma:clean": "tsx prisma/clean-demo-data.ts",
     "prisma:studio": "prisma studio",
+    "e2e:seed": "tsx scripts/seed-e2e.ts",
     "test": "vitest run --testTimeout=120000 --hookTimeout=120000"
   },
   "dependencies": {

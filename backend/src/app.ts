@@ -83,6 +83,21 @@ export async function buildApp(): Promise<FastifyInstance> {
     secret: resolveJwtSecret(),
   });
 
+  // Strict test-only network latency simulation for local E2E stress verification.
+  if (process.env.NODE_ENV === 'test' && process.env.E2E_TEST_HARNESS === '1') {
+    app.addHook('onRequest', async (request) => {
+      if (request.url === '/health') return;
+      const rawDelay =
+        (request.headers['x-e2e-delay-ms'] as string | undefined) ??
+        process.env.E2E_TEST_LATENCY_MS ??
+        '0';
+      const delayMs = Math.min(Math.max(parseInt(rawDelay, 10) || 0, 0), 10000);
+      if (delayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+    });
+  }
+
   // Interactive Swagger/OpenAPI Documentation (disabled in production unless explicitly opted in)
   const exposeApiDocs = process.env.NODE_ENV !== 'production' || process.env.ENABLE_API_DOCS === 'true';
   if (exposeApiDocs) {

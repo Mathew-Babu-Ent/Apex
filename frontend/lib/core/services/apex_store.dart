@@ -77,6 +77,14 @@ class ApexStore extends ChangeNotifier {
   String? activePosSessionId;
   double activePosOpeningFloat = 0.0;
   String posReceiptsFolder = '';
+  Map<String, dynamic>? cachedProfitAndLoss;
+  Map<String, dynamic>? cachedBalanceSheet;
+  Map<String, dynamic>? cachedTrialBalance;
+  bool hasLoadedDashboard = false;
+  bool isLoadingInventory = false;
+  bool isLoadingAccounting = false;
+  bool isLoadingReports = false;
+  Future<void>? _refreshInFlight;
   final Set<String> _dismissedNotificationKeys = {};
   late final SyncEngine syncEngine;
 
@@ -86,7 +94,13 @@ class ApexStore extends ChangeNotifier {
     required this.updateService,
     SyncEngine? syncEngine,
   }) {
-    this.syncEngine = syncEngine ?? SyncEngine(apiClient: apiClient, autoStart: false);
+    this.syncEngine = syncEngine ??
+        SyncEngine(
+          apiClient: apiClient,
+          autoStart: false,
+          getCompanyId: () => authService.currentCompany?.id ?? '',
+        );
+    this.syncEngine.getCompanyId ??= () => authService.currentCompany?.id ?? '';
     this.syncEngine.onPullCompleted = _handleBackgroundPullCompleted;
   }
 
@@ -165,110 +179,135 @@ class ApexStore extends ChangeNotifier {
     return DateTime.now().difference(createdAt).inMinutes < 30;
   }
 
-  /// Instant offline hydration from local SQLite database (parallel reads, sub-15ms).
-  Future<void> hydrateFromLocalStorage(String companyId) async {
-    if (!LocalDatabase.isInitialized || companyId.isEmpty) return;
+  Future<T> _safeLocalLoad<T>(
+    String label,
+    Future<T> Function() fn,
+    T fallback,
+  ) async {
     try {
-      final results = await Future.wait([
-        LocalRepository.loadProducts(companyId),
-        LocalRepository.loadCategories(companyId),
-        LocalRepository.loadSuppliers(companyId),
-        LocalRepository.loadStockMovements(companyId),
-        LocalRepository.loadCustomers(companyId),
-        LocalRepository.loadInvoices(companyId),
-        LocalRepository.loadExpenses(companyId),
-        LocalRepository.loadAccounts(companyId),
-        LocalRepository.loadJournalEntries(companyId),
-        LocalRepository.loadPurchases(companyId),
-        LocalRepository.loadPurchaseOrders(companyId),
-        LocalRepository.loadEstimates(companyId),
-        LocalRepository.loadCreditNotes(companyId),
-        LocalRepository.loadVendorCredits(companyId),
-        LocalRepository.loadDeliveryNotes(companyId),
-        LocalRepository.loadReceiptVouchers(companyId),
-        LocalRepository.loadPaymentVouchers(companyId),
-        LocalRepository.loadBankReconciliations(companyId),
-        LocalRepository.loadSales(companyId),
-        LocalRepository.loadMembers(companyId),
-        LocalRepository.loadRoles(companyId),
-        LocalRepository.loadActivityLogs(companyId),
-        LocalRepository.loadExpenseCategories(companyId),
-        LocalRepository.loadRecurringExpenses(companyId),
-        LocalRepository.loadCategorizationRules(companyId),
-        LocalRepository.loadImportBatches(companyId),
-      ]);
-
-      final localProds = results[0] as List<ProductModel>;
-      final localCats = results[1] as List<ProductCategoryModel>;
-      final localSuppliers = results[2] as List<SupplierModel>;
-      final localMovements = results[3] as List<StockMovementModel>;
-      final localCusts = results[4] as List<CustomerModel>;
-      final localInvs = results[5] as List<InvoiceModel>;
-      final localExps = results[6] as List<ExpenseModel>;
-      final localAccs = results[7] as List<AccountModel>;
-      final localJournals = results[8] as List<JournalEntryModel>;
-      final localPurchases = results[9] as List<PurchaseBillModel>;
-      final localPos = results[10] as List<PurchaseOrderModel>;
-      final localEstimates = results[11] as List<EstimateModel>;
-      final localCreditNotes = results[12] as List<CreditNoteModel>;
-      final localVendorCredits = results[13] as List<VendorCreditModel>;
-      final localDns = results[14] as List<DeliveryNoteModel>;
-      final localRvs = results[15] as List<ReceiptVoucherModel>;
-      final localPvs = results[16] as List<PaymentVoucherModel>;
-      final localRecs = results[17] as List<BankReconciliationModel>;
-      final localSales = results[18] as List<Map<String, dynamic>>;
-      final localMembers = results[19] as List<MemberModel>;
-      final localRoles = results[20] as List<RoleModel>;
-      final localLogs = results[21] as List<ActivityLogModel>;
-      final localExpCats = results[22] as List<ExpenseCategoryModel>;
-      final localRecurring = results[23] as List<RecurringExpenseModel>;
-      final localRules = results[24] as List<CategorizationRuleModel>;
-      final localBatches = results[25] as List<ImportBatchModel>;
-
-      if (localProds.isNotEmpty) products = localProds;
-      if (localCats.isNotEmpty) productCategories = localCats;
-      if (localSuppliers.isNotEmpty) suppliers = localSuppliers;
-      if (localMovements.isNotEmpty) stockMovements = localMovements;
-      if (localCusts.isNotEmpty) customers = localCusts;
-      if (localInvs.isNotEmpty) invoices = localInvs;
-      if (localEstimates.isNotEmpty) estimates = localEstimates;
-      if (localDns.isNotEmpty) deliveryNotes = localDns;
-      if (localRvs.isNotEmpty) receiptVouchers = localRvs;
-      if (localExps.isNotEmpty) expenses = localExps;
-      if (localAccs.isNotEmpty) chartOfAccounts = localAccs;
-      if (localJournals.isNotEmpty) journalEntries = localJournals;
-      if (localPurchases.isNotEmpty) purchaseBills = localPurchases;
-      if (localPos.isNotEmpty) purchaseOrders = localPos;
-      if (localCreditNotes.isNotEmpty) creditNotes = localCreditNotes;
-      if (localVendorCredits.isNotEmpty) vendorCredits = localVendorCredits;
-      if (localPvs.isNotEmpty) paymentVouchers = localPvs;
-      if (localRecs.isNotEmpty) bankReconciliations = localRecs;
-      if (localSales.isNotEmpty) posSales = localSales;
-      if (localMembers.isNotEmpty) members = localMembers;
-      if (localRoles.isNotEmpty) roles = localRoles;
-      if (localLogs.isNotEmpty) activityLogs = localLogs;
-      if (localExpCats.isNotEmpty) expenseCategories = localExpCats;
-      if (localRecurring.isNotEmpty) recurringExpenses = localRecurring;
-      if (localRules.isNotEmpty) categorizationRules = localRules;
-      if (localBatches.isNotEmpty) importBatches = localBatches;
-
-      notifyListeners();
+      return await fn();
     } catch (e) {
-      debugPrint('Local SQLite hydration note: $e');
+      debugPrint('Local SQLite [$label] load note: $e');
+      return fallback;
     }
   }
 
+  /// Instant offline hydration from local SQLite database (parallel reads, sub-15ms),
+  /// isolating each table read so a schema issue in one table never blanks other modules.
+  Future<void> hydrateFromLocalStorage(String companyId) async {
+    if (!LocalDatabase.isInitialized || companyId.isEmpty) return;
+
+    final results = await Future.wait<dynamic>([
+      _safeLocalLoad('products', () => LocalRepository.loadProducts(companyId), <ProductModel>[]),
+      _safeLocalLoad('categories', () => LocalRepository.loadCategories(companyId), <ProductCategoryModel>[]),
+      _safeLocalLoad('suppliers', () => LocalRepository.loadSuppliers(companyId), <SupplierModel>[]),
+      _safeLocalLoad('stockMovements', () => LocalRepository.loadStockMovements(companyId), <StockMovementModel>[]),
+      _safeLocalLoad('customers', () => LocalRepository.loadCustomers(companyId), <CustomerModel>[]),
+      _safeLocalLoad('invoices', () => LocalRepository.loadInvoices(companyId), <InvoiceModel>[]),
+      _safeLocalLoad('expenses', () => LocalRepository.loadExpenses(companyId), <ExpenseModel>[]),
+      _safeLocalLoad('accounts', () => LocalRepository.loadAccounts(companyId), <AccountModel>[]),
+      _safeLocalLoad('journals', () => LocalRepository.loadJournalEntries(companyId), <JournalEntryModel>[]),
+      _safeLocalLoad('purchases', () => LocalRepository.loadPurchases(companyId), <PurchaseBillModel>[]),
+      _safeLocalLoad('purchaseOrders', () => LocalRepository.loadPurchaseOrders(companyId), <PurchaseOrderModel>[]),
+      _safeLocalLoad('estimates', () => LocalRepository.loadEstimates(companyId), <EstimateModel>[]),
+      _safeLocalLoad('creditNotes', () => LocalRepository.loadCreditNotes(companyId), <CreditNoteModel>[]),
+      _safeLocalLoad('vendorCredits', () => LocalRepository.loadVendorCredits(companyId), <VendorCreditModel>[]),
+      _safeLocalLoad('deliveryNotes', () => LocalRepository.loadDeliveryNotes(companyId), <DeliveryNoteModel>[]),
+      _safeLocalLoad('receiptVouchers', () => LocalRepository.loadReceiptVouchers(companyId), <ReceiptVoucherModel>[]),
+      _safeLocalLoad('paymentVouchers', () => LocalRepository.loadPaymentVouchers(companyId), <PaymentVoucherModel>[]),
+      _safeLocalLoad('bankReconciliations', () => LocalRepository.loadBankReconciliations(companyId), <BankReconciliationModel>[]),
+      _safeLocalLoad('sales', () => LocalRepository.loadSales(companyId), <Map<String, dynamic>>[]),
+      _safeLocalLoad('members', () => LocalRepository.loadMembers(companyId), <MemberModel>[]),
+      _safeLocalLoad('roles', () => LocalRepository.loadRoles(companyId), <RoleModel>[]),
+      _safeLocalLoad('activityLogs', () => LocalRepository.loadActivityLogs(companyId), <ActivityLogModel>[]),
+      _safeLocalLoad('expenseCategories', () => LocalRepository.loadExpenseCategories(companyId), <ExpenseCategoryModel>[]),
+      _safeLocalLoad('recurringExpenses', () => LocalRepository.loadRecurringExpenses(companyId), <RecurringExpenseModel>[]),
+      _safeLocalLoad('categorizationRules', () => LocalRepository.loadCategorizationRules(companyId), <CategorizationRuleModel>[]),
+      _safeLocalLoad('importBatches', () => LocalRepository.loadImportBatches(companyId), <ImportBatchModel>[]),
+    ]);
+
+    final localProds = results[0] as List<ProductModel>;
+    final localCats = results[1] as List<ProductCategoryModel>;
+    final localSuppliers = results[2] as List<SupplierModel>;
+    final localMovements = results[3] as List<StockMovementModel>;
+    final localCusts = results[4] as List<CustomerModel>;
+    final localInvs = results[5] as List<InvoiceModel>;
+    final localExps = results[6] as List<ExpenseModel>;
+    final localAccs = results[7] as List<AccountModel>;
+    final localJournals = results[8] as List<JournalEntryModel>;
+    final localPurchases = results[9] as List<PurchaseBillModel>;
+    final localPos = results[10] as List<PurchaseOrderModel>;
+    final localEstimates = results[11] as List<EstimateModel>;
+    final localCreditNotes = results[12] as List<CreditNoteModel>;
+    final localVendorCredits = results[13] as List<VendorCreditModel>;
+    final localDns = results[14] as List<DeliveryNoteModel>;
+    final localRvs = results[15] as List<ReceiptVoucherModel>;
+    final localPvs = results[16] as List<PaymentVoucherModel>;
+    final localRecs = results[17] as List<BankReconciliationModel>;
+    final localSales = results[18] as List<Map<String, dynamic>>;
+    final localMembers = results[19] as List<MemberModel>;
+    final localRoles = results[20] as List<RoleModel>;
+    final localLogs = results[21] as List<ActivityLogModel>;
+    final localExpCats = results[22] as List<ExpenseCategoryModel>;
+    final localRecurring = results[23] as List<RecurringExpenseModel>;
+    final localRules = results[24] as List<CategorizationRuleModel>;
+    final localBatches = results[25] as List<ImportBatchModel>;
+
+    if (localProds.isNotEmpty) products = localProds;
+    if (localCats.isNotEmpty) productCategories = localCats;
+    if (localSuppliers.isNotEmpty) suppliers = localSuppliers;
+    if (localMovements.isNotEmpty) stockMovements = localMovements;
+    if (localCusts.isNotEmpty) customers = localCusts;
+    if (localInvs.isNotEmpty) invoices = localInvs;
+    if (localEstimates.isNotEmpty) estimates = localEstimates;
+    if (localDns.isNotEmpty) deliveryNotes = localDns;
+    if (localRvs.isNotEmpty) receiptVouchers = localRvs;
+    if (localExps.isNotEmpty) expenses = localExps;
+    if (localAccs.isNotEmpty) {
+      chartOfAccounts = localAccs;
+      cachedProfitAndLoss ??= buildLocalProfitAndLoss();
+      cachedBalanceSheet ??= buildLocalBalanceSheet();
+      cachedTrialBalance ??= buildLocalTrialBalance();
+    }
+    if (localJournals.isNotEmpty) journalEntries = localJournals;
+    if (localPurchases.isNotEmpty) purchaseBills = localPurchases;
+    if (localPos.isNotEmpty) purchaseOrders = localPos;
+    if (localCreditNotes.isNotEmpty) creditNotes = localCreditNotes;
+    if (localVendorCredits.isNotEmpty) vendorCredits = localVendorCredits;
+    if (localPvs.isNotEmpty) paymentVouchers = localPvs;
+    if (localRecs.isNotEmpty) bankReconciliations = localRecs;
+    if (localSales.isNotEmpty) posSales = localSales;
+    if (localMembers.isNotEmpty) members = localMembers;
+    if (localRoles.isNotEmpty) roles = localRoles;
+    if (localLogs.isNotEmpty) activityLogs = localLogs;
+    if (localExpCats.isNotEmpty) expenseCategories = localExpCats;
+    if (localRecurring.isNotEmpty) recurringExpenses = localRecurring;
+    if (localRules.isNotEmpty) categorizationRules = localRules;
+    if (localBatches.isNotEmpty) importBatches = localBatches;
+
+    notifyListeners();
+  }
+
   /// Load initial workspace snapshot cleanly without blocking UI on cloud latency.
-  Future<void> refreshAll({String timeframe = 'this_month'}) async {
-    if (!authService.isAuthenticated) return;
+  /// Deduplicates concurrent login/bootstrap triggers so startup never floods the server.
+  Future<void> refreshAll({String timeframe = 'this_month'}) {
+    if (!authService.isAuthenticated) return Future.value();
+    if (_refreshInFlight != null) return _refreshInFlight!;
+    final future = _executeRefreshAll(timeframe: timeframe).whenComplete(() {
+      _refreshInFlight = null;
+    });
+    _refreshInFlight = future;
+    return future;
+  }
+
+  Future<void> _executeRefreshAll({String timeframe = 'this_month'}) async {
     final companyId = authService.currentCompany?.id ?? '';
     if (companyId.isNotEmpty) {
       await hydrateFromLocalStorage(companyId);
     }
 
-    // With SQLite initialized, COA + local state are immediately usable (<15ms).
-    final hasLocalData = LocalDatabase.isInitialized ||
-        products.isNotEmpty ||
+    // Only treat workspace as locally ready when real records exist (not merely an open empty DB).
+    final hasLocalData = products.isNotEmpty ||
         invoices.isNotEmpty ||
         customers.isNotEmpty ||
         chartOfAccounts.isNotEmpty ||
@@ -282,17 +321,15 @@ class ApexStore extends ChangeNotifier {
 
     Future<void> runStaggeredSync() async {
       try {
-        // Stagger cloud loads into small bounded batches to prevent DB pool saturation & timeouts.
+        // Batch 1 pulls unified sync snapshot + dashboard + accounting + inventory without starving inventory.
         await Future.wait([
           syncEngine.pullNow(),
           loadDashboard(timeframe: timeframe),
           loadAccounting(),
-        ]);
-        await Future.wait([
           loadProductsAndInventory(),
-          loadInvoicingAndCustomers(),
         ]);
         await Future.wait([
+          loadInvoicingAndCustomers(),
           loadPurchases(),
           loadExpenses(),
           loadPosSales(),
@@ -300,6 +337,7 @@ class ApexStore extends ChangeNotifier {
         await Future.wait([
           loadTeamAndRbac(),
           loadAuditLogs(),
+          refreshFinancialReports(refreshLedger: false),
         ]);
       } catch (e) {
         _lastError = e.toString();
@@ -432,6 +470,14 @@ class ApexStore extends ChangeNotifier {
     importBatches = [];
     activePosSessionId = null;
     activePosOpeningFloat = 0.0;
+    cachedProfitAndLoss = null;
+    cachedBalanceSheet = null;
+    cachedTrialBalance = null;
+    hasLoadedDashboard = false;
+    isLoadingInventory = false;
+    isLoadingAccounting = false;
+    isLoadingReports = false;
+    _refreshInFlight = null;
     updateService.setActiveShiftState(false);
     notifyListeners();
   }
@@ -570,10 +616,14 @@ class ApexStore extends ChangeNotifier {
   /// Offline fallback for Financial Statements derived strictly from local Chart of Accounts.
   Map<String, dynamic> buildLocalProfitAndLoss() {
     List<Map<String, dynamic>> mapCat(bool Function(AccountModel a) pred) =>
-        chartOfAccounts.where(pred).map((a) => {
-          'code': a.code,
-          'name': a.name,
-          'balance': _roundBhd(a.currentBalance),
+        chartOfAccounts.where(pred).map((a) {
+          final rounded = _roundBhd(a.currentBalance);
+          return {
+            'code': a.code,
+            'name': a.name,
+            'amount': rounded,
+            'balance': rounded,
+          };
         }).toList();
 
     final revList = mapCat((a) => a.category.toLowerCase().startsWith('reven'));
@@ -601,11 +651,15 @@ class ApexStore extends ChangeNotifier {
     List<Map<String, dynamic>> mapCat(String prefix) =>
         chartOfAccounts
             .where((a) => a.category.toLowerCase().startsWith(prefix))
-            .map((a) => {
-                  'code': a.code,
-                  'name': a.name,
-                  'balance': _roundBhd(a.currentBalance),
-                })
+            .map((a) {
+              final rounded = _roundBhd(a.currentBalance);
+              return {
+                'code': a.code,
+                'name': a.name,
+                'amount': rounded,
+                'balance': rounded,
+              };
+            })
             .toList();
 
     final assets = mapCat('asset');
@@ -666,130 +720,174 @@ class ApexStore extends ChangeNotifier {
     );
     if (res != null) {
       dashboardSummary = OwnerDashboardSummary.fromJson(res);
+      hasLoadedDashboard = true;
       notifyListeners();
     }
   }
 
   Future<void> loadProductsAndInventory() async {
-    final compId = authService.currentCompany?.id ?? '';
-    if (compId.isNotEmpty && products.isEmpty) {
-      final cached = await Future.wait([
-        LocalRepository.loadProducts(compId),
-        LocalRepository.loadCategories(compId),
-        LocalRepository.loadSuppliers(compId),
-        LocalRepository.loadStockMovements(compId),
-      ]);
-      final p = cached[0] as List<ProductModel>;
-      final c = cached[1] as List<ProductCategoryModel>;
-      final s = cached[2] as List<SupplierModel>;
-      final m = cached[3] as List<StockMovementModel>;
-      if (p.isNotEmpty) products = p;
-      if (c.isNotEmpty) productCategories = c;
-      if (s.isNotEmpty) suppliers = s;
-      if (m.isNotEmpty) stockMovements = m;
-      if (p.isNotEmpty || c.isNotEmpty || s.isNotEmpty || m.isNotEmpty) {
-        notifyListeners();
+    isLoadingInventory = true;
+    notifyListeners();
+    try {
+      final compId = authService.currentCompany?.id ?? '';
+      if (compId.isNotEmpty && products.isEmpty) {
+        final cached = await Future.wait([
+          _safeLocalLoad('products', () => LocalRepository.loadProducts(compId), <ProductModel>[]),
+          _safeLocalLoad('categories', () => LocalRepository.loadCategories(compId), <ProductCategoryModel>[]),
+          _safeLocalLoad('suppliers', () => LocalRepository.loadSuppliers(compId), <SupplierModel>[]),
+          _safeLocalLoad('stockMovements', () => LocalRepository.loadStockMovements(compId), <StockMovementModel>[]),
+        ]);
+        final p = cached[0] as List<ProductModel>;
+        final c = cached[1] as List<ProductCategoryModel>;
+        final s = cached[2] as List<SupplierModel>;
+        final m = cached[3] as List<StockMovementModel>;
+        if (p.isNotEmpty) products = p;
+        if (c.isNotEmpty) productCategories = c;
+        if (s.isNotEmpty) suppliers = s;
+        if (m.isNotEmpty) stockMovements = m;
+        if (p.isNotEmpty || c.isNotEmpty || s.isNotEmpty || m.isNotEmpty) {
+          notifyListeners();
+        }
       }
-    }
 
-    final results = await Future.wait([
-      _safeFetch(() => apiClient.getJson('/api/v1/products')),
-      _safeFetch(() => apiClient.getJson('/api/v1/inventory/categories')),
-      _safeFetch(() => apiClient.getJson('/api/v1/suppliers')),
-      _safeFetch(() => apiClient.getJson('/api/v1/inventory/movements')),
-    ]);
+      final results = await Future.wait([
+        _safeFetch(() => apiClient.getJson('/api/v1/products')),
+        _safeFetch(() => apiClient.getJson('/api/v1/inventory/categories')),
+        _safeFetch(() => apiClient.getJson('/api/v1/suppliers')),
+        _safeFetch(() => apiClient.getJson('/api/v1/inventory/movements')),
+      ]);
 
-    bool updated = false;
-    if (results[0]?['products'] is List) {
-      products = (results[0]!['products'] as List)
-          .whereType<Map<String, dynamic>>()
-          .map(ProductModel.fromJson)
-          .toList();
-      updated = true;
+      bool updated = false;
+      if (results[0]?['products'] is List) {
+        products = (results[0]!['products'] as List)
+            .whereType<Map<String, dynamic>>()
+            .map(ProductModel.fromJson)
+            .toList();
+        updated = true;
+      }
+      if (results[1]?['categories'] is List) {
+        productCategories = (results[1]!['categories'] as List)
+            .whereType<Map<String, dynamic>>()
+            .map(ProductCategoryModel.fromJson)
+            .toList();
+        updated = true;
+      }
+      if (results[2]?['suppliers'] is List) {
+        suppliers = (results[2]!['suppliers'] as List)
+            .whereType<Map<String, dynamic>>()
+            .map(SupplierModel.fromJson)
+            .toList();
+        updated = true;
+      }
+      if (results[3]?['movements'] is List) {
+        stockMovements = (results[3]!['movements'] as List)
+            .whereType<Map<String, dynamic>>()
+            .map(StockMovementModel.fromJson)
+            .toList();
+        updated = true;
+      }
+      if (compId.isNotEmpty && updated) {
+        if (products.isNotEmpty) unawaited(LocalRepository.saveProducts(products, compId));
+        if (productCategories.isNotEmpty) unawaited(LocalRepository.saveCategories(productCategories, compId));
+        if (suppliers.isNotEmpty) unawaited(LocalRepository.saveSuppliers(suppliers, compId));
+        if (stockMovements.isNotEmpty) unawaited(LocalRepository.saveStockMovements(stockMovements, compId));
+      }
+      if (updated) notifyListeners();
+    } finally {
+      isLoadingInventory = false;
+      notifyListeners();
     }
-    if (results[1]?['categories'] is List) {
-      productCategories = (results[1]!['categories'] as List)
-          .whereType<Map<String, dynamic>>()
-          .map(ProductCategoryModel.fromJson)
-          .toList();
-      updated = true;
-    }
-    if (results[2]?['suppliers'] is List) {
-      suppliers = (results[2]!['suppliers'] as List)
-          .whereType<Map<String, dynamic>>()
-          .map(SupplierModel.fromJson)
-          .toList();
-      updated = true;
-    }
-    if (results[3]?['movements'] is List) {
-      stockMovements = (results[3]!['movements'] as List)
-          .whereType<Map<String, dynamic>>()
-          .map(StockMovementModel.fromJson)
-          .toList();
-      updated = true;
-    }
-    if (compId.isNotEmpty && updated) {
-      if (products.isNotEmpty) unawaited(LocalRepository.saveProducts(products, compId));
-      if (productCategories.isNotEmpty) unawaited(LocalRepository.saveCategories(productCategories, compId));
-      if (suppliers.isNotEmpty) unawaited(LocalRepository.saveSuppliers(suppliers, compId));
-      if (stockMovements.isNotEmpty) unawaited(LocalRepository.saveStockMovements(stockMovements, compId));
-    }
-    if (updated) notifyListeners();
   }
 
   Future<void> loadAccounting() async {
-    final compId = authService.currentCompany?.id ?? '';
-    if (compId.isNotEmpty) {
-      final localAccs = await LocalRepository.loadAccounts(compId);
-      final localJournals = await LocalRepository.loadJournalEntries(compId);
-      if (localAccs.isNotEmpty) chartOfAccounts = localAccs;
-      if (localJournals.isNotEmpty) journalEntries = localJournals;
-      if (localAccs.isNotEmpty || localJournals.isNotEmpty) notifyListeners();
-    }
+    isLoadingAccounting = true;
+    notifyListeners();
+    try {
+      final compId = authService.currentCompany?.id ?? '';
+      if (compId.isNotEmpty) {
+        final localAccs = await _safeLocalLoad('accounts', () => LocalRepository.loadAccounts(compId), <AccountModel>[]);
+        final localJournals = await _safeLocalLoad('journals', () => LocalRepository.loadJournalEntries(compId), <JournalEntryModel>[]);
+        if (localAccs.isNotEmpty) chartOfAccounts = localAccs;
+        if (localJournals.isNotEmpty) journalEntries = localJournals;
+        if (localAccs.isNotEmpty || localJournals.isNotEmpty) notifyListeners();
+      }
 
-    final results = await Future.wait([
-      _safeFetch(() => apiClient.getJson('/api/v1/accounting/accounts')),
-      _safeFetch(() => apiClient.getJson('/api/v1/accounting/journals')),
-      _safeFetch(() => apiClient.getJson('/api/v1/reconciliations')),
-    ]);
+      final results = await Future.wait([
+        _safeFetch(() => apiClient.getJson('/api/v1/accounting/accounts')),
+        _safeFetch(() => apiClient.getJson('/api/v1/accounting/journals')),
+        _safeFetch(() => apiClient.getJson('/api/v1/reconciliations')),
+      ]);
 
-    bool updated = false;
-    if (results[0]?['accounts'] is List) {
-      chartOfAccounts = (results[0]!['accounts'] as List)
-          .whereType<Map<String, dynamic>>()
-          .map(AccountModel.fromJson)
-          .toList();
-      if (compId.isNotEmpty) unawaited(LocalRepository.saveAccounts(chartOfAccounts, compId));
-      updated = true;
+      bool updated = false;
+      if (results[0]?['accounts'] is List) {
+        chartOfAccounts = (results[0]!['accounts'] as List)
+            .whereType<Map<String, dynamic>>()
+            .map(AccountModel.fromJson)
+            .toList();
+        if (compId.isNotEmpty) unawaited(LocalRepository.saveAccounts(chartOfAccounts, compId));
+        updated = true;
+      }
+      if (results[1]?['entries'] is List) {
+        journalEntries = (results[1]!['entries'] as List)
+            .whereType<Map<String, dynamic>>()
+            .map(JournalEntryModel.fromJson)
+            .toList();
+        if (compId.isNotEmpty) unawaited(LocalRepository.saveJournalEntries(journalEntries, compId));
+        updated = true;
+      } else if (results[1]?['journals'] is List) {
+        journalEntries = (results[1]!['journals'] as List)
+            .whereType<Map<String, dynamic>>()
+            .map(JournalEntryModel.fromJson)
+            .toList();
+        if (compId.isNotEmpty) unawaited(LocalRepository.saveJournalEntries(journalEntries, compId));
+        updated = true;
+      }
+      if (results[2]?['reconciliations'] is List) {
+        bankReconciliations = (results[2]!['reconciliations'] as List)
+            .whereType<Map<String, dynamic>>()
+            .map(BankReconciliationModel.fromJson)
+            .toList();
+        if (compId.isNotEmpty) unawaited(LocalRepository.saveBankReconciliations(bankReconciliations, compId));
+        updated = true;
+      }
+      if (updated) notifyListeners();
+    } finally {
+      isLoadingAccounting = false;
+      notifyListeners();
     }
-    if (results[1]?['entries'] is List) {
-      journalEntries = (results[1]!['entries'] as List)
-          .whereType<Map<String, dynamic>>()
-          .map(JournalEntryModel.fromJson)
-          .toList();
-      if (compId.isNotEmpty) unawaited(LocalRepository.saveJournalEntries(journalEntries, compId));
-      updated = true;
-    } else if (results[1]?['journals'] is List) {
-      journalEntries = (results[1]!['journals'] as List)
-          .whereType<Map<String, dynamic>>()
-          .map(JournalEntryModel.fromJson)
-          .toList();
-      if (compId.isNotEmpty) unawaited(LocalRepository.saveJournalEntries(journalEntries, compId));
-      updated = true;
-    }
-    if (results[2]?['reconciliations'] is List) {
-      bankReconciliations = (results[2]!['reconciliations'] as List)
-          .whereType<Map<String, dynamic>>()
-          .map(BankReconciliationModel.fromJson)
-          .toList();
-      if (compId.isNotEmpty) unawaited(LocalRepository.saveBankReconciliations(bankReconciliations, compId));
-      updated = true;
-    }
-    if (updated) notifyListeners();
   }
 
   Future<void> loadInvoicingAndCustomers() async {
     final compId = authService.currentCompany?.id ?? '';
+    if (compId.isNotEmpty && invoices.isEmpty) {
+      final cached = await Future.wait<dynamic>([
+        _safeLocalLoad('invoices', () => LocalRepository.loadInvoices(compId), <InvoiceModel>[]),
+        _safeLocalLoad('customers', () => LocalRepository.loadCustomers(compId), <CustomerModel>[]),
+        _safeLocalLoad('creditNotes', () => LocalRepository.loadCreditNotes(compId), <CreditNoteModel>[]),
+        _safeLocalLoad('estimates', () => LocalRepository.loadEstimates(compId), <EstimateModel>[]),
+        _safeLocalLoad('deliveryNotes', () => LocalRepository.loadDeliveryNotes(compId), <DeliveryNoteModel>[]),
+        _safeLocalLoad('receiptVouchers', () => LocalRepository.loadReceiptVouchers(compId), <ReceiptVoucherModel>[]),
+        _safeLocalLoad('paymentVouchers', () => LocalRepository.loadPaymentVouchers(compId), <PaymentVoucherModel>[]),
+      ]);
+      final inv = cached[0] as List<InvoiceModel>;
+      final cust = cached[1] as List<CustomerModel>;
+      final cn = cached[2] as List<CreditNoteModel>;
+      final est = cached[3] as List<EstimateModel>;
+      final dn = cached[4] as List<DeliveryNoteModel>;
+      final rv = cached[5] as List<ReceiptVoucherModel>;
+      final pv = cached[6] as List<PaymentVoucherModel>;
+      if (inv.isNotEmpty) invoices = inv;
+      if (cust.isNotEmpty) customers = cust;
+      if (cn.isNotEmpty) creditNotes = cn;
+      if (est.isNotEmpty) estimates = est;
+      if (dn.isNotEmpty) deliveryNotes = dn;
+      if (rv.isNotEmpty) receiptVouchers = rv;
+      if (pv.isNotEmpty) paymentVouchers = pv;
+      if (inv.isNotEmpty || cust.isNotEmpty || cn.isNotEmpty || est.isNotEmpty) {
+        notifyListeners();
+      }
+    }
+
     final results = await Future.wait([
       _safeFetch(() => apiClient.getJson('/api/v1/invoices')),
       _safeFetch(() => apiClient.getJson('/api/v1/customers')),
@@ -1958,6 +2056,39 @@ class ApexStore extends ChangeNotifier {
     return _safeFetch(
       () => apiClient.getJson('/api/v1/accounting/reports/$endpoint', query: query),
     );
+  }
+
+  /// Populates cached Financial Statements on the store so Financial Overview switches at 0ms.
+  Future<void> refreshFinancialReports({bool refreshLedger = false}) async {
+    if (isLoadingReports) return;
+
+    if (chartOfAccounts.isNotEmpty) {
+      cachedProfitAndLoss ??= buildLocalProfitAndLoss();
+      cachedBalanceSheet ??= buildLocalBalanceSheet();
+      cachedTrialBalance ??= buildLocalTrialBalance();
+    }
+
+    isLoadingReports = true;
+    notifyListeners();
+    try {
+      if (refreshLedger) {
+        await Future.wait([loadAccounting(), loadDashboard()]);
+      }
+      final results = await Future.wait([
+        fetchFinancialReport('profit-and-loss'),
+        fetchFinancialReport('balance-sheet'),
+        fetchFinancialReport('trial-balance'),
+      ]);
+      cachedProfitAndLoss = results[0]?['report'] as Map<String, dynamic>? ??
+          (chartOfAccounts.isNotEmpty ? buildLocalProfitAndLoss() : cachedProfitAndLoss);
+      cachedBalanceSheet = results[1]?['report'] as Map<String, dynamic>? ??
+          (chartOfAccounts.isNotEmpty ? buildLocalBalanceSheet() : cachedBalanceSheet);
+      cachedTrialBalance = results[2]?['report'] as Map<String, dynamic>? ??
+          (chartOfAccounts.isNotEmpty ? buildLocalTrialBalance() : cachedTrialBalance);
+    } finally {
+      isLoadingReports = false;
+      notifyListeners();
+    }
   }
 
   Future<({bool success, String message})> createCustomer(Map<String, dynamic> body) async {

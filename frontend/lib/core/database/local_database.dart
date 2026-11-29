@@ -22,7 +22,7 @@ class LocalDatabase {
   static bool get isInitialized => _db != null;
 
   /// Initializes SQLite FFI and creates/migrates schema tables.
-  static Future<Database> init({String? inMemoryPath}) async {
+  static Future<Database> init({String? inMemoryPath, String? dbFilePath}) async {
     if (_db != null && _db!.isOpen) {
       return _db!;
     }
@@ -38,6 +38,12 @@ class LocalDatabase {
     String dbPath;
     if (inMemoryPath != null) {
       dbPath = inMemoryPath;
+    } else if (dbFilePath != null && dbFilePath.isNotEmpty) {
+      final parent = Directory(p.dirname(dbFilePath));
+      if (!await parent.exists()) {
+        await parent.create(recursive: true);
+      }
+      dbPath = dbFilePath;
     } else {
       final appSupportDir = await getApplicationSupportDirectory();
       final dbDir = Directory(p.join(appSupportDir.path, 'Apex', 'database'));

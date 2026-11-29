@@ -11,6 +11,7 @@ class AppCard extends StatelessWidget {
   final Widget? action;
   final EdgeInsetsGeometry padding;
   final Color? backgroundColor;
+  final bool expandChild;
 
   const AppCard({
     super.key,
@@ -20,10 +21,16 @@ class AppCard extends StatelessWidget {
     this.action,
     this.padding = const EdgeInsets.all(20),
     this.backgroundColor,
+    this.expandChild = false,
   });
 
   @override
   Widget build(BuildContext context) {
+    final body = Padding(
+      padding: padding,
+      child: child,
+    );
+
     return Container(
       decoration: BoxDecoration(
         color: backgroundColor ?? AppColors.surface,
@@ -32,7 +39,7 @@ class AppCard extends StatelessWidget {
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
+        mainAxisSize: expandChild ? MainAxisSize.max : MainAxisSize.min,
         children: [
           if (title != null || action != null) ...[
             Padding(
@@ -62,10 +69,7 @@ class AppCard extends StatelessWidget {
             ),
             const Divider(height: 1, thickness: 1, color: AppColors.border),
           ],
-          Padding(
-            padding: padding,
-            child: child,
-          ),
+          if (expandChild) Expanded(child: body) else body,
         ],
       ),
     );

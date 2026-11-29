@@ -17,12 +17,15 @@ import 'package:frontend/core/services/update_service.dart';
 import 'package:frontend/core/config/platform_helper.dart';
 import 'package:frontend/core/database/local_database.dart';
 import 'package:frontend/core/sync/sync_engine.dart';
+import 'package:frontend/core/shell/app_shell.dart';
 import 'package:frontend/core/utils/bahrain_bank_presets.dart';
 import 'package:frontend/core/utils/statement_pdf_helper.dart';
 import 'package:frontend/core/utils/xlsx_export_helper.dart';
 import 'package:frontend/core/widgets/apex_splash_screen.dart';
 import 'package:frontend/core/widgets/date_range_filter_button.dart';
 import 'package:frontend/core/widgets/terms_acceptance_modal.dart';
+import 'package:frontend/modules/finance/chart_of_accounts_screen.dart';
+import 'package:frontend/modules/inventory/inventory_screen.dart';
 
 void main() {
   testWidgets('ApexSplashScreen centers core content in viewport and displays v1.2.1', (tester) async {
@@ -334,5 +337,212 @@ void main() {
     expect(store.suggestRuleForDescription('EWA BILL')?.accountCode, '6030');
 
     await LocalDatabase.close();
+  });
+
+  test('buildLocalProfitAndLoss & buildLocalBalanceSheet include amount and balance keys', () async {
+    final mockClient = MockClient((_) async => http.Response('{}', 200));
+    final apiClient = ApiClient(baseUrl: 'http://localhost:3000', httpClient: mockClient);
+    final tokenStore = MemoryTokenStore();
+    final authService = AuthService(apiClient: apiClient, tokenStore: tokenStore);
+    final store = ApexStore(
+      apiClient: apiClient,
+      authService: authService,
+      updateService: UpdateService(apiClient: apiClient, tokenStore: tokenStore),
+      syncEngine: SyncEngine(apiClient: apiClient),
+    );
+    store.chartOfAccounts = [
+      AccountModel(id: 'a-1010', code: '1010', name: 'Cash on Hand', category: 'Asset', normalBalance: 'Debit', currentBalance: 250.5),
+      AccountModel(id: 'a-4010', code: '4010', name: 'Product Sales Revenue', category: 'Revenue', normalBalance: 'Credit', currentBalance: 250.5),
+    ];
+
+    final pl = store.buildLocalProfitAndLoss();
+    final bs = store.buildLocalBalanceSheet();
+    final revAccounts = (pl['revenue'] as Map)['accounts'] as List;
+    final assetAccounts = (bs['assets'] as Map)['accounts'] as List;
+    expect(revAccounts.first['amount'], 250.5);
+    expect(revAccounts.first['balance'], 250.5);
+    expect(assetAccounts.first['amount'], 250.5);
+    expect(assetAccounts.first['balance'], 250.5);
+  });
+
+  testWidgets('InventoryScreen & ChartOfAccountsScreen rebuild reactively when ApexStore notifies', (tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final mockClient = MockClient((_) async => http.Response('{}', 200));
+    final apiClient = ApiClient(baseUrl: 'http://localhost:3000', httpClient: mockClient);
+    final tokenStore = MemoryTokenStore();
+    await tokenStore.saveToken('jwt.test');
+    final authService = AuthService(apiClient: apiClient, tokenStore: tokenStore);
+    final store = ApexStore(
+      apiClient: apiClient,
+      authService: authService,
+      updateService: UpdateService(apiClient: apiClient, tokenStore: tokenStore),
+      syncEngine: SyncEngine(apiClient: apiClient),
+    );
+    final hardwareService = HardwareService(tokenStore: tokenStore);
+
+    await tester.pumpWidget(
+      ApexScope(
+        apiClient: apiClient,
+        authService: authService,
+        updateService: UpdateService(apiClient: apiClient, tokenStore: tokenStore),
+        apexStore: store,
+        hardwareService: hardwareService,
+        child: MaterialApp(
+          home: Scaffold(
+            body: Column(
+              children: [
+                Expanded(child: InventoryScreen()),
+                Expanded(child: ChartOfAccountsScreen()),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('PR-900'), findsNothing);
+    expect(find.text('Cash Vault Test'), findsNothing);
+
+    store.products = [
+      ProductModel(
+        id: 'p-900',
+        name: 'Reactive Widget Product',
+        sku: 'PR-900',
+        barcode: '628900',
+        category: 'General',
+        purchaseCost: 2.0,
+        sellingPrice: 5.0,
+        stockQuantity: 10,
+        reorderThreshold: 2,
+      ),
+    ];
+    store.chartOfAccounts = [
+      AccountModel(
+        id: 'acc-vault',
+        code: '1099',
+        name: 'Cash Vault Test',
+        category: 'Asset',
+        normalBalance: 'Debit',
+        currentBalance: 100.0,
+      ),
+    ];
+    // Simulate ApexStore notifying without parent rebuilding const widgets
+    store.cachedProfitAndLoss = store.buildLocalProfitAndLoss();
+    store.loadProductsAndInventory().ignore();
+    await tester.pump();
+    await tester.pumpAndSettle();
+
+    expect(find.text('PR-900'), findsOneWidget);
+    expect(find.text('Cash Vault Test'), findsOneWidget);
+  });
+
+  testWidgets('AppShell preserves Financial Overview state and makes zero repeat report calls on switch-back', (tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    int reportFetchCount = 0;
+    final mockClient = MockClient((req) async {
+      if (req.url.path.contains('/accounting/reports/')) {
+        reportFetchCount++;
+        if (req.url.path.endsWith('profit-and-loss')) {
+          return http.Response(jsonEncode({'report': {'revenue': {'accounts': [], 'total': 100}, 'costOfGoodsSold': {'accounts': [], 'total': 0}, 'operatingExpenses': {'accounts': [], 'total': 20}, 'grossProfit': 100, 'grossMarginPercentage': 100, 'netProfit': 80, 'netProfitMarginPercentage': 80}}), 200);
+        }
+        if (req.url.path.endsWith('balance-sheet')) {
+          return http.Response(jsonEncode({'report': {'asOfDate': '2026-11-29', 'assets': {'accounts': [], 'total': 500}, 'liabilities': {'accounts': [], 'total': 100}, 'equity': {'accounts': [], 'baseEquity': 320, 'currentPeriodEarnings': 80}, 'totalLiabilitiesAndEquity': 500, 'isBalanced': true}}), 200);
+        }
+        return http.Response(jsonEncode({'report': {'asOfDate': '2026-11-29', 'accounts': [], 'totalDebits': 500, 'totalCredits': 500, 'isBalanced': true}}), 200);
+      }
+      if (req.url.path.endsWith('/analytics/owner-dashboard')) {
+        return http.Response(jsonEncode({'grossRevenue': 100, 'netProfit': 80}), 200);
+      }
+      return http.Response('{}', 200);
+    });
+
+    final apiClient = ApiClient(baseUrl: 'http://localhost:3000', httpClient: mockClient);
+    final tokenStore = MemoryTokenStore();
+    await tokenStore.saveToken('jwt.shell.test');
+    await tokenStore.saveSessionJson(jsonEncode({
+      'user': {'id': 'u1', 'email': 'owner@apex.bh', 'fullName': 'Owner', 'tosAcceptedVersion': '1.2.1'},
+      'company': {'id': 'comp-shell-1', 'name': 'Shell Co', 'currency': 'BHD'},
+      'roles': ['Owner'],
+      'permissions': ['analytics.financial.view', 'accounting.accounts.view', 'accounting.reports.view', 'inventory.view', 'sales.view'],
+    }));
+    final authService = AuthService(apiClient: apiClient, tokenStore: tokenStore);
+    await authService.initialize();
+    final updateService = UpdateService(apiClient: apiClient, tokenStore: tokenStore);
+    final store = ApexStore(
+      apiClient: apiClient,
+      authService: authService,
+      updateService: updateService,
+      syncEngine: SyncEngine(apiClient: apiClient),
+    );
+    store.hasLoadedDashboard = true;
+
+    await tester.pumpWidget(
+      ApexScope(
+        apiClient: apiClient,
+        authService: authService,
+        updateService: updateService,
+        apexStore: store,
+        hardwareService: HardwareService(tokenStore: tokenStore),
+        child: MaterialApp(home: AppShell()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Financial Overview').first);
+    await tester.pumpAndSettle();
+    expect(reportFetchCount, 3);
+
+    await tester.ensureVisible(find.text('Balance Sheet'));
+    await tester.tap(find.text('Balance Sheet'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Current Period Earnings'), findsOneWidget);
+
+    await tester.tap(find.text('Inventory').first);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Financial Overview').first);
+    await tester.pumpAndSettle();
+
+    // Preserved state & zero repeat network calls!
+    expect(reportFetchCount, 3);
+    expect(find.textContaining('Current Period Earnings'), findsOneWidget);
+  });
+
+  testWidgets('DateRangeFilterButton opens compact non-scrolling desktop modal instead of fullscreen picker', (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    DateTimeRange? picked;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: DateRangeFilterButton(
+              selectedRange: null,
+              onChanged: (r) => picked = r,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('All Dates'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Custom Date Range...'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Select Date Range'), findsOneWidget);
+    expect(find.text('Apply Range'), findsOneWidget);
+    await tester.tap(find.text('Apply Range'));
+    await tester.pumpAndSettle();
+    expect(picked, isNotNull);
   });
 }

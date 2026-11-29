@@ -8,6 +8,7 @@ import 'package:intl/intl.dart';
 import '../../core/config/platform_helper.dart';
 import '../../core/models/apex_models.dart';
 import '../../core/services/apex_scope.dart';
+import '../../core/sync/data_refresh_notifier.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_typography.dart';
 import '../../core/utils/currency_formatter.dart';
@@ -39,11 +40,26 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
   int _catalogPageSize = 15;
   int _movementPage = 1;
   int _movementPageSize = 15;
+  bool _triggeredInitialLoad = false;
 
   @override
   void initState() {
     super.initState();
     _tabController = TabController(length: 2, vsync: this);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_triggeredInitialLoad) {
+      _triggeredInitialLoad = true;
+      final store = ApexScope.of(context).apexStore;
+      if (store.products.isEmpty && !store.isLoadingInventory) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) store.loadProductsAndInventory();
+        });
+      }
+    }
   }
 
   @override
@@ -1883,6 +1899,14 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
 
   @override
   Widget build(BuildContext context) {
+    final store = ApexScope.of(context).apexStore;
+    return ListenableBuilder(
+      listenable: Listenable.merge([store, dataRefreshNotifier]),
+      builder: (context, _) => _buildContent(context),
+    );
+  }
+
+  Widget _buildContent(BuildContext context) {
     final scope = ApexScope.of(context);
     final store = scope.apexStore;
     final auth = scope.authService;
@@ -1948,22 +1972,27 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           // Header with Single Unified Log Stock Movement button + New Category + SKU Format
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 12,
+            runSpacing: 12,
             children: [
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text('Inventory & Valuation Engine', style: AppTypography.pageHeading),
                   const SizedBox(height: 2),
-                  Row(
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       Text(
                         '${store.products.length} products | Valuation: ${CurrencyFormatter.formatBHD(totalStockValuation)} | $lowStockCount low stock',
                         style: AppTypography.metadata,
                       ),
-                      if (dueRemindersCount > 0) ...[
-                        const SizedBox(width: 10),
+                      if (dueRemindersCount > 0)
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                           decoration: BoxDecoration(
@@ -1978,33 +2007,30 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                             ),
                           ),
                         ),
-                      ],
                     ],
                   ),
                 ],
               ),
-              Row(
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
                 children: [
                   OutlinedButton.icon(
                     onPressed: () => Month1OnboardingDialog.open(context, initialTab: 2),
                     icon: const Icon(Icons.upload_file_outlined, size: 17),
                     label: const Text('Import Stock'),
                   ),
-                  const SizedBox(width: 8),
                   OutlinedButton.icon(
                     onPressed: _openSkuFormatDialog,
                     icon: const Icon(Icons.qr_code_2_outlined, size: 17),
                     label: Text('SKU: $skuPrefix-XXX'),
                   ),
-                  const SizedBox(width: 8),
-                  if (auth.hasPermission('inventory.create')) ...[
+                  if (auth.hasPermission('inventory.create'))
                     OutlinedButton.icon(
                       onPressed: () => _openCreateCategoryDialog(),
                       icon: const Icon(Icons.create_new_folder_outlined, size: 17),
                       label: const Text('New Category'),
                     ),
-                    const SizedBox(width: 8),
-                  ],
                   if (auth.hasAnyPermission(['inventory.create', 'inventory.adjust']))
                     ElevatedButton.icon(
                       onPressed: () => _openUnifiedStockLogModal(),
@@ -2038,6 +2064,10 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
           ),
 
           const SizedBox(height: 16),
+          if (store.isLoadingInventory && store.products.isEmpty) ...[
+            const LinearProgressIndicator(minHeight: 3),
+            const SizedBox(height: 10),
+          ],
 
           // Tab Views
           Expanded(
@@ -2047,6 +2077,7 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                 // TAB 1: PRODUCT CATALOG
                 AppCard(
                   padding: EdgeInsets.zero,
+                  expandChild: true,
                   child: Column(
                     children: [
                       // Filter & Search Bar
@@ -2111,7 +2142,7 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                             scrollDirection: Axis.horizontal,
                             child: ConstrainedBox(
                               constraints: BoxConstraints(
-                                minWidth: math.max(920.0, constraints.maxWidth),
+                                minWidth: math.max(1080.0, constraints.maxWidth),
                               ),
                               child: SingleChildScrollView(
                                 child: Table(
@@ -2125,7 +2156,7 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                                     6: FlexColumnWidth(1.3), // Selling Price
                                     7: FlexColumnWidth(1.4), // Total Value
                                     8: FlexColumnWidth(0.9), // Status Icon + Reminder
-                                    9: FlexColumnWidth(1.3), // Actions
+                                    9: FlexColumnWidth(1.5), // Actions
                                   },
                                   border: const TableBorder(
                                     horizontalInside: BorderSide(color: AppColors.borderSubtle, width: 1),
@@ -2262,23 +2293,28 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                                       padding: const EdgeInsets.symmetric(vertical: 6),
                                       child: Row(
                                         mainAxisAlignment: MainAxisAlignment.center,
+                                        mainAxisSize: MainAxisSize.min,
                                         children: [
                                           IconButton(
                                             icon: const Icon(Icons.add_circle_outline, size: 17),
                                             tooltip: 'Log Stock for ${p.sku}',
                                             onPressed: () =>
                                                 _openUnifiedStockLogModal(preselectedProduct: p),
-                                            constraints:
-                                                const BoxConstraints(minWidth: 28, minHeight: 28),
-                                            padding: EdgeInsets.zero,
+                                            style: IconButton.styleFrom(
+                                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                              minimumSize: const Size(28, 28),
+                                              padding: EdgeInsets.zero,
+                                            ),
                                           ),
                                           IconButton(
                                             icon: const Icon(Icons.edit_outlined, size: 17),
                                             tooltip: 'Edit Product',
                                             onPressed: () => _openEditProductModal(p),
-                                            constraints:
-                                                const BoxConstraints(minWidth: 28, minHeight: 28),
-                                            padding: EdgeInsets.zero,
+                                            style: IconButton.styleFrom(
+                                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                              minimumSize: const Size(28, 28),
+                                              padding: EdgeInsets.zero,
+                                            ),
                                           ),
                                           IconButton(
                                             icon: const Icon(
@@ -2288,9 +2324,11 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                                             ),
                                             tooltip: 'Archive Product',
                                             onPressed: () => _confirmDeleteProduct(p),
-                                            constraints:
-                                                const BoxConstraints(minWidth: 28, minHeight: 28),
-                                            padding: EdgeInsets.zero,
+                                            style: IconButton.styleFrom(
+                                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                              minimumSize: const Size(28, 28),
+                                              padding: EdgeInsets.zero,
+                                            ),
                                           ),
                                         ],
                                       ),
@@ -2322,6 +2360,7 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                 // TAB 2: STOCK MOVEMENT HISTORY (No useless Type pill; shows Cost, Payment, Journal #, Ref, Supplier, Attachment, Edit/Delete)
                 AppCard(
                   padding: EdgeInsets.zero,
+                  expandChild: true,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [

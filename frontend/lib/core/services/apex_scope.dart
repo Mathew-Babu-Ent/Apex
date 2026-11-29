@@ -32,5 +32,10 @@ class ApexScope extends InheritedWidget {
   }
 
   @override
-  bool updateShouldNotify(ApexScope oldWidget) => false;
+  bool updateShouldNotify(ApexScope oldWidget) =>
+      apiClient != oldWidget.apiClient ||
+      authService != oldWidget.authService ||
+      updateService != oldWidget.updateService ||
+      apexStore != oldWidget.apexStore ||
+      hardwareService != oldWidget.hardwareService;
 }

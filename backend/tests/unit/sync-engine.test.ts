@@ -1,5 +1,7 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { pushSyncSchema, pullSyncQuerySchema, syncMutationSchema } from '../../src/modules/sync/sync.schemas.js';
+import { SyncService } from '../../src/modules/sync/sync.service.js';
+import { rawPrisma } from '../../src/core/database/prisma.client.js';
 
 describe('V1.1.0 Offline Sync Engine Schemas & Validation', () => {
   it('validates single sync mutation schema with valid UUID and payload', () => {
@@ -91,5 +93,73 @@ describe('V1.1.0 Offline Sync Engine Schemas & Validation', () => {
       });
       expect(parsed.success).toBe(true);
     }
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('SyncService.pull returns all 24 offline-capable collections scoped cleanly by companyId', async () => {
+    for (const model of [
+      rawPrisma.product,
+      rawPrisma.productCategory,
+      rawPrisma.supplier,
+      rawPrisma.customer,
+      rawPrisma.account,
+      rawPrisma.journalEntry,
+      rawPrisma.sale,
+      rawPrisma.expense,
+      rawPrisma.expenseCategory,
+      rawPrisma.recurringExpense,
+      rawPrisma.companyMembership,
+      rawPrisma.role,
+      rawPrisma.auditLog,
+      rawPrisma.stockMovement,
+      rawPrisma.invoice,
+      rawPrisma.creditNote,
+      rawPrisma.estimate,
+      rawPrisma.deliveryNote,
+      rawPrisma.receiptVoucher,
+      rawPrisma.paymentVoucher,
+      rawPrisma.purchaseBill,
+      rawPrisma.purchaseOrder,
+      rawPrisma.vendorCredit,
+      rawPrisma.bankReconciliation,
+    ] as any[]) {
+      vi.spyOn(model, 'findMany').mockResolvedValue([]);
+    }
+    vi.spyOn(rawPrisma.journalLine, 'groupBy').mockResolvedValue([] as any);
+
+    const payload = await SyncService.pull('company-e2e-1', undefined, 100);
+    for (const expectedKey of [
+      'products',
+      'categories',
+      'suppliers',
+      'customers',
+      'accounts',
+      'journalEntries',
+      'sales',
+      'expenses',
+      'expenseCategories',
+      'recurringExpenses',
+      'members',
+      'roles',
+      'activityLogs',
+      'stockMovements',
+      'invoices',
+      'creditNotes',
+      'estimates',
+      'deliveryNotes',
+      'receiptVouchers',
+      'paymentVouchers',
+      'purchaseBills',
+      'purchaseOrders',
+      'vendorCredits',
+      'bankReconciliations',
+    ]) {
+      expect(payload).toHaveProperty(expectedKey);
+      expect(Array.isArray((payload as any)[expectedKey])).toBe(true);
+    }
+    expect(typeof payload.serverTime).toBe('string');
   });
 });

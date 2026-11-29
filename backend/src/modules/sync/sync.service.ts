@@ -1185,6 +1185,17 @@ export class SyncService {
       members,
       roles,
       activityLogs,
+      rawMovements,
+      rawInvoices,
+      creditNotes,
+      estimates,
+      deliveryNotes,
+      receiptVouchers,
+      paymentVouchers,
+      purchaseBills,
+      purchaseOrders,
+      vendorCredits,
+      rawReconciliations,
     ] = await Promise.all([
       rawPrisma.product.findMany({
         where: {
@@ -1301,6 +1312,185 @@ export class SyncService {
         take: limit,
         orderBy: { timestamp: 'desc' },
       }),
+      rawPrisma.stockMovement.findMany({
+        where: {
+          companyId,
+          timestamp: { gte: sinceDate },
+        },
+        select: {
+          id: true,
+          companyId: true,
+          productId: true,
+          movementType: true,
+          quantity: true,
+          costPerUnit: true,
+          totalCost: true,
+          paymentMethod: true,
+          cashAmount: true,
+          bankAmount: true,
+          creditAmount: true,
+          referenceId: true,
+          supplierId: true,
+          journalEntryId: true,
+          receiptFileName: true,
+          note: true,
+          createdById: true,
+          timestamp: true,
+          product: { select: { id: true, name: true, sku: true, unit: true, remindAt: true } },
+          supplier: {
+            select: {
+              id: true,
+              name: true,
+              contactPerson: true,
+              email: true,
+              phone: true,
+              vatNumber: true,
+              address: true,
+            },
+          },
+          journalEntry: { select: { id: true, entryNumber: true, status: true } },
+          createdBy: { select: { id: true, fullName: true, email: true } },
+        },
+        take: limit,
+        orderBy: { timestamp: 'desc' },
+      }),
+      rawPrisma.invoice.findMany({
+        where: {
+          companyId,
+          createdAt: { gte: sinceDate },
+        },
+        include: {
+          customer: { select: { id: true, name: true, vatNumber: true, category: true } },
+          lines: true,
+          _count: { select: { lines: true } },
+        },
+        take: limit,
+        orderBy: { createdAt: 'desc' },
+      }),
+      rawPrisma.creditNote.findMany({
+        where: {
+          companyId,
+          updatedAt: { gte: sinceDate },
+        },
+        include: {
+          customer: { select: { id: true, name: true, vatNumber: true, crNumber: true } },
+          invoice: { select: { id: true, invoiceNumber: true, total: true } },
+          items: true,
+          createdBy: { select: { id: true, fullName: true } },
+        },
+        take: limit,
+        orderBy: { createdAt: 'desc' },
+      }),
+      rawPrisma.estimate.findMany({
+        where: {
+          companyId,
+          updatedAt: { gte: sinceDate },
+        },
+        include: { customer: true, items: true },
+        take: limit,
+        orderBy: { createdAt: 'desc' },
+      }),
+      rawPrisma.deliveryNote.findMany({
+        where: {
+          companyId,
+          updatedAt: { gte: sinceDate },
+        },
+        include: {
+          customer: { select: { id: true, name: true, phone: true, address: true } },
+          invoice: { select: { id: true, invoiceNumber: true, orderNumber: true, issueDate: true } },
+          items: {
+            select: {
+              id: true,
+              productId: true,
+              description: true,
+              specifications: true,
+              orderedQty: true,
+              dispatchedQty: true,
+            },
+          },
+        },
+        take: limit,
+        orderBy: { createdAt: 'desc' },
+      }),
+      rawPrisma.receiptVoucher.findMany({
+        where: {
+          companyId,
+          updatedAt: { gte: sinceDate },
+        },
+        include: {
+          customer: true,
+          invoice: { select: { id: true, invoiceNumber: true, total: true, status: true } },
+          journalEntry: { select: { id: true, entryNumber: true } },
+        },
+        take: limit,
+        orderBy: { createdAt: 'desc' },
+      }),
+      rawPrisma.paymentVoucher.findMany({
+        where: {
+          companyId,
+          updatedAt: { gte: sinceDate },
+        },
+        include: {
+          supplier: true,
+          bill: { select: { id: true, billNumber: true, totalAmount: true, status: true } },
+          expenseAccount: { select: { id: true, code: true, name: true } },
+          journalEntry: { select: { id: true, entryNumber: true } },
+        },
+        take: limit,
+        orderBy: { createdAt: 'desc' },
+      }),
+      rawPrisma.purchaseBill.findMany({
+        where: {
+          companyId,
+          updatedAt: { gte: sinceDate },
+        },
+        include: {
+          supplier: true,
+          items: true,
+          createdBy: { select: { id: true, fullName: true, email: true } },
+        },
+        take: limit,
+        orderBy: { billDate: 'desc' },
+      }),
+      rawPrisma.purchaseOrder.findMany({
+        where: {
+          companyId,
+          updatedAt: { gte: sinceDate },
+        },
+        include: {
+          supplier: true,
+          expenseAccount: { select: { id: true, code: true, name: true } },
+          items: true,
+        },
+        take: limit,
+        orderBy: { createdAt: 'desc' },
+      }),
+      rawPrisma.vendorCredit.findMany({
+        where: {
+          companyId,
+          updatedAt: { gte: sinceDate },
+        },
+        include: {
+          supplier: { select: { id: true, name: true, contactPerson: true, vatNumber: true } },
+          bill: { select: { id: true, billNumber: true, totalAmount: true } },
+          items: true,
+          createdBy: { select: { id: true, fullName: true } },
+        },
+        take: limit,
+        orderBy: { createdAt: 'desc' },
+      }),
+      rawPrisma.bankReconciliation.findMany({
+        where: {
+          companyId,
+          updatedAt: { gte: sinceDate },
+        },
+        include: {
+          bankAccount: { select: { id: true, code: true, name: true, category: true } },
+          lines: { select: { id: true, isMatched: true } },
+        },
+        take: limit,
+        orderBy: [{ statementDate: 'desc' }, { createdAt: 'desc' }],
+      }),
     ]);
 
     const balanceMap = new Map<string, { debit: Decimal; credit: Decimal }>();
@@ -1326,6 +1516,25 @@ export class SyncService {
       };
     });
 
+    const stockMovements = rawMovements.map((m) => InventoryService.formatMovement(m));
+    const invoices = rawInvoices.map((inv) => ({
+      ...inv,
+      invoiceType: 'SALES',
+      categoryLabel: inv.saleId ? 'Sales / POS' : 'Sales / Tax Invoice',
+      partyName: inv.customer?.name ?? 'Walk-in Customer',
+      isReadOnlyEntry: Boolean(inv.saleId),
+    }));
+    const bankReconciliations = rawReconciliations.map((rec) => {
+      const totalLines = rec.lines.length;
+      const matchedLines = rec.lines.filter((l) => l.isMatched).length;
+      return {
+        ...rec,
+        totalLines,
+        matchedLines,
+        unmatchedLines: totalLines - matchedLines,
+      };
+    });
+
     return {
       products,
       categories,
@@ -1340,6 +1549,17 @@ export class SyncService {
       members,
       roles,
       activityLogs,
+      stockMovements,
+      invoices,
+      creditNotes,
+      estimates,
+      deliveryNotes,
+      receiptVouchers,
+      paymentVouchers,
+      purchaseBills,
+      purchaseOrders,
+      vendorCredits,
+      bankReconciliations,
       serverTime: new Date().toISOString(),
     };
   }

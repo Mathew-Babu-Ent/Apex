@@ -912,10 +912,14 @@ class _PosScreenState extends State<PosScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    // Top Search Bar with Register Shift & 3 View Mode Toggles
-                    Row(
+                    // Top Search Bar with Register Shift & 3 View Mode Toggles (responsive Wrap prevents desktop pane overflow)
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        Expanded(
+                        SizedBox(
+                          width: 260,
                           child: TextField(
                             onChanged: (val) => setState(() => _searchQuery = val),
                             decoration: const InputDecoration(
@@ -924,12 +928,10 @@ class _PosScreenState extends State<PosScreen> {
                             ),
                           ),
                         ),
-                        const SizedBox(width: 8),
                         DateRangeFilterButton(
                           selectedRange: _dateRange,
                           onChanged: (range) => setState(() => _dateRange = range),
                         ),
-                        const SizedBox(width: 10),
                         if (store.activePosSessionId == null)
                           Tooltip(
                             message:
@@ -954,7 +956,6 @@ class _PosScreenState extends State<PosScreen> {
                               label: const Text('Close Shift'),
                             ),
                           ),
-                        const SizedBox(width: 8),
                         Tooltip(
                           message: 'Lock Register: Requires 4-digit Cashier PIN to resume selling.',
                           child: OutlinedButton.icon(
@@ -963,7 +964,6 @@ class _PosScreenState extends State<PosScreen> {
                             label: const Text('Lock'),
                           ),
                         ),
-                        const SizedBox(width: 8),
                         Tooltip(
                           message: 'POS Hardware & Virtual Device Simulator: Test Epson TM-T20 thermal printer, cash drawer kick, and barcode scanner.',
                           child: OutlinedButton.icon(
@@ -975,7 +975,6 @@ class _PosScreenState extends State<PosScreen> {
                             label: const Text('Hardware'),
                           ),
                         ),
-                        const SizedBox(width: 10),
                         Container(
                           decoration: BoxDecoration(
                             color: AppColors.surface,
@@ -983,6 +982,7 @@ class _PosScreenState extends State<PosScreen> {
                             border: Border.all(color: AppColors.border),
                           ),
                           child: Row(
+                            mainAxisSize: MainAxisSize.min,
                             children: [
                               IconButton(
                                 icon: Icon(Icons.grid_view_rounded, size: 18, color: _viewMode == 0 ? AppColors.primaryAccent : AppColors.secondaryText),

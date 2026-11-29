@@ -21,7 +21,36 @@ typedef _ParsedPullData = ({
   List<MemberModel> members,
   List<RoleModel> roles,
   List<ActivityLogModel> activityLogs,
+  List<StockMovementModel> stockMovements,
+  List<InvoiceModel> invoices,
+  List<CreditNoteModel> creditNotes,
+  List<EstimateModel> estimates,
+  List<DeliveryNoteModel> deliveryNotes,
+  List<ReceiptVoucherModel> receiptVouchers,
+  List<PaymentVoucherModel> paymentVouchers,
+  List<PurchaseBillModel> purchaseBills,
+  List<PurchaseOrderModel> purchaseOrders,
+  List<VendorCreditModel> vendorCredits,
+  List<BankReconciliationModel> bankReconciliations,
 });
+
+double _syncDouble(dynamic v, [double fallback = 0.0]) {
+  if (v == null) return fallback;
+  if (v is num) return v.toDouble();
+  return double.tryParse(v.toString()) ?? fallback;
+}
+
+int _syncInt(dynamic v, [int fallback = 0]) {
+  if (v == null) return fallback;
+  if (v is int) return v;
+  if (v is num) return v.toInt();
+  return int.tryParse(v.toString()) ?? double.tryParse(v.toString())?.toInt() ?? fallback;
+}
+
+List<T> _decodeList<T>(dynamic raw, T Function(Map<String, dynamic>) fromJson) {
+  if (raw is! List) return const [];
+  return raw.whereType<Map<String, dynamic>>().map(fromJson).toList();
+}
 
 _ParsedPullData _parsePullModelsOffThread(Map<String, dynamic> response, String fallbackCompanyId) {
   String cid = fallbackCompanyId;
@@ -47,21 +76,22 @@ _ParsedPullData _parsePullModelsOffThread(Map<String, dynamic> response, String 
     expenses = raw.map(ExpenseModel.fromJson).toList();
   }
 
-  final expCats = response['expenseCategories'] is List
-      ? (response['expenseCategories'] as List).whereType<Map<String, dynamic>>().map(ExpenseCategoryModel.fromJson).toList()
-      : const <ExpenseCategoryModel>[];
-  final recExps = response['recurringExpenses'] is List
-      ? (response['recurringExpenses'] as List).whereType<Map<String, dynamic>>().map(RecurringExpenseModel.fromJson).toList()
-      : const <RecurringExpenseModel>[];
-  final members = response['members'] is List
-      ? (response['members'] as List).whereType<Map<String, dynamic>>().map(MemberModel.fromJson).toList()
-      : const <MemberModel>[];
-  final roles = response['roles'] is List
-      ? (response['roles'] as List).whereType<Map<String, dynamic>>().map(RoleModel.fromJson).toList()
-      : const <RoleModel>[];
-  final logs = response['activityLogs'] is List
-      ? (response['activityLogs'] as List).whereType<Map<String, dynamic>>().map(ActivityLogModel.fromJson).toList()
-      : const <ActivityLogModel>[];
+  final expCats = _decodeList(response['expenseCategories'], ExpenseCategoryModel.fromJson);
+  final recExps = _decodeList(response['recurringExpenses'], RecurringExpenseModel.fromJson);
+  final members = _decodeList(response['members'], MemberModel.fromJson);
+  final roles = _decodeList(response['roles'], RoleModel.fromJson);
+  final logs = _decodeList(response['activityLogs'], ActivityLogModel.fromJson);
+  final stockMovements = _decodeList(response['stockMovements'], StockMovementModel.fromJson);
+  final invoices = _decodeList(response['invoices'], InvoiceModel.fromJson);
+  final creditNotes = _decodeList(response['creditNotes'], CreditNoteModel.fromJson);
+  final estimates = _decodeList(response['estimates'], EstimateModel.fromJson);
+  final deliveryNotes = _decodeList(response['deliveryNotes'], DeliveryNoteModel.fromJson);
+  final receiptVouchers = _decodeList(response['receiptVouchers'], ReceiptVoucherModel.fromJson);
+  final paymentVouchers = _decodeList(response['paymentVouchers'], PaymentVoucherModel.fromJson);
+  final purchaseBills = _decodeList(response['purchaseBills'], PurchaseBillModel.fromJson);
+  final purchaseOrders = _decodeList(response['purchaseOrders'], PurchaseOrderModel.fromJson);
+  final vendorCredits = _decodeList(response['vendorCredits'], VendorCreditModel.fromJson);
+  final bankReconciliations = _decodeList(response['bankReconciliations'], BankReconciliationModel.fromJson);
 
   return (
     companyId: cid,
@@ -73,6 +103,17 @@ _ParsedPullData _parsePullModelsOffThread(Map<String, dynamic> response, String 
     members: members,
     roles: roles,
     activityLogs: logs,
+    stockMovements: stockMovements,
+    invoices: invoices,
+    creditNotes: creditNotes,
+    estimates: estimates,
+    deliveryNotes: deliveryNotes,
+    receiptVouchers: receiptVouchers,
+    paymentVouchers: paymentVouchers,
+    purchaseBills: purchaseBills,
+    purchaseOrders: purchaseOrders,
+    vendorCredits: vendorCredits,
+    bankReconciliations: bankReconciliations,
   );
 }
 
@@ -82,6 +123,7 @@ _ParsedPullData _parsePullModelsOffThread(Map<String, dynamic> response, String 
 class SyncEngine extends ChangeNotifier {
   final ApiClient apiClient;
   VoidCallback? onPullCompleted;
+  String Function()? getCompanyId;
 
   SyncStatus _status = SyncStatus.idle;
   bool _isOnline = true;
@@ -97,6 +139,7 @@ class SyncEngine extends ChangeNotifier {
   SyncEngine({
     required this.apiClient,
     this.onPullCompleted,
+    this.getCompanyId,
     bool autoStart = false,
     int syncIntervalMinutes = 5,
   }) {
@@ -232,12 +275,18 @@ class SyncEngine extends ChangeNotifier {
   }
 
   /// Pulls newly created/updated cloud records into local SQLite tables.
+  /// Watermarks are scoped per `companyId` so switching tenants never skips initial data.
   Future<void> _pullUpdates() async {
     final db = LocalDatabase.instance;
+    final activeCompanyId = getCompanyId?.call().trim() ?? '';
+    final metadataKey = activeCompanyId.isNotEmpty
+        ? 'last_sync_timestamp:$activeCompanyId'
+        : 'last_sync_timestamp';
+
     final metadataRows = await db.query(
       'sync_metadata',
       where: 'key = ?',
-      whereArgs: ['last_sync_timestamp'],
+      whereArgs: [metadataKey],
     );
 
     String? since;
@@ -251,12 +300,12 @@ class SyncEngine extends ChangeNotifier {
     final response = await apiClient.getJson('/api/v1/sync/pull$queryParams');
 
     final batch = db.batch();
-    String detectedCompanyId = '';
+    String detectedCompanyId = activeCompanyId;
 
     // Ingest Products (with description & created_at preserved)
     if (response['products'] is List) {
       for (final p in (response['products'] as List).whereType<Map<String, dynamic>>()) {
-        final cid = p['companyId']?.toString() ?? '';
+        final cid = p['companyId']?.toString() ?? detectedCompanyId;
         if (detectedCompanyId.isEmpty && cid.isNotEmpty) detectedCompanyId = cid;
         batch.insert(
           'local_products',
@@ -267,14 +316,16 @@ class SyncEngine extends ChangeNotifier {
             'barcode': p['barcode']?.toString(),
             'name': p['name']?.toString() ?? '',
             'description': p['description']?.toString(),
-            'cost_price': (p['costPrice'] as num?)?.toDouble() ?? 0.0,
-            'selling_price': (p['sellingPrice'] as num?)?.toDouble() ?? 0.0,
-            'stock_quantity': (p['stockQuantity'] as num?)?.toInt() ?? 0,
-            'min_threshold': (p['minThreshold'] as num?)?.toInt() ?? 5,
+            'cost_price': _syncDouble(p['costPrice']),
+            'selling_price': _syncDouble(p['sellingPrice']),
+            'stock_quantity': _syncInt(p['stockQuantity']),
+            'min_threshold': _syncInt(p['minThreshold'], 5),
             'category_id': p['categoryId']?.toString(),
-            'category_name': p['category'] is Map ? p['category']['name']?.toString() : null,
+            'category_name': p['category'] is Map
+                ? p['category']['name']?.toString()
+                : p['category']?.toString(),
             'unit': p['unit']?.toString() ?? 'pcs',
-            'tax_rate': (p['taxRate'] as num?)?.toDouble() ?? 0.10,
+            'tax_rate': _syncDouble(p['taxRate'], 0.10),
             'created_at': p['createdAt']?.toString() ?? p['updatedAt']?.toString() ?? DateTime.now().toIso8601String(),
             'updated_at': p['updatedAt']?.toString() ?? DateTime.now().toIso8601String(),
           },
@@ -339,8 +390,8 @@ class SyncEngine extends ChangeNotifier {
             'category': c['category']?.toString() ?? 'REGULAR',
             'cr_number': c['crNumber']?.toString(),
             'vat_number': c['vatNumber']?.toString(),
-            'receivables_balance': (c['receivablesBalance'] as num?)?.toDouble() ?? 0.0,
-            'payables_balance': (c['payablesBalance'] as num?)?.toDouble() ?? 0.0,
+            'receivables_balance': _syncDouble(c['receivablesBalance']),
+            'payables_balance': _syncDouble(c['payablesBalance']),
             'updated_at': c['createdAt']?.toString() ?? DateTime.now().toIso8601String(),
           },
           conflictAlgorithm: ConflictAlgorithm.replace,
@@ -393,14 +444,48 @@ class SyncEngine extends ChangeNotifier {
       if (parsed.activityLogs.isNotEmpty) {
         await LocalRepository.saveActivityLogs(parsed.activityLogs, resolvedCid);
       }
+      if (parsed.stockMovements.isNotEmpty) {
+        await LocalRepository.saveStockMovements(parsed.stockMovements, resolvedCid);
+      }
+      if (parsed.invoices.isNotEmpty) {
+        await LocalRepository.saveInvoices(parsed.invoices, resolvedCid);
+      }
+      if (parsed.creditNotes.isNotEmpty) {
+        await LocalRepository.saveCreditNotes(parsed.creditNotes, resolvedCid);
+      }
+      if (parsed.estimates.isNotEmpty) {
+        await LocalRepository.saveEstimates(parsed.estimates, resolvedCid);
+      }
+      if (parsed.deliveryNotes.isNotEmpty) {
+        await LocalRepository.saveDeliveryNotes(parsed.deliveryNotes, resolvedCid);
+      }
+      if (parsed.receiptVouchers.isNotEmpty) {
+        await LocalRepository.saveReceiptVouchers(parsed.receiptVouchers, resolvedCid);
+      }
+      if (parsed.paymentVouchers.isNotEmpty) {
+        await LocalRepository.savePaymentVouchers(parsed.paymentVouchers, resolvedCid);
+      }
+      if (parsed.purchaseBills.isNotEmpty) {
+        await LocalRepository.savePurchases(parsed.purchaseBills, resolvedCid);
+      }
+      if (parsed.purchaseOrders.isNotEmpty) {
+        await LocalRepository.savePurchaseOrders(parsed.purchaseOrders, resolvedCid);
+      }
+      if (parsed.vendorCredits.isNotEmpty) {
+        await LocalRepository.saveVendorCredits(parsed.vendorCredits, resolvedCid);
+      }
+      if (parsed.bankReconciliations.isNotEmpty) {
+        await LocalRepository.saveBankReconciliations(parsed.bankReconciliations, resolvedCid);
+      }
     }
 
-    // Record server time as new last_sync_timestamp
+    // Record server time as per-company sync watermark
     if (response['serverTime'] != null) {
+      final writeKey = resolvedCid.isNotEmpty ? 'last_sync_timestamp:$resolvedCid' : metadataKey;
       await db.insert(
         'sync_metadata',
         {
-          'key': 'last_sync_timestamp',
+          'key': writeKey,
           'value': response['serverTime'].toString(),
           'updated_at': DateTime.now().toIso8601String(),
         },

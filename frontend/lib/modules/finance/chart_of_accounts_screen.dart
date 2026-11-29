@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../core/models/apex_models.dart';
 import '../../core/services/apex_scope.dart';
+import '../../core/sync/data_refresh_notifier.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_typography.dart';
 import '../../core/utils/currency_formatter.dart';
@@ -30,6 +31,21 @@ class _ChartOfAccountsScreenState extends State<ChartOfAccountsScreen> {
   String _searchQuery = '';
   DateTimeRange? _accountDateRange;
   bool _refreshing = false;
+  bool _triggeredInitialLoad = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_triggeredInitialLoad) {
+      _triggeredInitialLoad = true;
+      final store = ApexScope.of(context).apexStore;
+      if (store.chartOfAccounts.isEmpty && !store.isLoadingAccounting) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) store.loadAccounting();
+        });
+      }
+    }
+  }
 
   (DateTime, DateTime) _getDateRange() {
     final now = DateTime.now();
@@ -737,6 +753,14 @@ class _ChartOfAccountsScreenState extends State<ChartOfAccountsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final store = ApexScope.of(context).apexStore;
+    return ListenableBuilder(
+      listenable: Listenable.merge([store, dataRefreshNotifier]),
+      builder: (context, _) => _buildContent(context),
+    );
+  }
+
+  Widget _buildContent(BuildContext context) {
     if (_selectedAccount != null) {
       return _buildAccountLedgerHub(_selectedAccount!);
     }
@@ -905,7 +929,16 @@ class _ChartOfAccountsScreenState extends State<ChartOfAccountsScreen> {
                 ? Padding(
                     padding: const EdgeInsets.symmetric(vertical: 40),
                     child: Center(
-                      child: Text('No ledger accounts match the current filter.', style: AppTypography.bodySecondary),
+                      child: (store.isLoadingAccounting || _refreshing) && store.chartOfAccounts.isEmpty
+                          ? const Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                CircularProgressIndicator(),
+                                SizedBox(height: 12),
+                                Text('Loading Chart of Accounts...'),
+                              ],
+                            )
+                          : Text('No ledger accounts match the current filter.', style: AppTypography.bodySecondary),
                     ),
                   )
                 : SingleChildScrollView(
@@ -1035,23 +1068,32 @@ class _ChartOfAccountsScreenState extends State<ChartOfAccountsScreen> {
                                     children: [
                                       IconButton(
                                         tooltip: 'View Running Ledger',
-                                        constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                                        padding: EdgeInsets.zero,
+                                        style: IconButton.styleFrom(
+                                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                          minimumSize: const Size(30, 30),
+                                          padding: EdgeInsets.zero,
+                                        ),
                                         icon: const Icon(Icons.menu_book_outlined, size: 17, color: AppColors.primaryAccent),
                                         onPressed: () => setState(() => _selectedAccount = acc),
                                       ),
                                       if (canManage) ...[
                                         IconButton(
                                           tooltip: 'Edit Account',
-                                          constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                                          padding: EdgeInsets.zero,
+                                          style: IconButton.styleFrom(
+                                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                            minimumSize: const Size(30, 30),
+                                            padding: EdgeInsets.zero,
+                                          ),
                                           icon: const Icon(Icons.edit_outlined, size: 17, color: AppColors.secondaryText),
                                           onPressed: () => _openEditAccountDialog(acc),
                                         ),
                                         IconButton(
                                           tooltip: acc.isSystem ? 'System Account (Protected)' : 'Delete Unused Account',
-                                          constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                                          padding: EdgeInsets.zero,
+                                          style: IconButton.styleFrom(
+                                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                            minimumSize: const Size(30, 30),
+                                            padding: EdgeInsets.zero,
+                                          ),
                                           icon: Icon(
                                             Icons.delete_outline,
                                             size: 17,

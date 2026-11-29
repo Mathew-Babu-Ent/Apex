@@ -36,10 +36,32 @@ class AppShell extends StatefulWidget {
 class _AppShellState extends State<AppShell> {
   String _activeModuleKey = 'dashboard';
   bool _isSidebarCollapsed = false;
+  final Set<String> _visitedModules = {'dashboard'};
+  String _boundCompanyId = '';
+
+  static const List<String> _moduleOrder = [
+    'dashboard',
+    'pos',
+    'invoicing',
+    'purchases',
+    'expenses',
+    'inventory',
+    'customers',
+    'financial_overview',
+    'chart_of_accounts',
+    'journal_entries',
+    'accounts',
+    'banking',
+    'members',
+    'roles',
+    'logs',
+    'settings',
+  ];
 
   void _navigateTo(String moduleKey) {
     setState(() {
       _activeModuleKey = moduleKey;
+      _visitedModules.add(moduleKey);
     });
   }
 
@@ -234,22 +256,22 @@ class _AppShellState extends State<AppShell> {
     );
   }
 
-  Widget _buildActiveScreen() {
-    switch (_activeModuleKey) {
+  Widget _buildModuleWidget(String key) {
+    switch (key) {
       case 'dashboard':
         return DashboardScreen(onNavigate: _navigateTo);
       case 'pos':
         return PosScreen(onNavigate: _navigateTo);
       case 'invoicing':
-        return const InvoicingScreen();
+        return InvoicingScreen();
       case 'purchases':
-        return const PurchasesScreen();
+        return PurchasesScreen();
       case 'expenses':
-        return const ExpensesScreen();
+        return ExpensesScreen();
       case 'inventory':
-        return const InventoryScreen();
+        return InventoryScreen();
       case 'customers':
-        return const CustomersScreen();
+        return CustomersScreen();
       case 'financial_overview':
         return FinancialOverviewScreen(onNavigate: _navigateTo);
       case 'chart_of_accounts':
@@ -263,14 +285,42 @@ class _AppShellState extends State<AppShell> {
       case 'members':
         return MembersScreen(onNavigate: _navigateTo);
       case 'roles':
-        return const RolesPermissionsScreen();
+        return RolesPermissionsScreen();
       case 'logs':
-        return const ActivityLogsScreen();
+        return ActivityLogsScreen();
       case 'settings':
-        return const UserSettingsScreen();
+        return UserSettingsScreen();
       default:
         return DashboardScreen(onNavigate: _navigateTo);
     }
+  }
+
+  /// Lazily mounts visited tabs in fixed `IndexedStack` slots so switching
+  /// between screens never shifts indices, destroys widget state, or reloads data.
+  Widget _buildActiveScreen(String companyId) {
+    if (_boundCompanyId != companyId) {
+      _boundCompanyId = companyId;
+      _visitedModules
+        ..clear()
+        ..add(_activeModuleKey);
+    }
+    _visitedModules.add(_activeModuleKey);
+
+    final activeIndex = _moduleOrder.indexOf(_activeModuleKey);
+
+    return IndexedStack(
+      index: activeIndex < 0 ? 0 : activeIndex,
+      children: _moduleOrder
+          .map(
+            (key) => _visitedModules.contains(key)
+                ? KeyedSubtree(
+                    key: ValueKey('tab-$companyId-$key'),
+                    child: _buildModuleWidget(key),
+                  )
+                : const SizedBox.shrink(),
+          )
+          .toList(),
+    );
   }
 
   @override
@@ -365,7 +415,10 @@ class _AppShellState extends State<AppShell> {
                 Expanded(
                   child: Container(
                     color: AppColors.primaryBackground,
-                    child: _buildActiveScreen(),
+                    child: ListenableBuilder(
+                      listenable: scope.apexStore,
+                      builder: (context, _) => _buildActiveScreen(auth.currentCompany?.id ?? ''),
+                    ),
                   ),
                 ),
               ],

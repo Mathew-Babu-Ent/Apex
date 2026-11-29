@@ -148,7 +148,7 @@ class _ApexAppState extends State<ApexApp> {
               if (compId != null && compId != _loadedCompanyId && !_apexStore.isLoading) {
                 WidgetsBinding.instance.addPostFrameCallback((_) => _syncWorkspaceIfNeeded());
               }
-              return const AppShell();
+              return AppShell(key: ValueKey('shell-${compId ?? ''}'));
             }
 
             return const AuthScreen();
