@@ -1,3 +1,4 @@
+import bcrypt from 'bcrypt';
 import Decimal from 'decimal.js';
 import { loadBackendEnv } from '../src/core/config/env.js';
 import { rawPrisma } from '../src/core/database/prisma.client.js';
@@ -126,6 +127,19 @@ async function main() {
       },
     ],
     notes: 'E2E Seeded Tax Invoice',
+  });
+
+  const adminEmail = 'e2e-admin@apex.bh';
+  const adminHash = await bcrypt.hash('ApexAdminE2E!2026', 10);
+  await rawPrisma.platformAdmin.upsert({
+    where: { email: adminEmail },
+    update: { passwordHash: adminHash, isActive: true },
+    create: {
+      email: adminEmail,
+      passwordHash: adminHash,
+      fullName: 'E2E Platform Admin',
+      isActive: true,
+    },
   });
 
   console.log(`✅ E2E seed complete for company ${companyId} (${E2E_EMAIL})`);

@@ -477,7 +477,7 @@ export class OnboardingService {
         const lines: Array<{ accountCode: string; debit: Decimal; credit: Decimal; description?: string }> = [];
         if (totalAr.gt(0)) {
           lines.push({
-            accountCode: '1100',
+            accountCode: '1200',
             debit: totalAr,
             credit: new Decimal(0),
             description: `Opening Accounts Receivable (${input.cutOffDate})`,
@@ -657,7 +657,7 @@ export class OnboardingService {
             transactionDate: cutOff,
             lines: [
               {
-                accountCode: '1200',
+                accountCode: '1300',
                 debit: totalInventoryValue,
                 credit: new Decimal(0),
                 description: `Opening Inventory valuation (${input.cutOffDate})`,

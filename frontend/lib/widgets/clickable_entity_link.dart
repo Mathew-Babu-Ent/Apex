@@ -64,15 +64,18 @@ class _ClickableEntityLinkState extends State<ClickableEntityLink> {
               Icon(widget.icon, size: 14, color: linkColor),
               const SizedBox(width: 4),
             ],
-            Text(
-              widget.label,
-              style: baseStyle.copyWith(
-                color: linkColor,
-                fontWeight: FontWeight.w600,
-                decoration: _isHovered ? TextDecoration.underline : TextDecoration.none,
-                decorationColor: linkColor,
+            Flexible(
+              child: Text(
+                widget.label,
+                style: baseStyle.copyWith(
+                  color: linkColor,
+                  fontWeight: FontWeight.w600,
+                  decoration: _isHovered ? TextDecoration.underline : TextDecoration.none,
+                  decorationColor: linkColor,
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
-              overflow: TextOverflow.ellipsis,
             ),
           ],
         ),

@@ -2,7 +2,10 @@
   [string]$DatabaseUrl = "",
   [int]$BackendPort = 3099,
   [int]$LatencyMs = 0,
-  [switch]$SkipReleaseExeSmoke
+  [switch]$SkipReleaseExeSmoke,
+  [switch]$FullMonthSuite,
+  [switch]$HeavyVolume,
+  [switch]$LeaveRunning
 )
 
 $ErrorActionPreference = "Stop"
@@ -113,7 +116,12 @@ try {
   }
 
   if ($hasVisualStudio) {
-    flutter test -d windows integration_test/app_e2e_test.dart --dart-define=APEX_API_BASE_URL=$ApiBaseUrl
+    $TestTarget = if ($FullMonthSuite) { "integration_test/full_month_e2e_test.dart" } else { "integration_test/app_e2e_test.dart" }
+    $Defines = @("--dart-define=APEX_API_BASE_URL=$ApiBaseUrl")
+    if ($HeavyVolume) {
+      $Defines += "--dart-define=APEX_HEAVY_VOLUME=true"
+    }
+    flutter test -d windows $TestTarget @Defines
     if ($LASTEXITCODE -ne 0) { throw "Windows integration_test failed." }
 
     if (-not $SkipReleaseExeSmoke) {
@@ -140,13 +148,20 @@ try {
   Pop-Location
 
   Write-Host "🎉 ALL WINDOWS E2E & RELEASE SMOKE CHECKS PASSED!"
-} finally {
-  if ($BackendProc -and -not $BackendProc.HasExited) {
-    Stop-Process -Id $BackendProc.Id -Force -ErrorAction SilentlyContinue
+  if ($LeaveRunning) {
+    Write-Host "🖥️ -LeaveRunning enabled: E2E backend stays live at $ApiBaseUrl (Docker container $ContainerName on 127.0.0.1:55432)."
+    Write-Host "   Seeded owner login: e2e-owner@apex.bh / ApexE2E!Pass2026"
+    Write-Host "   Stop when done with: docker rm -f $ContainerName"
   }
-  Remove-Item (Join-Path $BackendDir "e2e-server-stdout.log") -Force -ErrorAction SilentlyContinue
-  Remove-Item (Join-Path $BackendDir "e2e-server-stderr.log") -Force -ErrorAction SilentlyContinue
-  if ($UseDocker) {
-    Invoke-DockerIgnoreError @("rm", "-f", $ContainerName)
+} finally {
+  if (-not $LeaveRunning) {
+    if ($BackendProc -and -not $BackendProc.HasExited) {
+      Stop-Process -Id $BackendProc.Id -Force -ErrorAction SilentlyContinue
+    }
+    Remove-Item (Join-Path $BackendDir "e2e-server-stdout.log") -Force -ErrorAction SilentlyContinue
+    Remove-Item (Join-Path $BackendDir "e2e-server-stderr.log") -Force -ErrorAction SilentlyContinue
+    if ($UseDocker) {
+      Invoke-DockerIgnoreError @("rm", "-f", $ContainerName)
+    }
   }
 }

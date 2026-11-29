@@ -2080,28 +2080,37 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
                           Padding(padding: const EdgeInsets.all(12), child: StatusBadge.fromStatus(inv.status)),
                           Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
+                            child: Wrap(
+                              spacing: 2,
+                              runSpacing: 2,
                               children: [
                                 IconButton(
-                                  icon: const Icon(Icons.visibility_outlined, size: 17, color: AppColors.secondaryText),
+                                  icon: const Icon(Icons.visibility_outlined, size: 16, color: AppColors.secondaryText),
+                                  constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                  padding: EdgeInsets.zero,
                                   tooltip: 'Preview / Export PDF',
                                   onPressed: () => _openInvoicePreview(inv),
                                 ),
                                 if (!inv.isReadOnlyEntry && inv.invoiceType == 'SALES' && inv.status != 'Cancelled') ...[
                                   if (inv.status != 'Paid')
                                     IconButton(
-                                      icon: const Icon(Icons.payments_outlined, size: 17, color: AppColors.success),
+                                      icon: const Icon(Icons.payments_outlined, size: 16, color: AppColors.success),
+                                      constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                      padding: EdgeInsets.zero,
                                       tooltip: 'Record Payment',
                                       onPressed: () => _openRecordPaymentDialog(inv),
                                     ),
                                   IconButton(
-                                    icon: const Icon(Icons.edit_outlined, size: 17, color: AppColors.primaryAccent),
+                                    icon: const Icon(Icons.edit_outlined, size: 16, color: AppColors.primaryAccent),
+                                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                    padding: EdgeInsets.zero,
                                     tooltip: 'Edit Invoice Lines & Details',
                                     onPressed: () => _openEditInvoiceDialog(inv),
                                   ),
                                   IconButton(
-                                    icon: const Icon(Icons.cancel_outlined, size: 17, color: AppColors.danger),
+                                    icon: const Icon(Icons.cancel_outlined, size: 16, color: AppColors.danger),
+                                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                    padding: EdgeInsets.zero,
                                     tooltip: 'Cancel Invoice (Preserve Sequential #)',
                                     onPressed: () => _openCancelInvoiceDialog(inv),
                                   ),

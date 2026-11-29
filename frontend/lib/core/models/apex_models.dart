@@ -448,7 +448,8 @@ class CartItemModel {
   });
 
   double get lineSubtotal => (product.sellingPrice * quantity) - discount;
-  double get vatAmount => lineSubtotal * (product.taxRate / 100.0);
+  double get normalizedTaxRate => product.taxRate > 1.0 ? product.taxRate / 100.0 : product.taxRate;
+  double get vatAmount => lineSubtotal * normalizedTaxRate;
   double get lineTotal => lineSubtotal + vatAmount;
 }
 

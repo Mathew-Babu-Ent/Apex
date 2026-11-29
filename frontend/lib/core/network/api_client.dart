@@ -78,9 +78,12 @@ class ApiClient {
     return raw.trim().replaceAll(RegExp(r'/+$'), '');
   }
 
-  Map<String, String> _headers({bool authenticated = true}) {
+  Map<String, String> _headers({
+    bool authenticated = true,
+    bool includeJsonContentType = true,
+  }) {
     final map = <String, String>{
-      'Content-Type': 'application/json',
+      if (includeJsonContentType) 'Content-Type': 'application/json',
       'X-Apex-Client-Version': _appVersion,
       'X-Apex-Platform': AppConfig.platformName,
     };
@@ -103,7 +106,10 @@ class ApiClient {
     bool authenticated = true,
   }) async {
     final response = await _send(
-      () => _http.get(_uri(path, query), headers: _headers(authenticated: authenticated)),
+      () => _http.get(
+        _uri(path, query),
+        headers: _headers(authenticated: authenticated, includeJsonContentType: false),
+      ),
     );
     return _decodeObject(response);
   }
@@ -157,7 +163,10 @@ class ApiClient {
     bool authenticated = true,
   }) async {
     final response = await _send(
-      () => _http.delete(_uri(path), headers: _headers(authenticated: authenticated)),
+      () => _http.delete(
+        _uri(path),
+        headers: _headers(authenticated: authenticated, includeJsonContentType: false),
+      ),
     );
     return _decodeObject(response);
   }

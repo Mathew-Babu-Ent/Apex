@@ -1021,21 +1021,29 @@ class _CustomersScreenState extends State<CustomersScreen> with SingleTickerProv
                                     ),
                                     Padding(
                                       padding: const EdgeInsets.all(6),
-                                      child: Row(
-                                        mainAxisAlignment: MainAxisAlignment.center,
+                                      child: Wrap(
+                                        alignment: WrapAlignment.center,
+                                        spacing: 2,
+                                        runSpacing: 2,
                                         children: [
                                           IconButton(
                                             icon: const Icon(Icons.visibility_outlined, size: 16, color: AppColors.primaryAccent),
+                                            constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                                            padding: EdgeInsets.zero,
                                             tooltip: 'View Details & Ledger',
                                             onPressed: () => _openCustomerDetailsPopup(c),
                                           ),
                                           IconButton(
                                             icon: const Icon(Icons.edit_outlined, size: 16, color: AppColors.secondaryText),
+                                            constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                                            padding: EdgeInsets.zero,
                                             tooltip: 'Edit Customer',
                                             onPressed: () => _openEditCustomerModal(c),
                                           ),
                                           IconButton(
                                             icon: const Icon(Icons.delete_outline, size: 16, color: AppColors.danger),
+                                            constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                                            padding: EdgeInsets.zero,
                                             tooltip: 'Archive Customer',
                                             onPressed: () => _confirmArchiveCustomer(c),
                                           ),
@@ -1069,6 +1077,7 @@ class _CustomersScreenState extends State<CustomersScreen> with SingleTickerProv
                 // SUB-TAB 2: CUSTOMER TABS
                 AppCard(
                   padding: EdgeInsets.zero,
+                  expandChild: true,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -1077,10 +1086,13 @@ class _CustomersScreenState extends State<CustomersScreen> with SingleTickerProv
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Text(
-                              'Customers assigned to the "Tabs" category or carrying open credit tab / payable balances.',
-                              style: AppTypography.metadata,
+                            Expanded(
+                              child: Text(
+                                'Customers assigned to the "Tabs" category or carrying open credit tab / payable balances.',
+                                style: AppTypography.metadata,
+                              ),
                             ),
+                            const SizedBox(width: 12),
                             OutlinedButton.icon(
                               onPressed: () => _openAddCustomerModal(defaultCategory: 'TAB'),
                               icon: const Icon(Icons.add, size: 16),

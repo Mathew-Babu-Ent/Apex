@@ -128,6 +128,7 @@ jobs:
         run: |
           powershell -ExecutionPolicy Bypass -File scripts/run-e2e-windows.ps1 `
             -DatabaseUrl "postgresql://apex_e2e:apex_e2e_pass@127.0.0.1:5432/apex_e2e_db?schema=public" `
+            -FullMonthSuite `
             -SkipReleaseExeSmoke
 
   windows-release:

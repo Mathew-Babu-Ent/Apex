@@ -912,26 +912,36 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
                                         ),
                                         Padding(
                                           padding: const EdgeInsets.all(6),
-                                          child: Row(
-                                            mainAxisAlignment: MainAxisAlignment.center,
+                                          child: Wrap(
+                                            alignment: WrapAlignment.center,
+                                            spacing: 2,
+                                            runSpacing: 2,
                                             children: [
                                               IconButton(
                                                 icon: const Icon(Icons.remove_red_eye_outlined, size: 16, color: AppColors.secondaryText),
+                                                constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                                                padding: EdgeInsets.zero,
                                                 tooltip: 'View Bill Details',
                                                 onPressed: () => _openBillPreview(bill),
                                               ),
                                               IconButton(
                                                 icon: const Icon(Icons.edit_outlined, size: 16, color: AppColors.secondaryText),
+                                                constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                                                padding: EdgeInsets.zero,
                                                 tooltip: 'Record Bill Payment',
                                                 onPressed: () => _openEditBillDialog(bill),
                                               ),
                                               IconButton(
                                                 icon: const Icon(Icons.assignment_returned_outlined, size: 16, color: AppColors.primaryAccent),
+                                                constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                                                padding: EdgeInsets.zero,
                                                 tooltip: 'Issue Vendor Credit',
                                                 onPressed: () => _openCreateVendorCreditDialog(sourceBill: bill),
                                               ),
                                               IconButton(
                                                 icon: const Icon(Icons.delete_outline, size: 16, color: AppColors.danger),
+                                                constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                                                padding: EdgeInsets.zero,
                                                 tooltip: 'Delete Bill',
                                                 onPressed: () => _confirmDeleteBill(bill),
                                               ),

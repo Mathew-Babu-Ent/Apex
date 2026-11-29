@@ -31,12 +31,13 @@ class AppCard extends StatelessWidget {
       child: child,
     );
 
-    return Container(
-      decoration: BoxDecoration(
-        color: backgroundColor ?? AppColors.surface,
+    return Material(
+      color: backgroundColor ?? AppColors.surface,
+      shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: AppColors.border, width: 1),
+        side: const BorderSide(color: AppColors.border, width: 1),
       ),
+      clipBehavior: Clip.antiAlias,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: expandChild ? MainAxisSize.max : MainAxisSize.min,

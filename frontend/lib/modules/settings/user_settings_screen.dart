@@ -964,13 +964,14 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
                           // 5 Templates Selection
                           DropdownButtonFormField<String>(
                             value: _selectedTemplate,
+                            isExpanded: true,
                             decoration: const InputDecoration(labelText: 'Select Invoice Template (5 Available) *'),
                             items: const [
-                              DropdownMenuItem(value: 'Standard Minimalist', child: Text('1. Standard Minimalist (Clean Accent)')),
-                              DropdownMenuItem(value: 'Modern Corporate', child: Text('2. Modern Corporate (Dark Banner)')),
-                              DropdownMenuItem(value: 'Classic Professional', child: Text('3. Classic Professional (Formal Grid)')),
-                              DropdownMenuItem(value: 'Compact Thermal', child: Text('4. Compact Thermal (Dense Layout)')),
-                              DropdownMenuItem(value: 'Clean Studio', child: Text('5. Clean Studio (Refined Minimal)')),
+                              DropdownMenuItem(value: 'Standard Minimalist', child: Text('1. Standard Minimalist (Clean Accent)', overflow: TextOverflow.ellipsis)),
+                              DropdownMenuItem(value: 'Modern Corporate', child: Text('2. Modern Corporate (Dark Banner)', overflow: TextOverflow.ellipsis)),
+                              DropdownMenuItem(value: 'Classic Professional', child: Text('3. Classic Professional (Formal Grid)', overflow: TextOverflow.ellipsis)),
+                              DropdownMenuItem(value: 'Compact Thermal', child: Text('4. Compact Thermal (Dense Layout)', overflow: TextOverflow.ellipsis)),
+                              DropdownMenuItem(value: 'Clean Studio', child: Text('5. Clean Studio (Refined Minimal)', overflow: TextOverflow.ellipsis)),
                             ],
                             onChanged: (val) {
                               if (val != null) setState(() => _selectedTemplate = val);
@@ -1226,10 +1227,17 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
                               Expanded(
                                 child: DropdownButtonFormField<String>(
                                   value: _receiptPaperWidth,
+                                  isExpanded: true,
                                   decoration: const InputDecoration(labelText: 'Thermal Paper Width *'),
                                   items: const [
-                                    DropdownMenuItem(value: '80mm', child: Text('80mm Standard (Desktop Thermal)')),
-                                    DropdownMenuItem(value: '58mm', child: Text('58mm Condensed (Portable Mini)')),
+                                    DropdownMenuItem(
+                                      value: '80mm',
+                                      child: Text('80mm Standard (Desktop Thermal)', overflow: TextOverflow.ellipsis),
+                                    ),
+                                    DropdownMenuItem(
+                                      value: '58mm',
+                                      child: Text('58mm Condensed (Portable Mini)', overflow: TextOverflow.ellipsis),
+                                    ),
                                   ],
                                   onChanged: (val) {
                                     if (val != null) setState(() => _receiptPaperWidth = val);
@@ -1792,6 +1800,7 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
                     Expanded(
                       child: DropdownButtonFormField<String>(
                         value: _detectedPrinters.contains(_selectedPrinter) ? _selectedPrinter : null,
+                        isExpanded: true,
                         decoration: InputDecoration(
                           labelText: 'Windows Printer Queue',
                           hintText: _isLoadingPrinters
@@ -1805,7 +1814,13 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
                             value: p,
                             child: Row(
                               children: [
-                                Text(p, style: TextStyle(fontWeight: isEpson ? FontWeight.bold : FontWeight.normal)),
+                                Flexible(
+                                  child: Text(
+                                    p,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(fontWeight: isEpson ? FontWeight.bold : FontWeight.normal),
+                                  ),
+                                ),
                                 if (isEpson) ...[
                                   const SizedBox(width: 8),
                                   const StatusBadge(label: 'Epson POS', variant: BadgeVariant.success),
@@ -1987,21 +2002,22 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
                     ),
                     const SizedBox(width: 12),
                     SizedBox(
-                      width: 190,
+                      width: 210,
                       child: DropdownButtonFormField<int>(
                         initialValue: [0, 5, 10, 15, 30].contains(store.syncEngine.syncIntervalMinutes)
                             ? store.syncEngine.syncIntervalMinutes
                             : 5,
+                        isExpanded: true,
                         decoration: const InputDecoration(
                           labelText: 'Sync Schedule',
                           isDense: true,
                         ),
                         items: const [
-                          DropdownMenuItem(value: 5, child: Text('Every 5 mins (Default)')),
-                          DropdownMenuItem(value: 10, child: Text('Every 10 mins')),
-                          DropdownMenuItem(value: 15, child: Text('Every 15 mins')),
-                          DropdownMenuItem(value: 30, child: Text('Every 30 mins')),
-                          DropdownMenuItem(value: 0, child: Text('Manual Only')),
+                          DropdownMenuItem(value: 5, child: Text('Every 5 mins (Default)', overflow: TextOverflow.ellipsis)),
+                          DropdownMenuItem(value: 10, child: Text('Every 10 mins', overflow: TextOverflow.ellipsis)),
+                          DropdownMenuItem(value: 15, child: Text('Every 15 mins', overflow: TextOverflow.ellipsis)),
+                          DropdownMenuItem(value: 30, child: Text('Every 30 mins', overflow: TextOverflow.ellipsis)),
+                          DropdownMenuItem(value: 0, child: Text('Manual Only', overflow: TextOverflow.ellipsis)),
                         ],
                         onChanged: (val) async {
                           if (val == null) return;

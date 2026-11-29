@@ -146,7 +146,9 @@ export const purchasesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
           required: ['amount', 'paymentSource'],
           properties: {
             amount: { type: 'number', minimum: 0.001 },
-            paymentSource: { type: 'string', enum: ['CASH', 'BANK'] },
+            paymentSource: { type: 'string', enum: ['CASH', 'BANK', 'SPLIT'] },
+            cashAmount: { type: 'number', minimum: 0 },
+            bankAmount: { type: 'number', minimum: 0 },
             paymentDate: { type: 'string' },
             notes: { type: 'string' },
           },

@@ -85,6 +85,7 @@ class ApexStore extends ChangeNotifier {
   bool isLoadingAccounting = false;
   bool isLoadingReports = false;
   Future<void>? _refreshInFlight;
+  Future<void>? _bgSyncInFlight;
   final Set<String> _dismissedNotificationKeys = {};
   late final SyncEngine syncEngine;
 
@@ -276,7 +277,7 @@ class ApexStore extends ChangeNotifier {
     if (localVendorCredits.isNotEmpty) vendorCredits = localVendorCredits;
     if (localPvs.isNotEmpty) paymentVouchers = localPvs;
     if (localRecs.isNotEmpty) bankReconciliations = localRecs;
-    if (localSales.isNotEmpty) posSales = localSales;
+    if (localSales.isNotEmpty) posSales = List<Map<String, dynamic>>.from(localSales);
     if (localMembers.isNotEmpty) members = localMembers;
     if (localRoles.isNotEmpty) roles = localRoles;
     if (localLogs.isNotEmpty) activityLogs = localLogs;
@@ -290,17 +291,29 @@ class ApexStore extends ChangeNotifier {
 
   /// Load initial workspace snapshot cleanly without blocking UI on cloud latency.
   /// Deduplicates concurrent login/bootstrap triggers so startup never floods the server.
-  Future<void> refreshAll({String timeframe = 'this_month'}) {
+  Future<void> refreshAll({
+    String timeframe = 'this_month',
+    bool backgroundIfCached = true,
+  }) {
     if (!authService.isAuthenticated) return Future.value();
-    if (_refreshInFlight != null) return _refreshInFlight!;
-    final future = _executeRefreshAll(timeframe: timeframe).whenComplete(() {
+    if (_refreshInFlight != null) {
+      if (backgroundIfCached) return _refreshInFlight!;
+      return _refreshInFlight!.then((_) => _bgSyncInFlight ?? Future.value());
+    }
+    final future = _executeRefreshAll(
+      timeframe: timeframe,
+      backgroundIfCached: backgroundIfCached,
+    ).whenComplete(() {
       _refreshInFlight = null;
     });
     _refreshInFlight = future;
     return future;
   }
 
-  Future<void> _executeRefreshAll({String timeframe = 'this_month'}) async {
+  Future<void> _executeRefreshAll({
+    String timeframe = 'this_month',
+    bool backgroundIfCached = true,
+  }) async {
     final companyId = authService.currentCompany?.id ?? '';
     if (companyId.isNotEmpty) {
       await hydrateFromLocalStorage(companyId);
@@ -317,6 +330,14 @@ class ApexStore extends ChangeNotifier {
       _isLoading = true;
       _lastError = null;
       notifyListeners();
+    }
+
+    if (_bgSyncInFlight != null) {
+      if (!backgroundIfCached) {
+        await _bgSyncInFlight;
+      } else {
+        return;
+      }
     }
 
     Future<void> runStaggeredSync() async {
@@ -342,6 +363,7 @@ class ApexStore extends ChangeNotifier {
       } catch (e) {
         _lastError = e.toString();
       } finally {
+        _bgSyncInFlight = null;
         if (!hasLocalData) {
           _isLoading = false;
           notifyListeners();
@@ -349,10 +371,12 @@ class ApexStore extends ChangeNotifier {
       }
     }
 
-    if (hasLocalData) {
-      unawaited(runStaggeredSync());
+    final syncFuture = runStaggeredSync();
+    _bgSyncInFlight = syncFuture;
+    if (hasLocalData && backgroundIfCached) {
+      unawaited(syncFuture);
     } else {
-      await runStaggeredSync();
+      await syncFuture;
     }
   }
 
@@ -1147,7 +1171,7 @@ class ApexStore extends ChangeNotifier {
       if (LocalDatabase.isInitialized && companyId.isNotEmpty && posSales.isEmpty) {
         final local = await LocalRepository.loadSales(companyId);
         if (local.isNotEmpty) {
-          posSales = local;
+          posSales = List<Map<String, dynamic>>.from(local);
           notifyListeners();
         }
       }
@@ -1221,10 +1245,10 @@ class ApexStore extends ChangeNotifier {
   }) async {
     final companyId = authService.currentCompany?.id ?? '';
 
-    // Compute totals
-    final subtotal = items.fold(0.0, (sum, i) => sum + i.lineTotal);
-    final taxTotal = items.fold(0.0, (sum, i) => sum + (i.lineTotal * i.product.taxRate));
-    final total = (subtotal + taxTotal - discountTotal).clamp(0.0, 99999999.0);
+    // Compute BHD-rounded net subtotal, normalized VAT, and grand total cleanly
+    final subtotal = _roundBhd(items.fold(0.0, (sum, i) => sum + i.lineSubtotal));
+    final taxTotal = _roundBhd(items.fold(0.0, (sum, i) => sum + i.vatAmount));
+    final total = _roundBhd((subtotal + taxTotal - discountTotal).clamp(0.0, 99999999.0));
     final paymentSummary = payments.map((p) => p['method']?.toString() ?? 'CASH').join(', ');
 
     // -----------------------------------------------------------------------

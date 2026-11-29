@@ -166,6 +166,15 @@ export async function buildApp(): Promise<FastifyInstance> {
       });
     }
 
+    // Preserve Fastify framework 4xx errors (e.g. FST_ERR_CTP_*, 413 bodyLimit) instead of masking as 500
+    if (typeof error?.statusCode === 'number' && error.statusCode >= 400 && error.statusCode < 500) {
+      return reply.status(error.statusCode).send({
+        status: error.statusCode,
+        code: error.code || 'BAD_REQUEST',
+        message: error.message || 'Bad request.',
+      });
+    }
+
     request.log.error(error);
     return reply.status(500).send({
       status: 500,

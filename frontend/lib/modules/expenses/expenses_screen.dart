@@ -522,6 +522,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> with SingleTickerProvid
                     Expanded(
                       child: AppCard(
                         padding: EdgeInsets.zero,
+                        expandChild: true,
                         child: filteredExpenses.isEmpty
                             ? Center(
                                 child: Padding(
@@ -554,12 +555,13 @@ class _ExpensesScreenState extends State<ExpensesScreen> with SingleTickerProvid
                                 children: [
                                   Expanded(
                                     child: LayoutBuilder(
-                                builder: (context, constraints) {
-                                  return SingleChildScrollView(
-                                    scrollDirection: Axis.horizontal,
-                                    child: ConstrainedBox(
-                                      constraints: BoxConstraints(minWidth: math.max(920.0, constraints.maxWidth)),
-                                      child: Table(
+                                      builder: (context, constraints) {
+                                        return SingleChildScrollView(
+                                          scrollDirection: Axis.horizontal,
+                                          child: ConstrainedBox(
+                                            constraints: BoxConstraints(minWidth: math.max(920.0, constraints.maxWidth)),
+                                            child: SingleChildScrollView(
+                                              child: Table(
                                         columnWidths: const {
                                           0: FlexColumnWidth(1.6),
                                           1: FlexColumnWidth(1.3),
@@ -650,16 +652,22 @@ class _ExpensesScreenState extends State<ExpensesScreen> with SingleTickerProvid
                                                 ),
                                                 Padding(
                                                   padding: const EdgeInsets.all(6),
-                                                  child: Row(
-                                                    mainAxisAlignment: MainAxisAlignment.center,
+                                                  child: Wrap(
+                                                    alignment: WrapAlignment.center,
+                                                    spacing: 2,
+                                                    runSpacing: 2,
                                                     children: [
                                                       IconButton(
                                                         icon: const Icon(Icons.edit_outlined, size: 16, color: AppColors.secondaryText),
+                                                        constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                                                        padding: EdgeInsets.zero,
                                                         tooltip: 'Edit Expense',
                                                         onPressed: () => _openEditExpenseDialog(exp),
                                                       ),
                                                       IconButton(
                                                         icon: const Icon(Icons.delete_outline, size: 16, color: AppColors.danger),
+                                                        constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                                                        padding: EdgeInsets.zero,
                                                         tooltip: 'Delete Expense',
                                                         onPressed: () => _confirmDeleteExpense(exp),
                                                       ),
@@ -671,11 +679,12 @@ class _ExpensesScreenState extends State<ExpensesScreen> with SingleTickerProvid
                                           }),
                                         ],
                                       ),
+                                            ),
+                                          ),
+                                        );
+                                      },
                                     ),
-                                  );
-                                },
-                              ),
-                            ),
+                                  ),
                             if (totalRecords > 0)
                               AppTablePagination(
                                 currentPage: validPage,

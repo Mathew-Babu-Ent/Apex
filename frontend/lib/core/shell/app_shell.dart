@@ -37,6 +37,7 @@ class _AppShellState extends State<AppShell> {
   String _activeModuleKey = 'dashboard';
   bool _isSidebarCollapsed = false;
   final Set<String> _visitedModules = {'dashboard'};
+  final Map<String, Widget> _cachedModuleWidgets = {};
   String _boundCompanyId = '';
 
   static const List<String> _moduleOrder = [
@@ -295,11 +296,12 @@ class _AppShellState extends State<AppShell> {
     }
   }
 
-  /// Lazily mounts visited tabs in fixed `IndexedStack` slots so switching
-  /// between screens never shifts indices, destroys widget state, or reloads data.
+  /// Lazily mounts and caches visited tabs in fixed `IndexedStack` slots so switching
+  /// between screens never shifts indices, reconstructs sibling subtrees, or reloads data.
   Widget _buildActiveScreen(String companyId) {
     if (_boundCompanyId != companyId) {
       _boundCompanyId = companyId;
+      _cachedModuleWidgets.clear();
       _visitedModules
         ..clear()
         ..add(_activeModuleKey);
@@ -313,9 +315,12 @@ class _AppShellState extends State<AppShell> {
       children: _moduleOrder
           .map(
             (key) => _visitedModules.contains(key)
-                ? KeyedSubtree(
-                    key: ValueKey('tab-$companyId-$key'),
-                    child: _buildModuleWidget(key),
+                ? _cachedModuleWidgets.putIfAbsent(
+                    key,
+                    () => KeyedSubtree(
+                      key: ValueKey('tab-$companyId-$key'),
+                      child: _buildModuleWidget(key),
+                    ),
                   )
                 : const SizedBox.shrink(),
           )

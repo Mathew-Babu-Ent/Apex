@@ -721,7 +721,8 @@ class LocalRepository {
 
     for (int i = 0; i < items.length; i++) {
       final item = items[i];
-      final lineTax = item.lineTotal * item.product.taxRate;
+      final lineTax = double.parse(item.vatAmount.toStringAsFixed(3));
+      final lineTotal = double.parse(item.lineTotal.toStringAsFixed(3));
       await exec.insert(
         'local_sale_lines',
         {
@@ -731,9 +732,9 @@ class LocalRepository {
           'description': item.product.name,
           'quantity': item.quantity,
           'unit_price': item.product.sellingPrice,
-          'tax_rate': item.product.taxRate,
+          'tax_rate': item.normalizedTaxRate,
           'tax_amount': lineTax,
-          'line_total': item.lineTotal,
+          'line_total': lineTotal,
         },
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
@@ -756,7 +757,8 @@ class LocalRepository {
       orderBy: 'created_at DESC',
       limit: 250,
     );
-    return rows;
+    // Copy sqflite QueryResultSet rows into a mutable List so callers can prepend offline sales.
+    return rows.map((r) => Map<String, dynamic>.from(r)).toList();
   }
 
   /// Persists cloud-pulled POS sales into SQLite without overwriting existing lines unnecessarily.
