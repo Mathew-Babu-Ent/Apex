@@ -1975,14 +1975,55 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text('Offline-First Architecture Active', style: AppTypography.cardHeading),
+                          Text('Offline-First Background Batch Sync', style: AppTypography.cardHeading),
                           Text(
-                            'All products, categories, customers, and transactions write to local SSD SQLite in <2ms, syncing to cloud in background.',
+                            store.syncEngine.syncIntervalMinutes == 0
+                                ? 'All operations write to local SQLite in <2ms. Cloud sync runs manually only • Pending queue: ${store.syncEngine.pendingCount}.'
+                                : 'All operations write to local SQLite in <2ms, syncing in a background thread every ${store.syncEngine.syncIntervalMinutes} mins • Pending queue: ${store.syncEngine.pendingCount}.',
                             style: AppTypography.metadata,
                           ),
                         ],
                       ),
                     ),
+                    const SizedBox(width: 12),
+                    SizedBox(
+                      width: 190,
+                      child: DropdownButtonFormField<int>(
+                        initialValue: [0, 5, 10, 15, 30].contains(store.syncEngine.syncIntervalMinutes)
+                            ? store.syncEngine.syncIntervalMinutes
+                            : 5,
+                        decoration: const InputDecoration(
+                          labelText: 'Sync Schedule',
+                          isDense: true,
+                        ),
+                        items: const [
+                          DropdownMenuItem(value: 5, child: Text('Every 5 mins (Default)')),
+                          DropdownMenuItem(value: 10, child: Text('Every 10 mins')),
+                          DropdownMenuItem(value: 15, child: Text('Every 15 mins')),
+                          DropdownMenuItem(value: 30, child: Text('Every 30 mins')),
+                          DropdownMenuItem(value: 0, child: Text('Manual Only')),
+                        ],
+                        onChanged: (val) async {
+                          if (val == null) return;
+                          store.syncEngine.setSyncIntervalMinutes(val);
+                          await ApexScope.of(context).authService.tokenStore.saveSyncIntervalMinutes(val);
+                          if (!mounted) return;
+                          setState(() {});
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                val == 0
+                                    ? 'Cloud sync set to Manual Only.'
+                                    : 'Background thread cloud sync scheduled every $val minutes.',
+                              ),
+                              backgroundColor: AppColors.primaryAccent,
+                              behavior: SnackBarBehavior.floating,
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 12),
                     OutlinedButton.icon(
                       onPressed: () async {
                         ScaffoldMessenger.of(context).showSnackBar(

@@ -613,7 +613,11 @@ export class ExpensesService {
   /**
    * Create a recurring expense schedule.
    */
-  static async createRecurringExpense(companyId: string, input: CreateRecurringExpenseInput) {
+  static async createRecurringExpense(
+    companyId: string,
+    input: CreateRecurringExpenseInput,
+    overrideId?: string
+  ) {
     const category = await rawPrisma.expenseCategory.findFirst({
       where: { id: input.categoryId, companyId },
     });
@@ -627,6 +631,7 @@ export class ExpensesService {
 
     return rawPrisma.recurringExpense.create({
       data: {
+        ...(overrideId ? { id: overrideId } : {}),
         companyId,
         title: input.title,
         categoryId: category.id,

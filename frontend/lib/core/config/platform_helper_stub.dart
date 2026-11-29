@@ -68,4 +68,9 @@ class PlatformHelper {
   static Future<bool> launchInstallerAndExit(String installerPath) async {
     return false;
   }
+
+  /// Runs CPU-intensive JSON/model work asynchronously (real OS thread on desktop, direct async on web).
+  static Future<T> runOffMainThread<T>(T Function() computation) async {
+    return computation();
+  }
 }

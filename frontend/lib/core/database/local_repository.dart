@@ -1590,4 +1590,13 @@ class LocalRepository {
       whereArgs: [expenseId, companyId],
     );
   }
+
+  static Future<void> deleteBankReconciliation(String id, String companyId) async {
+    if (!LocalDatabase.isInitialized) return;
+    await LocalDatabase.instance.delete(
+      'local_bank_reconciliations',
+      where: 'id = ? AND company_id = ?',
+      whereArgs: [id, companyId],
+    );
+  }
 }

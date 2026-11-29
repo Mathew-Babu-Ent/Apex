@@ -99,7 +99,8 @@ export class VouchersService {
   static async createReceiptVoucher(
     companyId: string,
     userId: string,
-    input: CreateReceiptVoucherInput
+    input: CreateReceiptVoucherInput,
+    overrideId?: string
   ) {
     const amountDec = BHDDecimal.roundBHD(input.amount);
     if (amountDec.lte(0)) {
@@ -198,6 +199,7 @@ export class VouchersService {
 
       const voucher = await tx.receiptVoucher.create({
         data: {
+          ...(overrideId ? { id: overrideId } : {}),
           companyId,
           voucherNumber,
           customerId,
@@ -248,7 +250,8 @@ export class VouchersService {
   static async createPaymentVoucher(
     companyId: string,
     userId: string,
-    input: CreatePaymentVoucherInput
+    input: CreatePaymentVoucherInput,
+    overrideId?: string
   ) {
     const amountDec = BHDDecimal.roundBHD(input.amount);
     if (amountDec.lte(0)) {
@@ -358,6 +361,7 @@ export class VouchersService {
 
       const voucher = await tx.paymentVoucher.create({
         data: {
+          ...(overrideId ? { id: overrideId } : {}),
           companyId,
           voucherNumber,
           supplierId,

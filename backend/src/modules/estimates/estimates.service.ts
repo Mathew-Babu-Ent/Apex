@@ -126,7 +126,12 @@ export class EstimatesService {
   /**
    * Create a non-posting Sales Estimate / Quotation (zero GL impact until converted to Invoice).
    */
-  static async createEstimate(companyId: string, userId: string, input: CreateEstimateInput) {
+  static async createEstimate(
+    companyId: string,
+    userId: string,
+    input: CreateEstimateInput,
+    overrideId?: string
+  ) {
     const computed = EstimatesService.computeLines(input.items, input.isTaxInclusive ?? false);
 
     return rawPrisma.$transaction(async (tx) => {
@@ -143,6 +148,7 @@ export class EstimatesService {
 
       const estimate = await tx.estimate.create({
         data: {
+          ...(overrideId ? { id: overrideId } : {}),
           companyId,
           estimateNumber,
           customerId: input.customerId || null,

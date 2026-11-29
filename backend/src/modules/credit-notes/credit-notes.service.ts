@@ -49,7 +49,12 @@ export class CreditNotesService {
    * optionally restocks returned product inventory (`Dr 1300 / Cr 5010`),
    * and can immediately apply credit against an unpaid invoice.
    */
-  static async createCreditNote(companyId: string, userId: string, input: CreateCreditNoteInput) {
+  static async createCreditNote(
+    companyId: string,
+    userId: string,
+    input: CreateCreditNoteInput,
+    overrideId?: string
+  ) {
     // 1. Validate tenant ownership of optional linked products before transaction
     const itemProductIds = Array.from(
       new Set(input.items.map((i) => i.productId).filter((id): id is string => Boolean(id)))
@@ -243,6 +248,7 @@ export class CreditNotesService {
       // 6. Create CreditNote header & lines first so we have ID for reference
       const creditNote = await tx.creditNote.create({
         data: {
+          ...(overrideId ? { id: overrideId } : {}),
           companyId,
           creditNoteNumber,
           invoiceId: linkedInvoice?.id ?? null,

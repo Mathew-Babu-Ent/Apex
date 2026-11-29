@@ -59,7 +59,8 @@ export class DeliveryNotesService {
   static async createDeliveryNote(
     companyId: string,
     userId: string,
-    input: CreateDeliveryNoteInput
+    input: CreateDeliveryNoteInput,
+    overrideId?: string
   ) {
     return rawPrisma.$transaction(async (tx) => {
       let customerId = input.customerId ?? null;
@@ -144,6 +145,7 @@ export class DeliveryNotesService {
 
       const deliveryNote = await tx.deliveryNote.create({
         data: {
+          ...(overrideId ? { id: overrideId } : {}),
           companyId,
           dnNumber,
           invoiceId: input.invoiceId || null,

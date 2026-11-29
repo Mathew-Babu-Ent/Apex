@@ -161,7 +161,8 @@ export class OnboardingService {
       accountCode: string;
       defaultHasVat?: boolean;
       paymentMethod?: string;
-    }
+    },
+    overrideId?: string
   ): Promise<RulePayload> {
     const normalizedKeyword = input.keyword.trim().toLowerCase();
     const existingLogs = await tx.auditLog.findMany({
@@ -180,7 +181,7 @@ export class OnboardingService {
     });
 
     const payload: RulePayload = {
-      id: match?.entityId ?? randomUUID(),
+      id: overrideId ?? match?.entityId ?? randomUUID(),
       keyword: input.keyword.trim(),
       categoryName: input.categoryName.trim(),
       accountCode: input.accountCode.trim(),
@@ -239,10 +240,11 @@ export class OnboardingService {
   static async importOpeningTrialBalance(
     companyId: string,
     userId: string,
-    input: OpeningTrialBalanceInput
+    input: OpeningTrialBalanceInput,
+    overrideBatchId?: string
   ) {
     const cutOff = new Date(input.cutOffDate);
-    const batchId = randomUUID();
+    const batchId = overrideBatchId || randomUUID();
 
     return rawPrisma.$transaction(async (tx) => {
       let totalDebit = new Decimal(0);
@@ -339,9 +341,14 @@ export class OnboardingService {
   /**
    * 2. Import Customer Open AR & Supplier Open AP balances as of Month-1 cut-off date.
    */
-  static async importSubledgers(companyId: string, userId: string, input: ImportSubledgersInput) {
+  static async importSubledgers(
+    companyId: string,
+    userId: string,
+    input: ImportSubledgersInput,
+    overrideBatchId?: string
+  ) {
     const cutOff = new Date(input.cutOffDate);
-    const batchId = randomUUID();
+    const batchId = overrideBatchId || randomUUID();
 
     return rawPrisma.$transaction(async (tx) => {
       const createdCustomerIds: string[] = [];
@@ -542,9 +549,14 @@ export class OnboardingService {
   /**
    * 3. Import Opening Inventory catalog + Stock on Hand valuation.
    */
-  static async importInventory(companyId: string, userId: string, input: ImportInventoryInput) {
+  static async importInventory(
+    companyId: string,
+    userId: string,
+    input: ImportInventoryInput,
+    overrideBatchId?: string
+  ) {
     const cutOff = new Date(input.cutOffDate);
-    const batchId = randomUUID();
+    const batchId = overrideBatchId || randomUUID();
 
     return rawPrisma.$transaction(async (tx) => {
       const createdProductIds: string[] = [];
@@ -689,9 +701,10 @@ export class OnboardingService {
   static async importCategorizedExpenses(
     companyId: string,
     userId: string,
-    input: ImportCategorizedExpensesInput
+    input: ImportCategorizedExpensesInput,
+    overrideBatchId?: string
   ) {
-    const batchId = randomUUID();
+    const batchId = overrideBatchId || randomUUID();
     const cutOffDate = input.cutOffDate || new Date().toISOString().slice(0, 10);
 
     return rawPrisma.$transaction(async (tx) => {
@@ -1010,7 +1023,12 @@ export class OnboardingService {
   /**
    * 7. Create or update a Merchant Keyword Rule.
    */
-  static async saveRule(companyId: string, userId: string, input: CreateRuleInput) {
+  static async saveRule(
+    companyId: string,
+    userId: string,
+    input: CreateRuleInput,
+    overrideId?: string
+  ) {
     const acc = await rawPrisma.account.findUnique({
       where: { companyId_code: { companyId, code: input.accountCode } },
     });
@@ -1018,7 +1036,7 @@ export class OnboardingService {
       throw new BadRequestError(`Account '${input.accountCode}' does not exist or is inactive.`);
     }
 
-    return this.upsertRuleInTx(rawPrisma, companyId, userId, input);
+    return this.upsertRuleInTx(rawPrisma, companyId, userId, input, overrideId);
   }
 
   /**

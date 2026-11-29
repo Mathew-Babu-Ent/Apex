@@ -5,6 +5,10 @@ import { BHDDecimal } from '../../core/math/decimal.util.js';
 import { assertTenantOwned } from '../../core/security/security.middleware.js';
 import { PosService } from '../pos/pos.service.js';
 import { ExpensesService } from '../expenses/expenses.service.js';
+import {
+  createRecurringExpenseSchema,
+  updateRecurringExpenseSchema,
+} from '../expenses/expenses.schemas.js';
 import { InvoicingService } from '../invoicing/invoicing.service.js';
 import { InventoryService } from '../inventory/inventory.service.js';
 import { JournalService } from '../accounting/journal.service.js';
@@ -20,7 +24,58 @@ import { EstimatesService } from '../estimates/estimates.service.js';
 import { PurchaseOrdersService } from '../purchase-orders/purchase-orders.service.js';
 import { VouchersService } from '../vouchers/vouchers.service.js';
 import { DeliveryNotesService } from '../delivery-notes/delivery-notes.service.js';
+import { ReconciliationService } from '../reconciliation/reconciliation.service.js';
+import { OnboardingService } from '../onboarding/onboarding.service.js';
+import {
+  applyCreditNoteSchema,
+  createCreditNoteSchema,
+  refundCreditNoteSchema,
+  voidCreditNoteSchema,
+} from '../credit-notes/credit-notes.schemas.js';
+import {
+  applyVendorCreditSchema,
+  createVendorCreditSchema,
+  refundVendorCreditSchema,
+  voidVendorCreditSchema,
+} from '../vendor-credits/vendor-credits.schemas.js';
+import {
+  createEstimateSchema,
+  updateEstimateSchema,
+  updateEstimateStatusSchema,
+} from '../estimates/estimates.schemas.js';
+import {
+  createPurchaseOrderSchema,
+  updatePurchaseOrderStatusSchema,
+} from '../purchase-orders/purchase-orders.schemas.js';
+import {
+  createPaymentVoucherSchema,
+  createReceiptVoucherSchema,
+  voidVoucherSchema,
+} from '../vouchers/vouchers.schemas.js';
+import {
+  createDeliveryNoteSchema,
+  updateDeliveryNoteStatusSchema,
+} from '../delivery-notes/delivery-notes.schemas.js';
+import {
+  completeReconciliationSchema,
+  createReconciliationSchema,
+  importStatementSchema,
+  matchLineSchema,
+} from '../reconciliation/reconciliation.schemas.js';
+import {
+  categorizeBankLineSchema,
+  createRuleSchema,
+  importCategorizedExpensesSchema,
+  importInventorySchema,
+  importSubledgersSchema,
+  openingTrialBalanceSchema,
+} from '../onboarding/onboarding.schemas.js';
 import { PushSyncInput, SyncMutation } from './sync.schemas.js';
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+function asUuidOrUndefined(val: string | undefined): string | undefined {
+  return val && UUID_REGEX.test(val) ? val : undefined;
+}
 
 export const SYNC_ENTITY_PERMISSION_MAP: Record<SyncMutation['entityType'], string> = {
   SALE: 'sales.create',
@@ -28,6 +83,8 @@ export const SYNC_ENTITY_PERMISSION_MAP: Record<SyncMutation['entityType'], stri
   EXPENSE_CATEGORY: 'expenses.create',
   EXPENSE_UPDATE: 'expenses.edit',
   EXPENSE_DELETE: 'expenses.delete',
+  RECURRING_EXPENSE: 'expenses.create',
+  RECURRING_EXPENSE_UPDATE: 'expenses.edit',
   INVOICE: 'invoicing.create',
   INVOICE_STATUS: 'invoicing.edit',
   INVOICE_CANCEL: 'invoicing.edit',
@@ -42,12 +99,34 @@ export const SYNC_ENTITY_PERMISSION_MAP: Record<SyncMutation['entityType'], stri
   PURCHASE_BILL: 'purchases.create',
   PURCHASE_PAY: 'purchases.pay',
   CREDIT_NOTE: 'invoicing.create',
+  CREDIT_NOTE_APPLY: 'invoicing.edit',
+  CREDIT_NOTE_REFUND: 'invoicing.edit',
+  CREDIT_NOTE_VOID: 'invoicing.edit',
   VENDOR_CREDIT: 'purchases.create',
+  VENDOR_CREDIT_APPLY: 'purchases.edit',
+  VENDOR_CREDIT_REFUND: 'purchases.edit',
+  VENDOR_CREDIT_VOID: 'purchases.edit',
   ESTIMATE: 'invoicing.create',
+  ESTIMATE_STATUS: 'invoicing.edit',
   PURCHASE_ORDER: 'purchases.create',
+  PURCHASE_ORDER_STATUS: 'purchases.edit',
   RECEIPT_VOUCHER: 'invoicing.edit',
+  RECEIPT_VOUCHER_VOID: 'invoicing.edit',
   PAYMENT_VOUCHER: 'purchases.pay',
+  PAYMENT_VOUCHER_VOID: 'purchases.pay',
   DELIVERY_NOTE: 'invoicing.create',
+  DELIVERY_NOTE_STATUS: 'invoicing.edit',
+  CATEGORIZATION_RULE: 'accounting.accounts.manage',
+  ONBOARDING_TRIAL_BALANCE: 'accounting.journal.post',
+  ONBOARDING_SUBLEDGERS: 'invoicing.create',
+  ONBOARDING_INVENTORY: 'inventory.manage',
+  ONBOARDING_EXPENSES: 'expenses.manage',
+  ONBOARDING_BATCH_ROLLBACK: 'accounting.journal.post',
+  BANK_RECONCILIATION: 'accounting.journal.post',
+  BANK_RECONCILIATION_IMPORT: 'accounting.journal.post',
+  BANK_RECONCILIATION_MATCH: 'accounting.journal.post',
+  BANK_RECONCILIATION_POST_MATCH: 'accounting.journal.post',
+  BANK_RECONCILIATION_COMPLETE: 'accounting.journal.post',
 };
 
 export class SyncService {
@@ -503,7 +582,13 @@ export class SyncService {
       }
 
       case 'CREDIT_NOTE': {
-        const result = await CreditNotesService.createCreditNote(companyId, userId, mutation.payload as any);
+        const validated = createCreditNoteSchema.parse(mutation.payload);
+        const result = await CreditNotesService.createCreditNote(
+          companyId,
+          userId,
+          validated,
+          asUuidOrUndefined(mutation.entityId)
+        );
         await rawPrisma.idempotencyRecord.create({
           data: {
             companyId,
@@ -516,8 +601,59 @@ export class SyncService {
         return result;
       }
 
+      case 'CREDIT_NOTE_APPLY': {
+        const validated = applyCreditNoteSchema.parse(mutation.payload);
+        const result = await CreditNotesService.applyToInvoice(companyId, userId, mutation.entityId, validated);
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:CREDIT_NOTE_APPLY',
+            responseCode: 200,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
+      case 'CREDIT_NOTE_REFUND': {
+        const validated = refundCreditNoteSchema.parse(mutation.payload);
+        const result = await CreditNotesService.refundCreditNote(companyId, userId, mutation.entityId, validated);
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:CREDIT_NOTE_REFUND',
+            responseCode: 200,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
+      case 'CREDIT_NOTE_VOID': {
+        const validated = voidCreditNoteSchema.parse(mutation.payload || {});
+        const result = await CreditNotesService.voidCreditNote(companyId, userId, mutation.entityId, validated);
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:CREDIT_NOTE_VOID',
+            responseCode: 200,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
       case 'VENDOR_CREDIT': {
-        const result = await VendorCreditsService.createVendorCredit(companyId, userId, mutation.payload as any);
+        const validated = createVendorCreditSchema.parse(mutation.payload);
+        const result = await VendorCreditsService.createVendorCredit(
+          companyId,
+          userId,
+          validated,
+          asUuidOrUndefined(mutation.entityId)
+        );
         await rawPrisma.idempotencyRecord.create({
           data: {
             companyId,
@@ -530,8 +666,66 @@ export class SyncService {
         return result;
       }
 
+      case 'VENDOR_CREDIT_APPLY': {
+        const validated = applyVendorCreditSchema.parse(mutation.payload);
+        const result = await VendorCreditsService.applyToBill(companyId, userId, mutation.entityId, validated);
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:VENDOR_CREDIT_APPLY',
+            responseCode: 200,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
+      case 'VENDOR_CREDIT_REFUND': {
+        const validated = refundVendorCreditSchema.parse(mutation.payload);
+        const result = await VendorCreditsService.refundVendorCredit(companyId, userId, mutation.entityId, validated);
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:VENDOR_CREDIT_REFUND',
+            responseCode: 200,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
+      case 'VENDOR_CREDIT_VOID': {
+        const validated = voidVendorCreditSchema.parse(mutation.payload || {});
+        const result = await VendorCreditsService.voidVendorCredit(companyId, userId, mutation.entityId, validated);
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:VENDOR_CREDIT_VOID',
+            responseCode: 200,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
       case 'ESTIMATE': {
-        const result = await EstimatesService.createEstimate(companyId, userId, mutation.payload as any);
+        const result =
+          mutation.action === 'UPDATE'
+            ? await EstimatesService.updateEstimate(
+                companyId,
+                userId,
+                mutation.entityId,
+                updateEstimateSchema.parse(mutation.payload)
+              )
+            : await EstimatesService.createEstimate(
+                companyId,
+                userId,
+                createEstimateSchema.parse(mutation.payload),
+                asUuidOrUndefined(mutation.entityId)
+              );
         await rawPrisma.idempotencyRecord.create({
           data: {
             companyId,
@@ -544,8 +738,29 @@ export class SyncService {
         return result;
       }
 
+      case 'ESTIMATE_STATUS': {
+        const validated = updateEstimateStatusSchema.parse(mutation.payload);
+        const result = await EstimatesService.updateStatus(companyId, userId, mutation.entityId, validated);
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:ESTIMATE_STATUS',
+            responseCode: 200,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
       case 'PURCHASE_ORDER': {
-        const result = await PurchaseOrdersService.createPurchaseOrder(companyId, userId, mutation.payload as any);
+        const validated = createPurchaseOrderSchema.parse(mutation.payload);
+        const result = await PurchaseOrdersService.createPurchaseOrder(
+          companyId,
+          userId,
+          validated,
+          asUuidOrUndefined(mutation.entityId)
+        );
         await rawPrisma.idempotencyRecord.create({
           data: {
             companyId,
@@ -558,8 +773,29 @@ export class SyncService {
         return result;
       }
 
+      case 'PURCHASE_ORDER_STATUS': {
+        const validated = updatePurchaseOrderStatusSchema.parse(mutation.payload);
+        const result = await PurchaseOrdersService.updateStatus(companyId, userId, mutation.entityId, validated);
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:PURCHASE_ORDER_STATUS',
+            responseCode: 200,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
       case 'RECEIPT_VOUCHER': {
-        const result = await VouchersService.createReceiptVoucher(companyId, userId, mutation.payload as any);
+        const validated = createReceiptVoucherSchema.parse(mutation.payload);
+        const result = await VouchersService.createReceiptVoucher(
+          companyId,
+          userId,
+          validated,
+          asUuidOrUndefined(mutation.entityId)
+        );
         await rawPrisma.idempotencyRecord.create({
           data: {
             companyId,
@@ -572,8 +808,34 @@ export class SyncService {
         return result;
       }
 
+      case 'RECEIPT_VOUCHER_VOID': {
+        const validated = voidVoucherSchema.parse(mutation.payload || {});
+        const result = await VouchersService.voidReceiptVoucher(
+          companyId,
+          userId,
+          mutation.entityId,
+          validated.reason
+        );
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:RECEIPT_VOUCHER_VOID',
+            responseCode: 200,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
       case 'PAYMENT_VOUCHER': {
-        const result = await VouchersService.createPaymentVoucher(companyId, userId, mutation.payload as any);
+        const validated = createPaymentVoucherSchema.parse(mutation.payload);
+        const result = await VouchersService.createPaymentVoucher(
+          companyId,
+          userId,
+          validated,
+          asUuidOrUndefined(mutation.entityId)
+        );
         await rawPrisma.idempotencyRecord.create({
           data: {
             companyId,
@@ -586,14 +848,310 @@ export class SyncService {
         return result;
       }
 
+      case 'PAYMENT_VOUCHER_VOID': {
+        const validated = voidVoucherSchema.parse(mutation.payload || {});
+        const result = await VouchersService.voidPaymentVoucher(
+          companyId,
+          userId,
+          mutation.entityId,
+          validated.reason
+        );
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:PAYMENT_VOUCHER_VOID',
+            responseCode: 200,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
       case 'DELIVERY_NOTE': {
-        const result = await DeliveryNotesService.createDeliveryNote(companyId, userId, mutation.payload as any);
+        const validated = createDeliveryNoteSchema.parse(mutation.payload);
+        const result = await DeliveryNotesService.createDeliveryNote(
+          companyId,
+          userId,
+          validated,
+          asUuidOrUndefined(mutation.entityId)
+        );
         await rawPrisma.idempotencyRecord.create({
           data: {
             companyId,
             idempotencyKey: mutation.id,
             requestPath: '/sync/push:DELIVERY_NOTE',
             responseCode: 201,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
+      case 'DELIVERY_NOTE_STATUS': {
+        const validated = updateDeliveryNoteStatusSchema.parse(mutation.payload);
+        const result = await DeliveryNotesService.updateStatus(companyId, userId, mutation.entityId, validated);
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:DELIVERY_NOTE_STATUS',
+            responseCode: 200,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
+      case 'CATEGORIZATION_RULE': {
+        const result =
+          mutation.action === 'DELETE'
+            ? await OnboardingService.deleteRule(companyId, userId, mutation.entityId)
+            : await OnboardingService.saveRule(
+                companyId,
+                userId,
+                createRuleSchema.parse(mutation.payload),
+                asUuidOrUndefined(mutation.entityId)
+              );
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:CATEGORIZATION_RULE',
+            responseCode: 200,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
+      case 'ONBOARDING_TRIAL_BALANCE': {
+        const validated = openingTrialBalanceSchema.parse(mutation.payload);
+        const result = await OnboardingService.importOpeningTrialBalance(
+          companyId,
+          userId,
+          validated,
+          asUuidOrUndefined(mutation.entityId)
+        );
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:ONBOARDING_TRIAL_BALANCE',
+            responseCode: 201,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
+      case 'ONBOARDING_SUBLEDGERS': {
+        const validated = importSubledgersSchema.parse(mutation.payload);
+        const result = await OnboardingService.importSubledgers(
+          companyId,
+          userId,
+          validated,
+          asUuidOrUndefined(mutation.entityId)
+        );
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:ONBOARDING_SUBLEDGERS',
+            responseCode: 201,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
+      case 'ONBOARDING_INVENTORY': {
+        const validated = importInventorySchema.parse(mutation.payload);
+        const result = await OnboardingService.importInventory(
+          companyId,
+          userId,
+          validated,
+          asUuidOrUndefined(mutation.entityId)
+        );
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:ONBOARDING_INVENTORY',
+            responseCode: 201,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
+      case 'ONBOARDING_EXPENSES': {
+        const validated = importCategorizedExpensesSchema.parse(mutation.payload);
+        const result = await OnboardingService.importCategorizedExpenses(
+          companyId,
+          userId,
+          validated,
+          asUuidOrUndefined(mutation.entityId)
+        );
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:ONBOARDING_EXPENSES',
+            responseCode: 201,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
+      case 'ONBOARDING_BATCH_ROLLBACK': {
+        const result = await OnboardingService.rollbackBatch(companyId, userId, mutation.entityId);
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:ONBOARDING_BATCH_ROLLBACK',
+            responseCode: 200,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
+      case 'BANK_RECONCILIATION': {
+        const result =
+          mutation.action === 'DELETE'
+            ? await ReconciliationService.deleteReconciliation(companyId, userId, mutation.entityId)
+            : await ReconciliationService.createReconciliation(
+                companyId,
+                userId,
+                createReconciliationSchema.parse(mutation.payload),
+                asUuidOrUndefined(mutation.entityId)
+              );
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:BANK_RECONCILIATION',
+            responseCode: 201,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
+      case 'BANK_RECONCILIATION_IMPORT': {
+        const validated = importStatementSchema.parse(mutation.payload);
+        const result = await ReconciliationService.importStatementLines(
+          companyId,
+          userId,
+          mutation.entityId,
+          validated
+        );
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:BANK_RECONCILIATION_IMPORT',
+            responseCode: 201,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
+      case 'BANK_RECONCILIATION_MATCH': {
+        const lineId = String((mutation.payload as Record<string, unknown>).lineId ?? '');
+        const validated = matchLineSchema.parse({
+          journalLineId: (mutation.payload as Record<string, unknown>).journalLineId ?? null,
+        });
+        const result = await ReconciliationService.matchLine(
+          companyId,
+          userId,
+          mutation.entityId,
+          lineId,
+          validated.journalLineId
+        );
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:BANK_RECONCILIATION_MATCH',
+            responseCode: 200,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
+      case 'BANK_RECONCILIATION_POST_MATCH': {
+        const validated = categorizeBankLineSchema.parse(mutation.payload);
+        const result = await OnboardingService.postUnmatchedBankLine(companyId, userId, validated);
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:BANK_RECONCILIATION_POST_MATCH',
+            responseCode: 201,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
+      case 'BANK_RECONCILIATION_COMPLETE': {
+        const validated = completeReconciliationSchema.parse(mutation.payload || {});
+        const result = await ReconciliationService.completeReconciliation(
+          companyId,
+          userId,
+          mutation.entityId,
+          validated.notes
+        );
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:BANK_RECONCILIATION_COMPLETE',
+            responseCode: 200,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
+      case 'RECURRING_EXPENSE': {
+        const validated = createRecurringExpenseSchema.parse(mutation.payload);
+        const result = await ExpensesService.createRecurringExpense(
+          companyId,
+          validated,
+          asUuidOrUndefined(mutation.entityId)
+        );
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:RECURRING_EXPENSE',
+            responseCode: 201,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
+      case 'RECURRING_EXPENSE_UPDATE': {
+        const validated = updateRecurringExpenseSchema.parse(mutation.payload);
+        const result = await ExpensesService.updateRecurringExpense(
+          companyId,
+          mutation.entityId,
+          validated
+        );
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:RECURRING_EXPENSE_UPDATE',
+            responseCode: 200,
             responseBody: result as any,
           },
         });

@@ -12,6 +12,7 @@ import '../models/apex_models.dart';
 import '../network/api_client.dart';
 import '../sync/data_refresh_notifier.dart';
 import '../sync/sync_engine.dart';
+import '../utils/bahrain_bank_presets.dart';
 import 'auth_service.dart';
 import 'update_service.dart';
 
@@ -1278,20 +1279,8 @@ class ApexStore extends ChangeNotifier {
 
         notifyListeners();
 
-        // 4. Background Sync & Reporting (Fire-and-Forget, NEVER blocks POS modal or cashier)
-        unawaited(() async {
-          try {
-            await syncEngine.syncNow();
-            await Future.wait([
-              loadDashboard(),
-              loadAccounting(),
-              loadInvoicingAndCustomers(),
-              loadPosSales(),
-            ]);
-          } catch (syncErr) {
-            debugPrint('Background POS sync note (will auto-retry): $syncErr');
-          }
-        }());
+        // Scheduled background batch sync handles cloud push every 5 mins (Zero main-thread lag)
+        unawaited(syncEngine.refreshPendingCount());
 
         return (
           success: true,
@@ -1423,7 +1412,7 @@ class ApexStore extends ChangeNotifier {
           if (parentId != null && parentId.isNotEmpty) 'parentId': parentId,
         },
       );
-      unawaited(syncEngine.syncNow());
+      unawaited(syncEngine.refreshPendingCount());
       return (success: true, message: 'Category "$trimmed" saved locally.', category: localCategory);
     }
 
@@ -1507,7 +1496,7 @@ class ApexStore extends ChangeNotifier {
         },
       );
       notifyListeners();
-      unawaited(syncEngine.syncNow());
+      unawaited(syncEngine.refreshPendingCount());
       return (success: true, message: 'Product ${localProduct.name} saved locally.');
     }
 
@@ -1607,7 +1596,7 @@ class ApexStore extends ChangeNotifier {
         payload: body,
       );
       notifyListeners();
-      unawaited(syncEngine.syncNow());
+      unawaited(syncEngine.refreshPendingCount());
       return (success: true, message: 'Stock movement logged locally.');
     }
 
@@ -1752,7 +1741,7 @@ class ApexStore extends ChangeNotifier {
         payload: body,
       );
       notifyListeners();
-      unawaited(syncEngine.syncNow());
+      unawaited(syncEngine.refreshPendingCount());
       return (success: true, message: 'Supplier saved locally.');
     }
 
@@ -1810,7 +1799,7 @@ class ApexStore extends ChangeNotifier {
         payload: body,
       );
       notifyListeners();
-      unawaited(syncEngine.syncNow());
+      unawaited(syncEngine.refreshPendingCount());
       return (success: true, message: 'Ledger account $code created locally.');
     }
 
@@ -1875,7 +1864,7 @@ class ApexStore extends ChangeNotifier {
         payload: body,
       );
       notifyListeners();
-      unawaited(syncEngine.syncNow());
+      unawaited(syncEngine.refreshPendingCount());
       return (success: true, message: 'Journal entry posted locally (${posted.referenceNumber}).');
     }
 
@@ -1947,7 +1936,7 @@ class ApexStore extends ChangeNotifier {
         },
       );
       notifyListeners();
-      unawaited(syncEngine.syncNow());
+      unawaited(syncEngine.refreshPendingCount());
       return (success: true, message: 'Internal transfer posted locally.');
     }
 
@@ -2002,7 +1991,7 @@ class ApexStore extends ChangeNotifier {
         entityId: custId,
         payload: body,
       );
-      unawaited(syncEngine.syncNow());
+      unawaited(syncEngine.refreshPendingCount());
       return (success: true, message: 'Customer saved locally.');
     }
 
@@ -2132,17 +2121,11 @@ class ApexStore extends ChangeNotifier {
         }
         notifyListeners();
 
-        // Background cloud sync
-        unawaited(() async {
-          try {
-            await syncEngine.syncNow();
-            await Future.wait([loadInvoicingAndCustomers(), loadAccounting(), loadDashboard()]);
-          } catch (_) {}
-        }());
+        unawaited(syncEngine.refreshPendingCount());
 
         return (
           success: true,
-          message: 'Invoice $invNumber saved locally. Syncing in background.',
+          message: 'Invoice $invNumber saved locally. Queued for background sync.',
         );
       } catch (localErr) {
         debugPrint('Local invoice write error: $localErr');
@@ -2227,7 +2210,7 @@ class ApexStore extends ChangeNotifier {
         dataRefreshNotifier.notify(RefreshDomain.invoices);
         dataRefreshNotifier.notify(RefreshDomain.accounting);
         notifyListeners();
-        unawaited(syncEngine.syncNow());
+        unawaited(syncEngine.refreshPendingCount());
         return (success: true, message: 'Invoice status & ledger updated locally.');
       }
     }
@@ -2297,7 +2280,7 @@ class ApexStore extends ChangeNotifier {
         dataRefreshNotifier.notify(RefreshDomain.invoices);
         dataRefreshNotifier.notify(RefreshDomain.accounting);
         notifyListeners();
-        unawaited(syncEngine.syncNow());
+        unawaited(syncEngine.refreshPendingCount());
         return (success: true, message: 'Invoice cancelled locally. Syncing reversal.');
       }
     }
@@ -2600,7 +2583,7 @@ class ApexStore extends ChangeNotifier {
         payload: body,
       );
       notifyListeners();
-      unawaited(syncEngine.syncNow());
+      unawaited(syncEngine.refreshPendingCount());
       return (success: true, message: 'Purchase bill $billNum saved locally.');
     }
 
@@ -2675,7 +2658,7 @@ class ApexStore extends ChangeNotifier {
           payload: body,
         );
         notifyListeners();
-        unawaited(syncEngine.syncNow());
+        unawaited(syncEngine.refreshPendingCount());
         return (success: true, message: 'Supplier payment posted locally.');
       }
     }
@@ -2699,6 +2682,122 @@ class ApexStore extends ChangeNotifier {
   // =========================================================================
 
   Future<({bool success, String message})> createCreditNote(Map<String, dynamic> body) async {
+    final companyId = authService.currentCompany?.id ?? '';
+    if (LocalDatabase.isInitialized && companyId.isNotEmpty) {
+      final cnId = _nextOutboxUuid();
+      final invId = body['invoiceId']?.toString();
+      final linkedInv = invId != null ? invoices.where((i) => i.id == invId).firstOrNull : null;
+      final custId = body['customerId']?.toString() ?? linkedInv?.customerId;
+      final cust = custId != null ? customers.where((c) => c.id == custId).firstOrNull : null;
+      final rawItems = (body['items'] as List?)?.whereType<Map<String, dynamic>>().toList() ?? const [];
+
+      double sub = 0.0;
+      double tax = 0.0;
+      double cogs = 0.0;
+      final parsedItems = <CreditNoteItemModel>[];
+      final restockItems = body['restockItems'] == true;
+
+      for (final item in rawItems) {
+        final q = (item['quantity'] as num?)?.toDouble() ?? 1.0;
+        final up = (item['unitPrice'] as num?)?.toDouble() ?? 0.0;
+        final rateRaw = (item['taxRate'] as num?)?.toDouble() ?? 0.10;
+        final rate = rateRaw > 1.0 ? rateRaw / 100.0 : rateRaw;
+        final lineSub = _roundBhd(q * up);
+        final lineTax = _roundBhd(lineSub * rate);
+        final lineTot = _roundBhd(lineSub + lineTax);
+        sub = _roundBhd(sub + lineSub);
+        tax = _roundBhd(tax + lineTax);
+
+        final pid = item['productId']?.toString();
+        if (restockItems && pid != null) {
+          final pIdx = products.indexWhere((p) => p.id == pid);
+          if (pIdx >= 0) {
+            final prod = products[pIdx];
+            cogs = _roundBhd(cogs + _roundBhd(q * prod.purchaseCost));
+            prod.stockQuantity += q.round();
+            await LocalRepository.saveProducts([prod], companyId);
+          }
+        }
+        parsedItems.add(CreditNoteItemModel(
+          productId: pid,
+          description: item['description']?.toString() ?? 'Item',
+          specifications: item['specifications']?.toString(),
+          quantity: q,
+          unitPrice: up,
+          taxRate: rate,
+          taxAmount: lineTax,
+          totalAmount: lineTot,
+        ));
+      }
+
+      final total = _roundBhd(sub + tax);
+      final cnNum = 'CN-LOC-${(creditNotes.length + 1).toString().padLeft(4, '0')}';
+      final applyImmediately = body['applyImmediately'] == true && linkedInv != null;
+      final appliedAmt = applyImmediately ? total.clamp(0.0, linkedInv.balanceDue) : 0.0;
+      final status = appliedAmt >= total && total > 0
+          ? 'APPLIED'
+          : (appliedAmt > 0 ? 'PARTIALLY_APPLIED' : 'ISSUED');
+
+      final cn = CreditNoteModel(
+        id: cnId,
+        creditNoteNumber: cnNum,
+        invoiceId: invId,
+        invoiceNumber: linkedInv?.invoiceNumber,
+        customerId: custId,
+        customerName: cust?.name ?? linkedInv?.customerName ?? 'Walk-in Customer',
+        issueDate: DateTime.tryParse(body['issueDate']?.toString() ?? '') ?? DateTime.now(),
+        reason: body['reason']?.toString(),
+        notes: body['notes']?.toString(),
+        templateFamily: body['templateFamily']?.toString() ?? 'APEX_MODERN',
+        subtotal: sub,
+        taxAmount: tax,
+        totalAmount: total,
+        appliedAmount: appliedAmt,
+        restockItems: restockItems,
+        status: status,
+        items: parsedItems,
+      );
+
+      creditNotes.insert(0, cn);
+      await LocalRepository.saveCreditNotes([cn], companyId);
+
+      if (applyImmediately && appliedAmt > 0) {
+        linkedInv.creditedAmount = _roundBhd(linkedInv.creditedAmount + appliedAmt);
+        linkedInv.status = linkedInv.balanceDue <= 0.001 ? 'Paid' : 'Partially Paid';
+        await LocalRepository.saveInvoices([linkedInv], companyId);
+      }
+
+      final glLines = <({String accountCode, double debit, double credit, String lineDesc})>[
+        (accountCode: '4010', debit: sub, credit: 0.0, lineDesc: 'Credit Note $cnNum revenue reversal'),
+        if (tax > 0) (accountCode: '2100', debit: tax, credit: 0.0, lineDesc: 'VAT output reversal ($cnNum)'),
+        (accountCode: '1200', debit: 0.0, credit: total, lineDesc: 'AR credit ($cnNum)'),
+        if (cogs > 0) ...[
+          (accountCode: '1300', debit: cogs, credit: 0.0, lineDesc: 'Restock inventory ($cnNum)'),
+          (accountCode: '5010', debit: 0.0, credit: cogs, lineDesc: 'COGS reversal ($cnNum)'),
+        ],
+      ];
+      await _applyLocalJournalPosting(
+        companyId: companyId,
+        description: 'Credit Note $cnNum (${cn.customerName})',
+        sourceTransaction: 'CREDIT_NOTE',
+        lines: glLines,
+      );
+
+      await OutboxRepository.enqueue(
+        id: _nextOutboxUuid(),
+        companyId: companyId,
+        entityType: 'CREDIT_NOTE',
+        action: 'CREATE',
+        entityId: cnId,
+        payload: body,
+      );
+      dataRefreshNotifier.notify(RefreshDomain.invoices);
+      dataRefreshNotifier.notify(RefreshDomain.accounting);
+      notifyListeners();
+      unawaited(syncEngine.refreshPendingCount());
+      return (success: true, message: 'Tax Credit Note $cnNum saved locally & posted to GL.');
+    }
+
     try {
       final res = await apiClient.postJson('/api/v1/credit-notes', body);
       await Future.wait([
@@ -2722,6 +2821,57 @@ class ApexStore extends ChangeNotifier {
     String invoiceId,
     double amount,
   ) async {
+    final companyId = authService.currentCompany?.id ?? '';
+    if (LocalDatabase.isInitialized && companyId.isNotEmpty) {
+      final cnIdx = creditNotes.indexWhere((c) => c.id == creditNoteId);
+      final invIdx = invoices.indexWhere((i) => i.id == invoiceId);
+      if (cnIdx >= 0 && invIdx >= 0) {
+        final oldCn = creditNotes[cnIdx];
+        final inv = invoices[invIdx];
+        final applied = _roundBhd(amount);
+        final nextApplied = _roundBhd(oldCn.appliedAmount + applied);
+        final nextCn = CreditNoteModel(
+          id: oldCn.id,
+          creditNoteNumber: oldCn.creditNoteNumber,
+          invoiceId: oldCn.invoiceId ?? invoiceId,
+          invoiceNumber: oldCn.invoiceNumber ?? inv.invoiceNumber,
+          customerId: oldCn.customerId,
+          customerName: oldCn.customerName,
+          issueDate: oldCn.issueDate,
+          reason: oldCn.reason,
+          notes: oldCn.notes,
+          templateFamily: oldCn.templateFamily,
+          subtotal: oldCn.subtotal,
+          taxAmount: oldCn.taxAmount,
+          totalAmount: oldCn.totalAmount,
+          appliedAmount: nextApplied,
+          restockItems: oldCn.restockItems,
+          status: nextApplied >= oldCn.totalAmount - 0.001 ? 'APPLIED' : 'PARTIALLY_APPLIED',
+          items: oldCn.items,
+          createdAt: oldCn.createdAt,
+        );
+        creditNotes[cnIdx] = nextCn;
+        inv.creditedAmount = _roundBhd(inv.creditedAmount + applied);
+        inv.status = inv.balanceDue <= 0.001 ? 'Paid' : 'Partially Paid';
+        await Future.wait([
+          LocalRepository.saveCreditNotes([nextCn], companyId),
+          LocalRepository.saveInvoices([inv], companyId),
+          OutboxRepository.enqueue(
+            id: _nextOutboxUuid(),
+            companyId: companyId,
+            entityType: 'CREDIT_NOTE_APPLY',
+            action: 'UPDATE',
+            entityId: creditNoteId,
+            payload: {'invoiceId': invoiceId, 'amount': applied},
+          ),
+        ]);
+        dataRefreshNotifier.notify(RefreshDomain.invoices);
+        notifyListeners();
+        unawaited(syncEngine.refreshPendingCount());
+        return (success: true, message: 'Credit Note applied to invoice locally.');
+      }
+    }
+
     try {
       await apiClient.postJson('/api/v1/credit-notes/$creditNoteId/apply', {
         'invoiceId': invoiceId,
@@ -2739,6 +2889,62 @@ class ApexStore extends ChangeNotifier {
     String creditNoteId,
     Map<String, dynamic> body,
   ) async {
+    final companyId = authService.currentCompany?.id ?? '';
+    if (LocalDatabase.isInitialized && companyId.isNotEmpty) {
+      final cnIdx = creditNotes.indexWhere((c) => c.id == creditNoteId);
+      if (cnIdx >= 0) {
+        final oldCn = creditNotes[cnIdx];
+        final amt = _roundBhd((body['amount'] as num?)?.toDouble() ?? oldCn.remainingCredit);
+        final method = (body['paymentMethod'] ?? 'BANK').toString().toUpperCase();
+        final creditCode = method == 'CASH' ? '1010' : '1020';
+        final nextApplied = _roundBhd(oldCn.appliedAmount + amt);
+        final nextCn = CreditNoteModel(
+          id: oldCn.id,
+          creditNoteNumber: oldCn.creditNoteNumber,
+          invoiceId: oldCn.invoiceId,
+          invoiceNumber: oldCn.invoiceNumber,
+          customerId: oldCn.customerId,
+          customerName: oldCn.customerName,
+          issueDate: oldCn.issueDate,
+          reason: oldCn.reason,
+          notes: oldCn.notes,
+          templateFamily: oldCn.templateFamily,
+          subtotal: oldCn.subtotal,
+          taxAmount: oldCn.taxAmount,
+          totalAmount: oldCn.totalAmount,
+          appliedAmount: nextApplied,
+          restockItems: oldCn.restockItems,
+          status: nextApplied >= oldCn.totalAmount - 0.001 ? 'APPLIED' : 'PARTIALLY_APPLIED',
+          items: oldCn.items,
+          createdAt: oldCn.createdAt,
+        );
+        creditNotes[cnIdx] = nextCn;
+        await LocalRepository.saveCreditNotes([nextCn], companyId);
+        await _applyLocalJournalPosting(
+          companyId: companyId,
+          description: 'Customer Refund (${oldCn.creditNoteNumber})',
+          sourceTransaction: 'CREDIT_NOTE_REFUND',
+          lines: [
+            (accountCode: '1200', debit: amt, credit: 0.0, lineDesc: 'Refund reversal AR (${oldCn.creditNoteNumber})'),
+            (accountCode: creditCode, debit: 0.0, credit: amt, lineDesc: 'Refund paid via $method'),
+          ],
+        );
+        await OutboxRepository.enqueue(
+          id: _nextOutboxUuid(),
+          companyId: companyId,
+          entityType: 'CREDIT_NOTE_REFUND',
+          action: 'UPDATE',
+          entityId: creditNoteId,
+          payload: body,
+        );
+        dataRefreshNotifier.notify(RefreshDomain.invoices);
+        dataRefreshNotifier.notify(RefreshDomain.accounting);
+        notifyListeners();
+        unawaited(syncEngine.refreshPendingCount());
+        return (success: true, message: 'Customer refund recorded locally.');
+      }
+    }
+
     try {
       await apiClient.postJson('/api/v1/credit-notes/$creditNoteId/refund', body);
       await Future.wait([loadInvoicingAndCustomers(), loadAccounting(), loadDashboard()]);
@@ -2751,6 +2957,59 @@ class ApexStore extends ChangeNotifier {
   }
 
   Future<({bool success, String message})> voidCreditNote(String creditNoteId, {String? reason}) async {
+    final companyId = authService.currentCompany?.id ?? '';
+    if (LocalDatabase.isInitialized && companyId.isNotEmpty) {
+      final cnIdx = creditNotes.indexWhere((c) => c.id == creditNoteId);
+      if (cnIdx >= 0) {
+        final oldCn = creditNotes[cnIdx];
+        final nextCn = CreditNoteModel(
+          id: oldCn.id,
+          creditNoteNumber: oldCn.creditNoteNumber,
+          invoiceId: oldCn.invoiceId,
+          invoiceNumber: oldCn.invoiceNumber,
+          customerId: oldCn.customerId,
+          customerName: oldCn.customerName,
+          issueDate: oldCn.issueDate,
+          reason: oldCn.reason,
+          notes: oldCn.notes,
+          templateFamily: oldCn.templateFamily,
+          subtotal: oldCn.subtotal,
+          taxAmount: oldCn.taxAmount,
+          totalAmount: oldCn.totalAmount,
+          appliedAmount: oldCn.appliedAmount,
+          restockItems: oldCn.restockItems,
+          status: 'VOID',
+          items: oldCn.items,
+          createdAt: oldCn.createdAt,
+        );
+        creditNotes[cnIdx] = nextCn;
+        await LocalRepository.saveCreditNotes([nextCn], companyId);
+        await _applyLocalJournalPosting(
+          companyId: companyId,
+          description: 'Void Credit Note ${oldCn.creditNoteNumber}',
+          sourceTransaction: 'REVERSAL',
+          lines: [
+            (accountCode: '1200', debit: oldCn.totalAmount, credit: 0.0, lineDesc: 'Void ${oldCn.creditNoteNumber}'),
+            (accountCode: '4010', debit: 0.0, credit: oldCn.subtotal, lineDesc: 'Restore revenue'),
+            if (oldCn.taxAmount > 0) (accountCode: '2100', debit: 0.0, credit: oldCn.taxAmount, lineDesc: 'Restore VAT'),
+          ],
+        );
+        await OutboxRepository.enqueue(
+          id: _nextOutboxUuid(),
+          companyId: companyId,
+          entityType: 'CREDIT_NOTE_VOID',
+          action: 'DELETE',
+          entityId: creditNoteId,
+          payload: {if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim()},
+        );
+        dataRefreshNotifier.notify(RefreshDomain.invoices);
+        dataRefreshNotifier.notify(RefreshDomain.accounting);
+        notifyListeners();
+        unawaited(syncEngine.refreshPendingCount());
+        return (success: true, message: 'Credit Note voided locally.');
+      }
+    }
+
     try {
       await apiClient.postJson('/api/v1/credit-notes/$creditNoteId/void', {
         if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
@@ -2770,6 +3029,108 @@ class ApexStore extends ChangeNotifier {
   }
 
   Future<({bool success, String message})> createVendorCredit(Map<String, dynamic> body) async {
+    final companyId = authService.currentCompany?.id ?? '';
+    if (LocalDatabase.isInitialized && companyId.isNotEmpty) {
+      final vcId = _nextOutboxUuid();
+      final supId = body['supplierId']?.toString() ?? '';
+      final sup = suppliers.where((s) => s.id == supId).firstOrNull;
+      final billId = body['billId']?.toString();
+      final bill = billId != null ? purchaseBills.where((b) => b.id == billId).firstOrNull : null;
+      final rawItems = (body['items'] as List?)?.whereType<Map<String, dynamic>>().toList() ?? const [];
+
+      double sub = 0.0;
+      double tax = 0.0;
+      final parsedItems = <VendorCreditItemModel>[];
+      final reduceStock = body['reduceStock'] == true;
+
+      for (final item in rawItems) {
+        final q = (item['quantity'] as num?)?.toDouble() ?? 1.0;
+        final uc = (item['unitCost'] as num?)?.toDouble() ?? 0.0;
+        final rateRaw = (item['taxRate'] as num?)?.toDouble() ?? 0.10;
+        final rate = rateRaw > 1.0 ? rateRaw / 100.0 : rateRaw;
+        final net = _roundBhd(q * uc);
+        final tAmt = _roundBhd(net * rate);
+        final tot = _roundBhd(net + tAmt);
+        sub = _roundBhd(sub + net);
+        tax = _roundBhd(tax + tAmt);
+
+        final pid = item['productId']?.toString();
+        if (reduceStock && pid != null) {
+          final pIdx = products.indexWhere((p) => p.id == pid);
+          if (pIdx >= 0) {
+            products[pIdx].stockQuantity = (products[pIdx].stockQuantity - q.round()).clamp(0, 999999);
+            await LocalRepository.saveProducts([products[pIdx]], companyId);
+          }
+        }
+        parsedItems.add(VendorCreditItemModel(
+          productId: pid,
+          description: item['description']?.toString() ?? 'Item',
+          specifications: item['specifications']?.toString(),
+          quantity: q,
+          unitCost: uc,
+          taxRate: rate,
+          taxAmount: tAmt,
+          totalAmount: tot,
+        ));
+      }
+
+      final total = _roundBhd(sub + tax);
+      final vcNum = 'VC-LOC-${(vendorCredits.length + 1).toString().padLeft(4, '0')}';
+      final applyImmediately = body['applyImmediately'] == true && bill != null;
+      final appliedAmt = applyImmediately ? total.clamp(0.0, bill.balanceDue) : 0.0;
+
+      final vc = VendorCreditModel(
+        id: vcId,
+        creditNumber: vcNum,
+        billId: billId,
+        billNumber: bill?.billNumber,
+        supplierId: supId,
+        supplierName: sup?.name ?? bill?.vendorCompany ?? 'Supplier',
+        issueDate: DateTime.tryParse(body['issueDate']?.toString() ?? '') ?? DateTime.now(),
+        reason: body['reason']?.toString(),
+        notes: body['notes']?.toString(),
+        subtotal: sub,
+        taxAmount: tax,
+        totalAmount: total,
+        appliedAmount: appliedAmt,
+        reduceStock: reduceStock,
+        status: appliedAmt >= total && total > 0 ? 'APPLIED' : (appliedAmt > 0 ? 'PARTIALLY_APPLIED' : 'OPEN'),
+        items: parsedItems,
+      );
+      vendorCredits.insert(0, vc);
+      await LocalRepository.saveVendorCredits([vc], companyId);
+
+      if (applyImmediately && appliedAmt > 0) {
+        bill.creditedAmount = _roundBhd(bill.creditedAmount + appliedAmt);
+        bill.status = bill.balanceDue <= 0.001 ? 'Paid' : 'Partial';
+        await LocalRepository.savePurchases([bill], companyId);
+      }
+
+      await _applyLocalJournalPosting(
+        companyId: companyId,
+        description: 'Vendor Credit $vcNum (${vc.supplierName})',
+        sourceTransaction: 'VENDOR_CREDIT',
+        lines: [
+          (accountCode: '2010', debit: total, credit: 0.0, lineDesc: 'AP debit ($vcNum)'),
+          (accountCode: reduceStock ? '1300' : '5010', debit: 0.0, credit: sub, lineDesc: 'Cost/inventory credit ($vcNum)'),
+          if (tax > 0) (accountCode: '2110', debit: 0.0, credit: tax, lineDesc: 'VAT input credit ($vcNum)'),
+        ],
+      );
+
+      await OutboxRepository.enqueue(
+        id: _nextOutboxUuid(),
+        companyId: companyId,
+        entityType: 'VENDOR_CREDIT',
+        action: 'CREATE',
+        entityId: vcId,
+        payload: body,
+      );
+      dataRefreshNotifier.notify(RefreshDomain.accounting);
+      notifyListeners();
+      unawaited(syncEngine.refreshPendingCount());
+      return (success: true, message: 'Vendor Credit $vcNum saved locally.');
+    }
+
     try {
       final res = await apiClient.postJson('/api/v1/vendor-credits', body);
       await Future.wait([
@@ -2793,6 +3154,55 @@ class ApexStore extends ChangeNotifier {
     String billId,
     double amount,
   ) async {
+    final companyId = authService.currentCompany?.id ?? '';
+    if (LocalDatabase.isInitialized && companyId.isNotEmpty) {
+      final vcIdx = vendorCredits.indexWhere((v) => v.id == vendorCreditId);
+      final billIdx = purchaseBills.indexWhere((b) => b.id == billId);
+      if (vcIdx >= 0 && billIdx >= 0) {
+        final oldVc = vendorCredits[vcIdx];
+        final bill = purchaseBills[billIdx];
+        final applied = _roundBhd(amount);
+        final nextApplied = _roundBhd(oldVc.appliedAmount + applied);
+        final nextVc = VendorCreditModel(
+          id: oldVc.id,
+          creditNumber: oldVc.creditNumber,
+          billId: oldVc.billId ?? billId,
+          billNumber: oldVc.billNumber ?? bill.billNumber,
+          supplierId: oldVc.supplierId,
+          supplierName: oldVc.supplierName,
+          issueDate: oldVc.issueDate,
+          reason: oldVc.reason,
+          notes: oldVc.notes,
+          subtotal: oldVc.subtotal,
+          taxAmount: oldVc.taxAmount,
+          totalAmount: oldVc.totalAmount,
+          appliedAmount: nextApplied,
+          reduceStock: oldVc.reduceStock,
+          status: nextApplied >= oldVc.totalAmount - 0.001 ? 'APPLIED' : 'PARTIALLY_APPLIED',
+          items: oldVc.items,
+          createdAt: oldVc.createdAt,
+        );
+        vendorCredits[vcIdx] = nextVc;
+        bill.creditedAmount = _roundBhd(bill.creditedAmount + applied);
+        bill.status = bill.balanceDue <= 0.001 ? 'Paid' : 'Partial';
+        await Future.wait([
+          LocalRepository.saveVendorCredits([nextVc], companyId),
+          LocalRepository.savePurchases([bill], companyId),
+          OutboxRepository.enqueue(
+            id: _nextOutboxUuid(),
+            companyId: companyId,
+            entityType: 'VENDOR_CREDIT_APPLY',
+            action: 'UPDATE',
+            entityId: vendorCreditId,
+            payload: {'billId': billId, 'amount': applied},
+          ),
+        ]);
+        notifyListeners();
+        unawaited(syncEngine.refreshPendingCount());
+        return (success: true, message: 'Vendor Credit applied to Purchase Bill locally.');
+      }
+    }
+
     try {
       await apiClient.postJson('/api/v1/vendor-credits/$vendorCreditId/apply', {
         'billId': billId,
@@ -2809,6 +3219,60 @@ class ApexStore extends ChangeNotifier {
     String vendorCreditId,
     Map<String, dynamic> body,
   ) async {
+    final companyId = authService.currentCompany?.id ?? '';
+    if (LocalDatabase.isInitialized && companyId.isNotEmpty) {
+      final vcIdx = vendorCredits.indexWhere((v) => v.id == vendorCreditId);
+      if (vcIdx >= 0) {
+        final oldVc = vendorCredits[vcIdx];
+        final amt = _roundBhd((body['amount'] as num?)?.toDouble() ?? oldVc.remainingCredit);
+        final method = (body['paymentMethod'] ?? 'BANK').toString().toUpperCase();
+        final debitCode = method == 'CASH' ? '1010' : '1020';
+        final nextApplied = _roundBhd(oldVc.appliedAmount + amt);
+        final nextVc = VendorCreditModel(
+          id: oldVc.id,
+          creditNumber: oldVc.creditNumber,
+          billId: oldVc.billId,
+          billNumber: oldVc.billNumber,
+          supplierId: oldVc.supplierId,
+          supplierName: oldVc.supplierName,
+          issueDate: oldVc.issueDate,
+          reason: oldVc.reason,
+          notes: oldVc.notes,
+          subtotal: oldVc.subtotal,
+          taxAmount: oldVc.taxAmount,
+          totalAmount: oldVc.totalAmount,
+          appliedAmount: nextApplied,
+          reduceStock: oldVc.reduceStock,
+          status: nextApplied >= oldVc.totalAmount - 0.001 ? 'APPLIED' : 'PARTIALLY_APPLIED',
+          items: oldVc.items,
+          createdAt: oldVc.createdAt,
+        );
+        vendorCredits[vcIdx] = nextVc;
+        await LocalRepository.saveVendorCredits([nextVc], companyId);
+        await _applyLocalJournalPosting(
+          companyId: companyId,
+          description: 'Supplier Refund (${oldVc.creditNumber})',
+          sourceTransaction: 'VENDOR_CREDIT_REFUND',
+          lines: [
+            (accountCode: debitCode, debit: amt, credit: 0.0, lineDesc: 'Refund received via $method'),
+            (accountCode: '2010', debit: 0.0, credit: amt, lineDesc: 'AP refund offset (${oldVc.creditNumber})'),
+          ],
+        );
+        await OutboxRepository.enqueue(
+          id: _nextOutboxUuid(),
+          companyId: companyId,
+          entityType: 'VENDOR_CREDIT_REFUND',
+          action: 'UPDATE',
+          entityId: vendorCreditId,
+          payload: body,
+        );
+        dataRefreshNotifier.notify(RefreshDomain.accounting);
+        notifyListeners();
+        unawaited(syncEngine.refreshPendingCount());
+        return (success: true, message: 'Supplier refund recorded locally.');
+      }
+    }
+
     try {
       await apiClient.postJson('/api/v1/vendor-credits/$vendorCreditId/refund', body);
       await Future.wait([loadPurchases(), loadAccounting(), loadDashboard()]);
@@ -2820,6 +3284,57 @@ class ApexStore extends ChangeNotifier {
   }
 
   Future<({bool success, String message})> voidVendorCredit(String vendorCreditId, {String? reason}) async {
+    final companyId = authService.currentCompany?.id ?? '';
+    if (LocalDatabase.isInitialized && companyId.isNotEmpty) {
+      final vcIdx = vendorCredits.indexWhere((v) => v.id == vendorCreditId);
+      if (vcIdx >= 0) {
+        final oldVc = vendorCredits[vcIdx];
+        final nextVc = VendorCreditModel(
+          id: oldVc.id,
+          creditNumber: oldVc.creditNumber,
+          billId: oldVc.billId,
+          billNumber: oldVc.billNumber,
+          supplierId: oldVc.supplierId,
+          supplierName: oldVc.supplierName,
+          issueDate: oldVc.issueDate,
+          reason: oldVc.reason,
+          notes: oldVc.notes,
+          subtotal: oldVc.subtotal,
+          taxAmount: oldVc.taxAmount,
+          totalAmount: oldVc.totalAmount,
+          appliedAmount: oldVc.appliedAmount,
+          reduceStock: oldVc.reduceStock,
+          status: 'VOID',
+          items: oldVc.items,
+          createdAt: oldVc.createdAt,
+        );
+        vendorCredits[vcIdx] = nextVc;
+        await LocalRepository.saveVendorCredits([nextVc], companyId);
+        await _applyLocalJournalPosting(
+          companyId: companyId,
+          description: 'Void Vendor Credit ${oldVc.creditNumber}',
+          sourceTransaction: 'REVERSAL',
+          lines: [
+            (accountCode: '5010', debit: oldVc.subtotal, credit: 0.0, lineDesc: 'Reverse credit (${oldVc.creditNumber})'),
+            if (oldVc.taxAmount > 0) (accountCode: '2110', debit: oldVc.taxAmount, credit: 0.0, lineDesc: 'Restore VAT'),
+            (accountCode: '2010', debit: 0.0, credit: oldVc.totalAmount, lineDesc: 'Restore AP (${oldVc.creditNumber})'),
+          ],
+        );
+        await OutboxRepository.enqueue(
+          id: _nextOutboxUuid(),
+          companyId: companyId,
+          entityType: 'VENDOR_CREDIT_VOID',
+          action: 'DELETE',
+          entityId: vendorCreditId,
+          payload: {if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim()},
+        );
+        dataRefreshNotifier.notify(RefreshDomain.accounting);
+        notifyListeners();
+        unawaited(syncEngine.refreshPendingCount());
+        return (success: true, message: 'Vendor Credit voided locally.');
+      }
+    }
+
     try {
       await apiClient.postJson('/api/v1/vendor-credits/$vendorCreditId/void', {
         if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
@@ -2842,6 +3357,73 @@ class ApexStore extends ChangeNotifier {
   Future<({bool success, String message, EstimateModel? estimate})> createEstimate(
     Map<String, dynamic> body,
   ) async {
+    final companyId = authService.currentCompany?.id ?? '';
+    if (LocalDatabase.isInitialized && companyId.isNotEmpty) {
+      final estId = _nextOutboxUuid();
+      final custId = body['customerId']?.toString();
+      final cust = custId != null ? customers.where((c) => c.id == custId).firstOrNull : null;
+      final rawItems = (body['items'] as List?)?.whereType<Map<String, dynamic>>().toList() ?? const [];
+      double sub = 0.0;
+      double tax = 0.0;
+      final parsed = <EstimateItemModel>[];
+      for (final i in rawItems) {
+        final q = (i['quantity'] as num?)?.toDouble() ?? 1.0;
+        final up = (i['unitPrice'] as num?)?.toDouble() ?? 0.0;
+        final disc = (i['discountAmount'] as num?)?.toDouble() ?? 0.0;
+        final rateRaw = (i['taxRate'] as num?)?.toDouble() ?? 0.10;
+        final rate = rateRaw > 1.0 ? rateRaw / 100.0 : rateRaw;
+        final lineNet = _roundBhd((q * up) - disc);
+        final lineTax = _roundBhd(lineNet * rate);
+        sub = _roundBhd(sub + lineNet);
+        tax = _roundBhd(tax + lineTax);
+        parsed.add(EstimateItemModel(
+          productId: i['productId']?.toString(),
+          description: i['description']?.toString() ?? 'Item',
+          specifications: i['specifications']?.toString(),
+          quantity: q,
+          unitPrice: up,
+          discountAmount: disc,
+          taxRate: rate,
+          taxAmount: lineTax,
+          totalAmount: _roundBhd(lineNet + lineTax),
+        ));
+      }
+      final estNum = 'EST-LOC-${(estimates.length + 1).toString().padLeft(4, '0')}';
+      final est = EstimateModel(
+        id: estId,
+        estimateNumber: estNum,
+        customerId: custId,
+        customerName: cust?.name ?? 'Walk-in Customer',
+        orderNumber: body['orderNumber']?.toString(),
+        subject: body['subject']?.toString(),
+        issueDate: DateTime.tryParse(body['issueDate']?.toString() ?? '') ?? DateTime.now(),
+        expiryDate: DateTime.tryParse(body['expiryDate']?.toString() ?? '') ?? DateTime.now().add(const Duration(days: 30)),
+        templateFamily: body['templateFamily']?.toString() ?? 'APEX_MODERN',
+        isTaxInclusive: body['isTaxInclusive'] == true,
+        subtotal: sub,
+        taxAmount: tax,
+        totalAmount: _roundBhd(sub + tax),
+        customerNotes: body['customerNotes']?.toString(),
+        terms: body['terms']?.toString(),
+        status: (body['status'] ?? 'DRAFT').toString().toUpperCase(),
+        items: parsed,
+      );
+      estimates.insert(0, est);
+      await LocalRepository.saveEstimates([est], companyId);
+      await OutboxRepository.enqueue(
+        id: _nextOutboxUuid(),
+        companyId: companyId,
+        entityType: 'ESTIMATE',
+        action: 'CREATE',
+        entityId: estId,
+        payload: body,
+      );
+      dataRefreshNotifier.notify(RefreshDomain.invoices);
+      notifyListeners();
+      unawaited(syncEngine.refreshPendingCount());
+      return (success: true, message: 'Estimate $estNum saved locally.', estimate: est);
+    }
+
     try {
       final res = await apiClient.postJson('/api/v1/estimates', body);
       await loadInvoicingAndCustomers();
@@ -2862,6 +3444,81 @@ class ApexStore extends ChangeNotifier {
     String estimateId,
     Map<String, dynamic> body,
   ) async {
+    final companyId = authService.currentCompany?.id ?? '';
+    if (LocalDatabase.isInitialized && companyId.isNotEmpty) {
+      final idx = estimates.indexWhere((e) => e.id == estimateId);
+      if (idx >= 0) {
+        final oldEst = estimates[idx];
+        final rawItems = (body['items'] as List?)?.whereType<Map<String, dynamic>>().toList();
+        List<EstimateItemModel> items = oldEst.items;
+        double sub = oldEst.subtotal;
+        double tax = oldEst.taxAmount;
+        if (rawItems != null) {
+          sub = 0.0;
+          tax = 0.0;
+          items = rawItems.map((i) {
+            final q = (i['quantity'] as num?)?.toDouble() ?? 1.0;
+            final up = (i['unitPrice'] as num?)?.toDouble() ?? 0.0;
+            final disc = (i['discountAmount'] as num?)?.toDouble() ?? 0.0;
+            final rateRaw = (i['taxRate'] as num?)?.toDouble() ?? 0.10;
+            final rate = rateRaw > 1.0 ? rateRaw / 100.0 : rateRaw;
+            final net = _roundBhd((q * up) - disc);
+            final t = _roundBhd(net * rate);
+            sub = _roundBhd(sub + net);
+            tax = _roundBhd(tax + t);
+            return EstimateItemModel(
+              productId: i['productId']?.toString(),
+              description: i['description']?.toString() ?? 'Item',
+              specifications: i['specifications']?.toString(),
+              quantity: q,
+              unitPrice: up,
+              discountAmount: disc,
+              taxRate: rate,
+              taxAmount: t,
+              totalAmount: _roundBhd(net + t),
+            );
+          }).toList();
+        }
+        final updated = EstimateModel(
+          id: oldEst.id,
+          estimateNumber: oldEst.estimateNumber,
+          customerId: body['customerId']?.toString() ?? oldEst.customerId,
+          customerName: oldEst.customerName,
+          orderNumber: body['orderNumber']?.toString() ?? oldEst.orderNumber,
+          subject: body['subject']?.toString() ?? oldEst.subject,
+          issueDate: oldEst.issueDate,
+          expiryDate: DateTime.tryParse(body['expiryDate']?.toString() ?? '') ?? oldEst.expiryDate,
+          templateFamily: body['templateFamily']?.toString() ?? oldEst.templateFamily,
+          isTaxInclusive: body['isTaxInclusive'] as bool? ?? oldEst.isTaxInclusive,
+          subtotal: sub,
+          taxAmount: tax,
+          totalAmount: _roundBhd(sub + tax),
+          customerNotes: body['customerNotes']?.toString() ?? oldEst.customerNotes,
+          terms: body['terms']?.toString() ?? oldEst.terms,
+          status: oldEst.status,
+          convertedInvoiceId: oldEst.convertedInvoiceId,
+          items: items,
+          createdAt: oldEst.createdAt,
+        );
+        estimates[idx] = updated;
+        await Future.wait([
+          LocalRepository.saveEstimates([updated], companyId),
+          OutboxRepository.enqueue(
+            id: _nextOutboxUuid(),
+            companyId: companyId,
+            entityType: 'ESTIMATE',
+            action: 'UPDATE',
+            entityId: estimateId,
+            payload: body,
+          ),
+        ]);
+        dataRefreshNotifier.notify(RefreshDomain.invoices);
+        notifyListeners();
+        unawaited(syncEngine.refreshPendingCount());
+        return (success: true, message: 'Estimate updated locally.');
+      }
+    }
+
     try {
       await apiClient.patchJson('/api/v1/estimates/$estimateId', body);
       await loadInvoicingAndCustomers();
@@ -2876,6 +3533,51 @@ class ApexStore extends ChangeNotifier {
     String estimateId,
     String status,
   ) async {
+    final companyId = authService.currentCompany?.id ?? '';
+    if (LocalDatabase.isInitialized && companyId.isNotEmpty) {
+      final idx = estimates.indexWhere((e) => e.id == estimateId);
+      if (idx >= 0) {
+        final oldEst = estimates[idx];
+        final updated = EstimateModel(
+          id: oldEst.id,
+          estimateNumber: oldEst.estimateNumber,
+          customerId: oldEst.customerId,
+          customerName: oldEst.customerName,
+          orderNumber: oldEst.orderNumber,
+          subject: oldEst.subject,
+          issueDate: oldEst.issueDate,
+          expiryDate: oldEst.expiryDate,
+          templateFamily: oldEst.templateFamily,
+          isTaxInclusive: oldEst.isTaxInclusive,
+          subtotal: oldEst.subtotal,
+          taxAmount: oldEst.taxAmount,
+          totalAmount: oldEst.totalAmount,
+          customerNotes: oldEst.customerNotes,
+          terms: oldEst.terms,
+          status: status.toUpperCase(),
+          convertedInvoiceId: oldEst.convertedInvoiceId,
+          items: oldEst.items,
+          createdAt: oldEst.createdAt,
+        );
+        estimates[idx] = updated;
+        await Future.wait([
+          LocalRepository.saveEstimates([updated], companyId),
+          OutboxRepository.enqueue(
+            id: _nextOutboxUuid(),
+            companyId: companyId,
+            entityType: 'ESTIMATE_STATUS',
+            action: 'UPDATE',
+            entityId: estimateId,
+            payload: {'status': status.toUpperCase()},
+          ),
+        ]);
+        dataRefreshNotifier.notify(RefreshDomain.invoices);
+        notifyListeners();
+        unawaited(syncEngine.refreshPendingCount());
+        return (success: true, message: 'Estimate marked as $status locally.');
+      }
+    }
+
     try {
       await apiClient.patchJson('/api/v1/estimates/$estimateId/status', {'status': status});
       await loadInvoicingAndCustomers();
@@ -2903,6 +3605,34 @@ class ApexStore extends ChangeNotifier {
         invoice: inv,
       );
     } on ApiException catch (e) {
+      if ((e.statusCode == 0 || e.statusCode >= 500) && LocalDatabase.isInitialized) {
+        final est = estimates.where((e) => e.id == estimateId).firstOrNull;
+        if (est != null) {
+          final invRes = await createInvoice({
+            if (est.customerId != null) 'customerId': est.customerId,
+            'dueDate': DateTime.now().add(const Duration(days: 14)).toIso8601String(),
+            'notes': est.customerNotes ?? 'Converted offline from ${est.estimateNumber}',
+            'items': est.items
+                .map((i) => {
+                      if (i.productId != null) 'productId': i.productId,
+                      'description': i.description,
+                      if (i.specifications != null) 'specifications': i.specifications,
+                      'quantity': i.quantity,
+                      'unitPrice': i.unitPrice,
+                      'taxRate': i.taxRate,
+                    })
+                .toList(),
+          });
+          if (invRes.success) {
+            await updateEstimateStatus(estimateId, 'CONVERTED');
+            return (
+              success: true,
+              message: 'Converted offline to Invoice & queued for cloud sync.',
+              invoice: invoices.isNotEmpty ? invoices.first : null,
+            );
+          }
+        }
+      }
       return (success: false, message: e.message, invoice: null);
     }
   }
@@ -2912,6 +3642,67 @@ class ApexStore extends ChangeNotifier {
   Future<({bool success, String message, PurchaseOrderModel? purchaseOrder})> createPurchaseOrder(
     Map<String, dynamic> body,
   ) async {
+    final companyId = authService.currentCompany?.id ?? '';
+    if (LocalDatabase.isInitialized && companyId.isNotEmpty) {
+      final poId = _nextOutboxUuid();
+      final supId = body['supplierId']?.toString() ?? '';
+      final sup = suppliers.where((s) => s.id == supId).firstOrNull;
+      final rawItems = (body['items'] as List?)?.whereType<Map<String, dynamic>>().toList() ?? const [];
+      double sub = 0.0;
+      double tax = 0.0;
+      final parsed = <PurchaseOrderItemModel>[];
+      for (final i in rawItems) {
+        final q = (i['quantity'] as num?)?.toDouble() ?? 1.0;
+        final uc = (i['unitCost'] as num?)?.toDouble() ?? 0.0;
+        final rateRaw = (i['taxRate'] as num?)?.toDouble() ?? 0.10;
+        final rate = rateRaw > 1.0 ? rateRaw / 100.0 : rateRaw;
+        final net = _roundBhd(q * uc);
+        final t = _roundBhd(net * rate);
+        sub = _roundBhd(sub + net);
+        tax = _roundBhd(tax + t);
+        parsed.add(PurchaseOrderItemModel(
+          productId: i['productId']?.toString(),
+          description: i['description']?.toString() ?? 'Item',
+          specifications: i['specifications']?.toString(),
+          quantity: q,
+          unitCost: uc,
+          taxRate: rate,
+          taxAmount: t,
+          totalAmount: _roundBhd(net + t),
+        ));
+      }
+      final poNum = 'PO-LOC-${(purchaseOrders.length + 1).toString().padLeft(4, '0')}';
+      final po = PurchaseOrderModel(
+        id: poId,
+        poNumber: poNum,
+        supplierId: supId,
+        supplierName: sup?.name ?? 'Supplier',
+        expenseAccountId: body['expenseAccountId']?.toString(),
+        orderDate: DateTime.tryParse(body['orderDate']?.toString() ?? '') ?? DateTime.now(),
+        expectedDate: body['expectedDate'] != null ? DateTime.tryParse(body['expectedDate'].toString()) : null,
+        subtotal: sub,
+        taxAmount: tax,
+        totalAmount: _roundBhd(sub + tax),
+        notes: body['notes']?.toString(),
+        terms: body['terms']?.toString(),
+        status: (body['status'] ?? 'ISSUED').toString().toUpperCase(),
+        items: parsed,
+      );
+      purchaseOrders.insert(0, po);
+      await LocalRepository.savePurchaseOrders([po], companyId);
+      await OutboxRepository.enqueue(
+        id: _nextOutboxUuid(),
+        companyId: companyId,
+        entityType: 'PURCHASE_ORDER',
+        action: 'CREATE',
+        entityId: poId,
+        payload: body,
+      );
+      notifyListeners();
+      unawaited(syncEngine.refreshPendingCount());
+      return (success: true, message: 'Purchase Order $poNum saved locally.', purchaseOrder: po);
+    }
+
     try {
       final res = await apiClient.postJson('/api/v1/purchase-orders', body);
       await loadPurchases();
@@ -2931,6 +3722,49 @@ class ApexStore extends ChangeNotifier {
     String poId,
     String status,
   ) async {
+    final companyId = authService.currentCompany?.id ?? '';
+    if (LocalDatabase.isInitialized && companyId.isNotEmpty) {
+      final idx = purchaseOrders.indexWhere((p) => p.id == poId);
+      if (idx >= 0) {
+        final oldPo = purchaseOrders[idx];
+        final updated = PurchaseOrderModel(
+          id: oldPo.id,
+          poNumber: oldPo.poNumber,
+          supplierId: oldPo.supplierId,
+          supplierName: oldPo.supplierName,
+          expenseAccountId: oldPo.expenseAccountId,
+          expenseAccountCode: oldPo.expenseAccountCode,
+          expenseAccountName: oldPo.expenseAccountName,
+          orderDate: oldPo.orderDate,
+          expectedDate: oldPo.expectedDate,
+          subtotal: oldPo.subtotal,
+          taxAmount: oldPo.taxAmount,
+          totalAmount: oldPo.totalAmount,
+          notes: oldPo.notes,
+          terms: oldPo.terms,
+          status: status.toUpperCase(),
+          convertedBillId: oldPo.convertedBillId,
+          items: oldPo.items,
+          createdAt: oldPo.createdAt,
+        );
+        purchaseOrders[idx] = updated;
+        await Future.wait([
+          LocalRepository.savePurchaseOrders([updated], companyId),
+          OutboxRepository.enqueue(
+            id: _nextOutboxUuid(),
+            companyId: companyId,
+            entityType: 'PURCHASE_ORDER_STATUS',
+            action: 'UPDATE',
+            entityId: poId,
+            payload: {'status': status.toUpperCase()},
+          ),
+        ]);
+        notifyListeners();
+        unawaited(syncEngine.refreshPendingCount());
+        return (success: true, message: 'Purchase Order marked as $status locally.');
+      }
+    }
+
     try {
       await apiClient.patchJson('/api/v1/purchase-orders/$poId/status', {'status': status});
       await loadPurchases();
@@ -2967,6 +3801,34 @@ class ApexStore extends ChangeNotifier {
         bill: bill,
       );
     } on ApiException catch (e) {
+      if ((e.statusCode == 0 || e.statusCode >= 500) && LocalDatabase.isInitialized) {
+        final po = purchaseOrders.where((p) => p.id == poId).firstOrNull;
+        if (po != null) {
+          final billRes = await createPurchaseBill({
+            'supplierId': po.supplierId,
+            'paymentSource': paymentSource,
+            'dueDate': DateTime.now().add(const Duration(days: 14)).toIso8601String(),
+            if (notes != null) 'notes': notes,
+            'items': po.items
+                .map((i) => {
+                      if (i.productId != null) 'productId': i.productId,
+                      'description': i.description,
+                      'quantity': i.quantity,
+                      'unitCost': i.unitCost,
+                      'taxRate': i.taxRate,
+                    })
+                .toList(),
+          });
+          if (billRes.success) {
+            await updatePurchaseOrderStatus(poId, 'BILLED');
+            return (
+              success: true,
+              message: 'Converted offline to Purchase Bill & queued for cloud sync.',
+              bill: purchaseBills.isNotEmpty ? purchaseBills.first : null,
+            );
+          }
+        }
+      }
       return (success: false, message: e.message, bill: null);
     }
   }
@@ -2976,6 +3838,73 @@ class ApexStore extends ChangeNotifier {
   Future<({bool success, String message, ReceiptVoucherModel? voucher})> createReceiptVoucher(
     Map<String, dynamic> body,
   ) async {
+    final companyId = authService.currentCompany?.id ?? '';
+    if (LocalDatabase.isInitialized && companyId.isNotEmpty) {
+      final rvId = _nextOutboxUuid();
+      final invId = body['invoiceId']?.toString();
+      final inv = invId != null ? invoices.where((i) => i.id == invId).firstOrNull : null;
+      final custId = body['customerId']?.toString() ?? inv?.customerId;
+      final cust = custId != null ? customers.where((c) => c.id == custId).firstOrNull : null;
+      final amt = _roundBhd((body['amount'] as num?)?.toDouble() ?? 0.0);
+      final method = (body['paymentMethod'] ?? 'BANK').toString().toUpperCase();
+      final cashShare = method == 'CASH'
+          ? amt
+          : (method == 'SPLIT' ? _roundBhd((body['cashAmount'] as num?)?.toDouble() ?? 0.0) : 0.0);
+      final bankShare = method == 'BANK' ? amt : _roundBhd(amt - cashShare);
+      final rvNum = 'RV-LOC-${(receiptVouchers.length + 1).toString().padLeft(4, '0')}';
+
+      final rv = ReceiptVoucherModel(
+        id: rvId,
+        voucherNumber: rvNum,
+        customerId: custId,
+        customerName: cust?.name ?? body['receivedFrom']?.toString() ?? inv?.customerName ?? 'Customer',
+        invoiceId: invId,
+        invoiceNumber: inv?.invoiceNumber,
+        issueDate: DateTime.tryParse(body['issueDate']?.toString() ?? '') ?? DateTime.now(),
+        paymentMethod: method,
+        cashAmount: cashShare,
+        bankAmount: bankShare,
+        amount: amt,
+        receivedFrom: body['receivedFrom']?.toString(),
+        reference: body['reference']?.toString(),
+        notes: body['notes']?.toString(),
+        status: 'POSTED',
+      );
+      receiptVouchers.insert(0, rv);
+      await LocalRepository.saveReceiptVouchers([rv], companyId);
+
+      if (inv != null) {
+        inv.paidAmount = _roundBhd(inv.paidAmount + amt);
+        inv.status = inv.balanceDue <= 0.001 ? 'Paid' : 'Partially Paid';
+        await LocalRepository.saveInvoices([inv], companyId);
+      }
+
+      await _applyLocalJournalPosting(
+        companyId: companyId,
+        description: 'Receipt Voucher $rvNum (${rv.customerName})',
+        sourceTransaction: 'RECEIPT_VOUCHER',
+        lines: [
+          if (cashShare > 0) (accountCode: '1010', debit: cashShare, credit: 0.0, lineDesc: 'Cash receipt ($rvNum)'),
+          if (bankShare > 0) (accountCode: '1020', debit: bankShare, credit: 0.0, lineDesc: 'Bank receipt ($rvNum)'),
+          (accountCode: '1200', debit: 0.0, credit: amt, lineDesc: 'AR settlement ($rvNum)'),
+        ],
+      );
+
+      await OutboxRepository.enqueue(
+        id: _nextOutboxUuid(),
+        companyId: companyId,
+        entityType: 'RECEIPT_VOUCHER',
+        action: 'CREATE',
+        entityId: rvId,
+        payload: body,
+      );
+      dataRefreshNotifier.notify(RefreshDomain.invoices);
+      dataRefreshNotifier.notify(RefreshDomain.accounting);
+      notifyListeners();
+      unawaited(syncEngine.refreshPendingCount());
+      return (success: true, message: 'Receipt Voucher $rvNum saved locally.', voucher: rv);
+    }
+
     try {
       final res = await apiClient.postJson('/api/v1/vouchers/receipt', body);
       await Future.wait([loadInvoicingAndCustomers(), loadAccounting(), loadDashboard()]);
@@ -2994,6 +3923,66 @@ class ApexStore extends ChangeNotifier {
   }
 
   Future<({bool success, String message})> voidReceiptVoucher(String id, {String? reason}) async {
+    final companyId = authService.currentCompany?.id ?? '';
+    if (LocalDatabase.isInitialized && companyId.isNotEmpty) {
+      final idx = receiptVouchers.indexWhere((v) => v.id == id);
+      if (idx >= 0) {
+        final old = receiptVouchers[idx];
+        final next = ReceiptVoucherModel(
+          id: old.id,
+          voucherNumber: old.voucherNumber,
+          customerId: old.customerId,
+          customerName: old.customerName,
+          invoiceId: old.invoiceId,
+          invoiceNumber: old.invoiceNumber,
+          issueDate: old.issueDate,
+          paymentMethod: old.paymentMethod,
+          cashAmount: old.cashAmount,
+          bankAmount: old.bankAmount,
+          amount: old.amount,
+          receivedFrom: old.receivedFrom,
+          reference: old.reference,
+          notes: old.notes,
+          status: 'VOID',
+          journalEntryNumber: old.journalEntryNumber,
+          createdAt: old.createdAt,
+        );
+        receiptVouchers[idx] = next;
+        await LocalRepository.saveReceiptVouchers([next], companyId);
+        if (old.invoiceId != null) {
+          final inv = invoices.where((i) => i.id == old.invoiceId).firstOrNull;
+          if (inv != null) {
+            inv.paidAmount = _roundBhd((inv.paidAmount - old.amount).clamp(0.0, inv.totalAmount));
+            inv.status = inv.paidAmount <= 0.001 ? 'Issued' : 'Partially Paid';
+            await LocalRepository.saveInvoices([inv], companyId);
+          }
+        }
+        await _applyLocalJournalPosting(
+          companyId: companyId,
+          description: 'Void Receipt Voucher ${old.voucherNumber}',
+          sourceTransaction: 'REVERSAL',
+          lines: [
+            (accountCode: '1200', debit: old.amount, credit: 0.0, lineDesc: 'Restore AR (${old.voucherNumber})'),
+            if (old.cashAmount > 0) (accountCode: '1010', debit: 0.0, credit: old.cashAmount, lineDesc: 'Reverse cash'),
+            if (old.bankAmount > 0) (accountCode: '1020', debit: 0.0, credit: old.bankAmount, lineDesc: 'Reverse bank'),
+          ],
+        );
+        await OutboxRepository.enqueue(
+          id: _nextOutboxUuid(),
+          companyId: companyId,
+          entityType: 'RECEIPT_VOUCHER_VOID',
+          action: 'DELETE',
+          entityId: id,
+          payload: {if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim()},
+        );
+        dataRefreshNotifier.notify(RefreshDomain.invoices);
+        dataRefreshNotifier.notify(RefreshDomain.accounting);
+        notifyListeners();
+        unawaited(syncEngine.refreshPendingCount());
+        return (success: true, message: 'Receipt Voucher voided locally.');
+      }
+    }
+
     try {
       await apiClient.postJson('/api/v1/vouchers/receipt/$id/void', {
         if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
@@ -3010,6 +3999,76 @@ class ApexStore extends ChangeNotifier {
   Future<({bool success, String message, PaymentVoucherModel? voucher})> createPaymentVoucher(
     Map<String, dynamic> body,
   ) async {
+    final companyId = authService.currentCompany?.id ?? '';
+    if (LocalDatabase.isInitialized && companyId.isNotEmpty) {
+      final pvId = _nextOutboxUuid();
+      final billId = body['billId']?.toString();
+      final bill = billId != null ? purchaseBills.where((b) => b.id == billId).firstOrNull : null;
+      final supId = body['supplierId']?.toString() ?? bill?.supplierId;
+      final sup = supId != null ? suppliers.where((s) => s.id == supId).firstOrNull : null;
+      final amt = _roundBhd((body['amount'] as num?)?.toDouble() ?? 0.0);
+      final method = (body['paymentMethod'] ?? 'BANK').toString().toUpperCase();
+      final cashShare = method == 'CASH'
+          ? amt
+          : (method == 'SPLIT' ? _roundBhd((body['cashAmount'] as num?)?.toDouble() ?? 0.0) : 0.0);
+      final bankShare = method == 'BANK' ? amt : _roundBhd(amt - cashShare);
+      final pvNum = 'PV-LOC-${(paymentVouchers.length + 1).toString().padLeft(4, '0')}';
+
+      final pv = PaymentVoucherModel(
+        id: pvId,
+        voucherNumber: pvNum,
+        supplierId: supId,
+        supplierName: sup?.name ?? body['paidTo']?.toString() ?? bill?.vendorCompany ?? 'Supplier',
+        billId: billId,
+        billNumber: bill?.billNumber,
+        expenseAccountId: body['expenseAccountId']?.toString(),
+        issueDate: DateTime.tryParse(body['issueDate']?.toString() ?? '') ?? DateTime.now(),
+        paymentMethod: method,
+        cashAmount: cashShare,
+        bankAmount: bankShare,
+        amount: amt,
+        paidTo: body['paidTo']?.toString(),
+        reference: body['reference']?.toString(),
+        notes: body['notes']?.toString(),
+        status: 'POSTED',
+      );
+      paymentVouchers.insert(0, pv);
+      await LocalRepository.savePaymentVouchers([pv], companyId);
+
+      if (bill != null) {
+        bill.paidAmount = _roundBhd(bill.paidAmount + amt);
+        bill.status = bill.balanceDue <= 0.001 ? 'Paid' : 'Partial';
+        await LocalRepository.savePurchases([bill], companyId);
+      }
+
+      final debitCode = (bill == null && pv.expenseAccountId != null)
+          ? (chartOfAccounts.where((a) => a.id == pv.expenseAccountId).firstOrNull?.code ?? '2010')
+          : '2010';
+      await _applyLocalJournalPosting(
+        companyId: companyId,
+        description: 'Payment Voucher $pvNum (${pv.supplierName})',
+        sourceTransaction: 'PAYMENT_VOUCHER',
+        lines: [
+          (accountCode: debitCode, debit: amt, credit: 0.0, lineDesc: 'Disbursement ($pvNum)'),
+          if (cashShare > 0) (accountCode: '1010', debit: 0.0, credit: cashShare, lineDesc: 'Cash paid ($pvNum)'),
+          if (bankShare > 0) (accountCode: '1020', debit: 0.0, credit: bankShare, lineDesc: 'Bank paid ($pvNum)'),
+        ],
+      );
+
+      await OutboxRepository.enqueue(
+        id: _nextOutboxUuid(),
+        companyId: companyId,
+        entityType: 'PAYMENT_VOUCHER',
+        action: 'CREATE',
+        entityId: pvId,
+        payload: body,
+      );
+      dataRefreshNotifier.notify(RefreshDomain.accounting);
+      notifyListeners();
+      unawaited(syncEngine.refreshPendingCount());
+      return (success: true, message: 'Payment Voucher $pvNum saved locally.', voucher: pv);
+    }
+
     try {
       final res = await apiClient.postJson('/api/v1/vouchers/payment', body);
       await Future.wait([loadPurchases(), loadAccounting(), loadDashboard()]);
@@ -3027,6 +4086,68 @@ class ApexStore extends ChangeNotifier {
   }
 
   Future<({bool success, String message})> voidPaymentVoucher(String id, {String? reason}) async {
+    final companyId = authService.currentCompany?.id ?? '';
+    if (LocalDatabase.isInitialized && companyId.isNotEmpty) {
+      final idx = paymentVouchers.indexWhere((v) => v.id == id);
+      if (idx >= 0) {
+        final old = paymentVouchers[idx];
+        final next = PaymentVoucherModel(
+          id: old.id,
+          voucherNumber: old.voucherNumber,
+          supplierId: old.supplierId,
+          supplierName: old.supplierName,
+          billId: old.billId,
+          billNumber: old.billNumber,
+          expenseAccountId: old.expenseAccountId,
+          expenseAccountCode: old.expenseAccountCode,
+          expenseAccountName: old.expenseAccountName,
+          issueDate: old.issueDate,
+          paymentMethod: old.paymentMethod,
+          cashAmount: old.cashAmount,
+          bankAmount: old.bankAmount,
+          amount: old.amount,
+          paidTo: old.paidTo,
+          reference: old.reference,
+          notes: old.notes,
+          status: 'VOID',
+          journalEntryNumber: old.journalEntryNumber,
+          createdAt: old.createdAt,
+        );
+        paymentVouchers[idx] = next;
+        await LocalRepository.savePaymentVouchers([next], companyId);
+        if (old.billId != null) {
+          final bill = purchaseBills.where((b) => b.id == old.billId).firstOrNull;
+          if (bill != null) {
+            bill.paidAmount = _roundBhd((bill.paidAmount - old.amount).clamp(0.0, bill.totalAmount));
+            bill.status = bill.paidAmount <= 0.001 ? 'Pending' : 'Partial';
+            await LocalRepository.savePurchases([bill], companyId);
+          }
+        }
+        await _applyLocalJournalPosting(
+          companyId: companyId,
+          description: 'Void Payment Voucher ${old.voucherNumber}',
+          sourceTransaction: 'REVERSAL',
+          lines: [
+            if (old.cashAmount > 0) (accountCode: '1010', debit: old.cashAmount, credit: 0.0, lineDesc: 'Restore cash'),
+            if (old.bankAmount > 0) (accountCode: '1020', debit: old.bankAmount, credit: 0.0, lineDesc: 'Restore bank'),
+            (accountCode: '2010', debit: 0.0, credit: old.amount, lineDesc: 'Restore AP (${old.voucherNumber})'),
+          ],
+        );
+        await OutboxRepository.enqueue(
+          id: _nextOutboxUuid(),
+          companyId: companyId,
+          entityType: 'PAYMENT_VOUCHER_VOID',
+          action: 'DELETE',
+          entityId: id,
+          payload: {if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim()},
+        );
+        dataRefreshNotifier.notify(RefreshDomain.accounting);
+        notifyListeners();
+        unawaited(syncEngine.refreshPendingCount());
+        return (success: true, message: 'Payment Voucher voided locally.');
+      }
+    }
+
     try {
       await apiClient.postJson('/api/v1/vouchers/payment/$id/void', {
         if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
@@ -3042,6 +4163,55 @@ class ApexStore extends ChangeNotifier {
   Future<({bool success, String message, DeliveryNoteModel? deliveryNote})> createDeliveryNote(
     Map<String, dynamic> body,
   ) async {
+    final companyId = authService.currentCompany?.id ?? '';
+    if (LocalDatabase.isInitialized && companyId.isNotEmpty) {
+      final dnId = _nextOutboxUuid();
+      final invId = body['invoiceId']?.toString();
+      final inv = invId != null ? invoices.where((i) => i.id == invId).firstOrNull : null;
+      final custId = body['customerId']?.toString() ?? inv?.customerId;
+      final cust = custId != null ? customers.where((c) => c.id == custId).firstOrNull : null;
+      final rawItems = (body['items'] as List?)?.whereType<Map<String, dynamic>>().toList() ?? const [];
+      final items = rawItems
+          .map((i) => DeliveryNoteItemModel(
+                productId: i['productId']?.toString(),
+                description: i['description']?.toString() ?? 'Item',
+                specifications: i['specifications']?.toString(),
+                orderedQty: (i['orderedQty'] as num?)?.toDouble() ?? 1.0,
+                dispatchedQty: (i['dispatchedQty'] as num?)?.toDouble() ?? 1.0,
+              ))
+          .toList();
+      final dnNum = 'DN-LOC-${(deliveryNotes.length + 1).toString().padLeft(4, '0')}';
+      final dn = DeliveryNoteModel(
+        id: dnId,
+        dnNumber: dnNum,
+        invoiceId: invId,
+        invoiceNumber: inv?.invoiceNumber,
+        customerId: custId,
+        customerName: cust?.name ?? inv?.customerName ?? 'Walk-in Customer',
+        deliveryDate: DateTime.tryParse(body['deliveryDate']?.toString() ?? '') ?? DateTime.now(),
+        shippingAddress: body['shippingAddress']?.toString() ?? cust?.address,
+        driverName: body['driverName']?.toString(),
+        vehicleNumber: body['vehicleNumber']?.toString(),
+        notes: body['notes']?.toString(),
+        status: 'PENDING',
+        items: items,
+      );
+      deliveryNotes.insert(0, dn);
+      await LocalRepository.saveDeliveryNotes([dn], companyId);
+      await OutboxRepository.enqueue(
+        id: _nextOutboxUuid(),
+        companyId: companyId,
+        entityType: 'DELIVERY_NOTE',
+        action: 'CREATE',
+        entityId: dnId,
+        payload: body,
+      );
+      dataRefreshNotifier.notify(RefreshDomain.invoices);
+      notifyListeners();
+      unawaited(syncEngine.refreshPendingCount());
+      return (success: true, message: 'Delivery Note $dnNum saved locally.', deliveryNote: dn);
+    }
+
     try {
       final res = await apiClient.postJson('/api/v1/delivery-notes', body);
       await loadInvoicingAndCustomers();
@@ -3063,6 +4233,51 @@ class ApexStore extends ChangeNotifier {
     String status, {
     String? receivedByName,
   }) async {
+    final companyId = authService.currentCompany?.id ?? '';
+    if (LocalDatabase.isInitialized && companyId.isNotEmpty) {
+      final idx = deliveryNotes.indexWhere((d) => d.id == id);
+      if (idx >= 0) {
+        final old = deliveryNotes[idx];
+        final updated = DeliveryNoteModel(
+          id: old.id,
+          dnNumber: old.dnNumber,
+          invoiceId: old.invoiceId,
+          invoiceNumber: old.invoiceNumber,
+          customerId: old.customerId,
+          customerName: old.customerName,
+          deliveryDate: old.deliveryDate,
+          shippingAddress: old.shippingAddress,
+          driverName: old.driverName,
+          vehicleNumber: old.vehicleNumber,
+          receivedByName: receivedByName?.trim().isNotEmpty == true ? receivedByName!.trim() : old.receivedByName,
+          deliveredAt: status.toUpperCase() == 'DELIVERED' ? DateTime.now() : old.deliveredAt,
+          notes: old.notes,
+          status: status.toUpperCase(),
+          items: old.items,
+          createdAt: old.createdAt,
+        );
+        deliveryNotes[idx] = updated;
+        await Future.wait([
+          LocalRepository.saveDeliveryNotes([updated], companyId),
+          OutboxRepository.enqueue(
+            id: _nextOutboxUuid(),
+            companyId: companyId,
+            entityType: 'DELIVERY_NOTE_STATUS',
+            action: 'UPDATE',
+            entityId: id,
+            payload: {
+              'status': status.toUpperCase(),
+              if (receivedByName != null && receivedByName.trim().isNotEmpty) 'receivedByName': receivedByName.trim(),
+            },
+          ),
+        ]);
+        dataRefreshNotifier.notify(RefreshDomain.invoices);
+        notifyListeners();
+        unawaited(syncEngine.refreshPendingCount());
+        return (success: true, message: 'Delivery Note marked as $status locally.');
+      }
+    }
+
     try {
       await apiClient.patchJson('/api/v1/delivery-notes/$id/status', {
         'status': status,
@@ -3093,6 +4308,106 @@ class ApexStore extends ChangeNotifier {
     return (reconciliation: rec, unmatchedBookLines: bookRaw);
   }
 
+  List<BankReconciliationLineModel> _parseLocalStatementLines(Map<String, dynamic> body) {
+    final parsed = <BankReconciliationLineModel>[];
+    final explicitLines = body['lines'];
+    if (explicitLines is List && explicitLines.isNotEmpty) {
+      for (final raw in explicitLines.whereType<Map<String, dynamic>>()) {
+        final amt = _roundBhd((raw['amount'] as num?)?.toDouble() ?? 0.0);
+        if (amt == 0.0) continue;
+        parsed.add(BankReconciliationLineModel(
+          id: raw['id']?.toString().isNotEmpty == true ? raw['id'].toString() : _nextOutboxUuid(),
+          transactionDate: DateTime.tryParse(raw['transactionDate']?.toString() ?? '') ?? DateTime.now(),
+          reference: raw['reference']?.toString(),
+          description: raw['description']?.toString() ?? 'Statement Transaction',
+          amount: amt,
+          isMatched: false,
+        ));
+      }
+      return parsed;
+    }
+
+    final rawText = body['rawStatement']?.toString() ?? '';
+    if (rawText.trim().isEmpty) return parsed;
+    final canonical = BahrainBankPresetHelper.normalizeStatementToCanonicalCsv(rawText);
+    final rows = BahrainBankPresetHelper.parseCsvRows(canonical);
+    for (int i = 1; i < rows.length; i++) {
+      final r = rows[i];
+      if (r.isEmpty) continue;
+      final dateStr = r.isNotEmpty ? BahrainBankPresetHelper.normalizeDate(r[0]) : '';
+      final ref = r.length > 1 && r[1].isNotEmpty ? r[1] : null;
+      final desc = r.length > 2 && r[2].isNotEmpty ? r[2] : (ref ?? 'Bank statement line');
+      final amt = r.length > 3 ? _roundBhd(BahrainBankPresetHelper.parseBhdNumber(r[3])) : 0.0;
+      if (amt == 0.0) continue;
+      parsed.add(BankReconciliationLineModel(
+        id: _nextOutboxUuid(),
+        transactionDate: DateTime.tryParse(dateStr) ?? DateTime.now(),
+        reference: ref,
+        description: desc,
+        amount: amt,
+        isMatched: false,
+      ));
+    }
+    return parsed;
+  }
+
+  List<UnmatchedBookLineModel> _buildUnmatchedBookLinesLocal(BankReconciliationModel rec) {
+    final matchedJlIds = rec.lines.map((l) => l.journalLineId).whereType<String>().toSet();
+    final out = <UnmatchedBookLineModel>[];
+    for (final je in journalEntries) {
+      if (je.status.toUpperCase() == 'REVERSED') continue;
+      for (int idx = 0; idx < je.lines.length; idx++) {
+        final jl = je.lines[idx];
+        if (jl.accountCode != rec.bankAccountCode) continue;
+        final syntheticId = '${je.id}#$idx';
+        if (matchedJlIds.contains(syntheticId)) continue;
+        final signed = _roundBhd(jl.debit - jl.credit);
+        if (signed == 0.0) continue;
+        out.add(UnmatchedBookLineModel(
+          id: syntheticId,
+          journalEntryId: je.id,
+          entryNumber: je.referenceNumber,
+          transactionDate: je.date,
+          description: jl.description.isNotEmpty ? jl.description : je.description,
+          referenceType: je.sourceTransaction,
+          debit: jl.debit,
+          credit: jl.credit,
+          signedAmount: signed,
+        ));
+      }
+    }
+    return out;
+  }
+
+  BankReconciliationModel _recalculateLocalReconciliation(BankReconciliationModel rec) {
+    final acc = chartOfAccounts.where((a) => a.code == rec.bankAccountCode).firstOrNull;
+    final ledgerBal = _roundBhd(acc?.currentBalance ?? rec.ledgerBalance);
+    final clearedBal = _roundBhd(
+      rec.lines.where((l) => l.isMatched).fold(0.0, (s, l) => s + l.amount),
+    );
+    final diff = _roundBhd(rec.statementBalance - ledgerBal);
+    final matchedCnt = rec.lines.where((l) => l.isMatched).length;
+    return BankReconciliationModel(
+      id: rec.id,
+      reconciliationNumber: rec.reconciliationNumber,
+      bankAccountId: rec.bankAccountId,
+      bankAccountCode: rec.bankAccountCode,
+      bankAccountName: rec.bankAccountName,
+      statementDate: rec.statementDate,
+      statementBalance: rec.statementBalance,
+      ledgerBalance: ledgerBal,
+      clearedBalance: clearedBal,
+      difference: diff,
+      notes: rec.notes,
+      status: rec.status,
+      totalLines: rec.lines.length,
+      matchedLines: matchedCnt,
+      unmatchedLines: (rec.lines.length - matchedCnt).clamp(0, rec.lines.length),
+      lines: rec.lines,
+      createdAt: rec.createdAt,
+    );
+  }
+
   Future<
       ({
         bool success,
@@ -3100,6 +4415,15 @@ class ApexStore extends ChangeNotifier {
         BankReconciliationModel? reconciliation,
         List<UnmatchedBookLineModel> unmatchedBookLines,
       })> getBankReconciliationDetail(String id) async {
+    final localRec = bankReconciliations.where((r) => r.id == id).firstOrNull;
+    if (localRec != null && !apiClient.hasToken) {
+      return (
+        success: true,
+        message: 'Loaded locally',
+        reconciliation: localRec,
+        unmatchedBookLines: _buildUnmatchedBookLinesLocal(localRec),
+      );
+    }
     try {
       final res = await apiClient.getJson('/api/v1/reconciliations/$id');
       final parsed = _parseReconciliationDetailPayload(res);
@@ -3110,6 +4434,14 @@ class ApexStore extends ChangeNotifier {
         unmatchedBookLines: parsed.unmatchedBookLines,
       );
     } on ApiException catch (e) {
+      if (localRec != null) {
+        return (
+          success: true,
+          message: 'Loaded offline cache',
+          reconciliation: localRec,
+          unmatchedBookLines: _buildUnmatchedBookLinesLocal(localRec),
+        );
+      }
       return (
         success: false,
         message: e.message,
@@ -3126,6 +4458,69 @@ class ApexStore extends ChangeNotifier {
         BankReconciliationModel? reconciliation,
         List<UnmatchedBookLineModel> unmatchedBookLines,
       })> createBankReconciliation(Map<String, dynamic> body) async {
+    final companyId = authService.currentCompany?.id ?? '';
+    if (LocalDatabase.isInitialized && companyId.isNotEmpty) {
+      final recId = _nextOutboxUuid();
+      final accId = body['bankAccountId']?.toString();
+      final acc = (accId != null && accId.isNotEmpty)
+          ? chartOfAccounts.where((a) => a.id == accId).firstOrNull
+          : chartOfAccounts.where((a) => a.code == '1020').firstOrNull;
+      final parsedLines = _parseLocalStatementLines(body);
+      final stmtBal = _roundBhd((body['statementBalance'] as num?)?.toDouble() ?? 0.0);
+      final recNum = 'BR-LOC-${(bankReconciliations.length + 1).toString().padLeft(4, '0')}';
+
+      final initialRec = BankReconciliationModel(
+        id: recId,
+        reconciliationNumber: recNum,
+        bankAccountId: acc?.id ?? accId ?? '',
+        bankAccountCode: acc?.code ?? '1020',
+        bankAccountName: acc?.name ?? 'Bank',
+        statementDate: DateTime.tryParse(body['statementDate']?.toString() ?? '') ?? DateTime.now(),
+        statementBalance: stmtBal,
+        ledgerBalance: acc?.currentBalance ?? 0.0,
+        clearedBalance: 0.0,
+        difference: _roundBhd(stmtBal - (acc?.currentBalance ?? 0.0)),
+        notes: body['notes']?.toString(),
+        status: 'IN_PROGRESS',
+        lines: parsedLines,
+      );
+
+      final structuredPayload = Map<String, dynamic>.from(body)
+        ..remove('rawStatement')
+        ..['lines'] = parsedLines
+            .map((l) => {
+                  'id': l.id,
+                  'transactionDate': l.transactionDate.toIso8601String(),
+                  if (l.reference != null) 'reference': l.reference,
+                  if (l.description != null) 'description': l.description,
+                  'amount': l.amount,
+                })
+            .toList();
+
+      final recomputed = _recalculateLocalReconciliation(initialRec);
+      bankReconciliations.insert(0, recomputed);
+      await Future.wait([
+        LocalRepository.saveBankReconciliations([recomputed], companyId),
+        OutboxRepository.enqueue(
+          id: _nextOutboxUuid(),
+          companyId: companyId,
+          entityType: 'BANK_RECONCILIATION',
+          action: 'CREATE',
+          entityId: recId,
+          payload: structuredPayload,
+        ),
+      ]);
+      dataRefreshNotifier.notify(RefreshDomain.accounting);
+      notifyListeners();
+      unawaited(syncEngine.refreshPendingCount());
+      return (
+        success: true,
+        message: 'Reconciliation $recNum saved locally.',
+        reconciliation: recomputed,
+        unmatchedBookLines: _buildUnmatchedBookLinesLocal(recomputed),
+      );
+    }
+
     try {
       final res = await apiClient.postJson('/api/v1/reconciliations', body);
       final parsed = _parseReconciliationDetailPayload(res);
@@ -3154,6 +4549,63 @@ class ApexStore extends ChangeNotifier {
         BankReconciliationModel? reconciliation,
         List<UnmatchedBookLineModel> unmatchedBookLines,
       })> importBankStatement(String id, Map<String, dynamic> body) async {
+    final companyId = authService.currentCompany?.id ?? '';
+    if (LocalDatabase.isInitialized && companyId.isNotEmpty) {
+      final idx = bankReconciliations.indexWhere((r) => r.id == id);
+      if (idx >= 0) {
+        final old = bankReconciliations[idx];
+        final newLines = _parseLocalStatementLines(body);
+        final merged = BankReconciliationModel(
+          id: old.id,
+          reconciliationNumber: old.reconciliationNumber,
+          bankAccountId: old.bankAccountId,
+          bankAccountCode: old.bankAccountCode,
+          bankAccountName: old.bankAccountName,
+          statementDate: old.statementDate,
+          statementBalance: old.statementBalance,
+          ledgerBalance: old.ledgerBalance,
+          clearedBalance: old.clearedBalance,
+          difference: old.difference,
+          notes: old.notes,
+          status: old.status,
+          lines: [...old.lines, ...newLines],
+          createdAt: old.createdAt,
+        );
+        final recomputed = _recalculateLocalReconciliation(merged);
+        bankReconciliations[idx] = recomputed;
+        final structuredPayload = Map<String, dynamic>.from(body)
+          ..remove('rawStatement')
+          ..['lines'] = newLines
+              .map((l) => {
+                    'id': l.id,
+                    'transactionDate': l.transactionDate.toIso8601String(),
+                    if (l.reference != null) 'reference': l.reference,
+                    if (l.description != null) 'description': l.description,
+                    'amount': l.amount,
+                  })
+              .toList();
+        await Future.wait([
+          LocalRepository.saveBankReconciliations([recomputed], companyId),
+          OutboxRepository.enqueue(
+            id: _nextOutboxUuid(),
+            companyId: companyId,
+            entityType: 'BANK_RECONCILIATION_IMPORT',
+            action: 'UPDATE',
+            entityId: id,
+            payload: structuredPayload,
+          ),
+        ]);
+        notifyListeners();
+        unawaited(syncEngine.refreshPendingCount());
+        return (
+          success: true,
+          message: 'Imported ${newLines.length} statement line(s) locally.',
+          reconciliation: recomputed,
+          unmatchedBookLines: _buildUnmatchedBookLinesLocal(recomputed),
+        );
+      }
+    }
+
     try {
       final res = await apiClient.postJson('/api/v1/reconciliations/$id/import', body);
       final parsed = _parseReconciliationDetailPayload(res);
@@ -3181,6 +4633,61 @@ class ApexStore extends ChangeNotifier {
         BankReconciliationModel? reconciliation,
         List<UnmatchedBookLineModel> unmatchedBookLines,
       })> autoMatchReconciliation(String id) async {
+    final companyId = authService.currentCompany?.id ?? '';
+    if (LocalDatabase.isInitialized && companyId.isNotEmpty) {
+      final idx = bankReconciliations.indexWhere((r) => r.id == id);
+      if (idx >= 0) {
+        final old = bankReconciliations[idx];
+        final availableBook = _buildUnmatchedBookLinesLocal(old);
+        final usedBookIds = <String>{};
+        int matches = 0;
+        final updatedLines = old.lines.map((l) {
+          if (l.isMatched) return l;
+          final hit = availableBook
+              .where((b) => !usedBookIds.contains(b.id) && (b.signedAmount - l.amount).abs() <= 0.001)
+              .firstOrNull;
+          if (hit == null) return l;
+          usedBookIds.add(hit.id);
+          matches++;
+          return BankReconciliationLineModel(
+            id: l.id,
+            journalLineId: hit.id,
+            matchedEntryNumber: hit.entryNumber,
+            transactionDate: l.transactionDate,
+            reference: l.reference,
+            description: l.description,
+            amount: l.amount,
+            isMatched: true,
+          );
+        }).toList();
+        final recomputed = _recalculateLocalReconciliation(BankReconciliationModel(
+          id: old.id,
+          reconciliationNumber: old.reconciliationNumber,
+          bankAccountId: old.bankAccountId,
+          bankAccountCode: old.bankAccountCode,
+          bankAccountName: old.bankAccountName,
+          statementDate: old.statementDate,
+          statementBalance: old.statementBalance,
+          ledgerBalance: old.ledgerBalance,
+          clearedBalance: old.clearedBalance,
+          difference: old.difference,
+          notes: old.notes,
+          status: old.status,
+          lines: updatedLines,
+          createdAt: old.createdAt,
+        ));
+        bankReconciliations[idx] = recomputed;
+        await LocalRepository.saveBankReconciliations([recomputed], companyId);
+        notifyListeners();
+        return (
+          success: true,
+          message: matches > 0 ? 'Auto-matched $matches line(s) locally.' : 'No exact local matches found.',
+          reconciliation: recomputed,
+          unmatchedBookLines: _buildUnmatchedBookLinesLocal(recomputed),
+        );
+      }
+    }
+
     try {
       final res = await apiClient.postJson('/api/v1/reconciliations/$id/auto-match', {});
       final parsed = _parseReconciliationDetailPayload(res);
@@ -3209,6 +4716,65 @@ class ApexStore extends ChangeNotifier {
         BankReconciliationModel? reconciliation,
         List<UnmatchedBookLineModel> unmatchedBookLines,
       })> matchReconciliationLine(String reconciliationId, String lineId, String? journalLineId) async {
+    final companyId = authService.currentCompany?.id ?? '';
+    if (LocalDatabase.isInitialized && companyId.isNotEmpty) {
+      final idx = bankReconciliations.indexWhere((r) => r.id == reconciliationId);
+      if (idx >= 0) {
+        final old = bankReconciliations[idx];
+        final updatedLines = old.lines
+            .map((l) => l.id == lineId
+                ? BankReconciliationLineModel(
+                    id: l.id,
+                    journalLineId: journalLineId,
+                    matchedEntryNumber: journalLineId != null ? 'GL-MATCH' : null,
+                    transactionDate: l.transactionDate,
+                    reference: l.reference,
+                    description: l.description,
+                    amount: l.amount,
+                    isMatched: journalLineId != null,
+                  )
+                : l)
+            .toList();
+        final recomputed = _recalculateLocalReconciliation(BankReconciliationModel(
+          id: old.id,
+          reconciliationNumber: old.reconciliationNumber,
+          bankAccountId: old.bankAccountId,
+          bankAccountCode: old.bankAccountCode,
+          bankAccountName: old.bankAccountName,
+          statementDate: old.statementDate,
+          statementBalance: old.statementBalance,
+          ledgerBalance: old.ledgerBalance,
+          clearedBalance: old.clearedBalance,
+          difference: old.difference,
+          notes: old.notes,
+          status: old.status,
+          lines: updatedLines,
+          createdAt: old.createdAt,
+        ));
+        bankReconciliations[idx] = recomputed;
+        await LocalRepository.saveBankReconciliations([recomputed], companyId);
+        // Only queue match if journalLineId is a real UUID (local synthetic '#' IDs resolve after Post & Match or server auto-match)
+        if (journalLineId == null || !journalLineId.contains('#')) {
+          await OutboxRepository.enqueue(
+            id: _nextOutboxUuid(),
+            companyId: companyId,
+            entityType: 'BANK_RECONCILIATION_MATCH',
+            action: 'UPDATE',
+            entityId: reconciliationId,
+            payload: {'lineId': lineId, 'journalLineId': journalLineId},
+          );
+          unawaited(syncEngine.refreshPendingCount());
+        }
+        notifyListeners();
+        return (
+          success: true,
+          message: journalLineId != null ? 'Statement line matched locally.' : 'Statement line unmatched locally.',
+          reconciliation: recomputed,
+          unmatchedBookLines: _buildUnmatchedBookLinesLocal(recomputed),
+        );
+      }
+    }
+
     try {
       final res = await apiClient.patchJson(
         '/api/v1/reconciliations/$reconciliationId/lines/$lineId/match',
@@ -3239,6 +4805,62 @@ class ApexStore extends ChangeNotifier {
         BankReconciliationModel? reconciliation,
         List<UnmatchedBookLineModel> unmatchedBookLines,
       })> completeBankReconciliation(String id, {String? notes}) async {
+    final companyId = authService.currentCompany?.id ?? '';
+    if (LocalDatabase.isInitialized && companyId.isNotEmpty) {
+      final idx = bankReconciliations.indexWhere((r) => r.id == id);
+      if (idx >= 0) {
+        final old = _recalculateLocalReconciliation(bankReconciliations[idx]);
+        if (old.difference.abs() > 0.001) {
+          return (
+            success: false,
+            message: 'Reconciliation difference must be BHD 0.000 before locking.',
+            reconciliation: old,
+            unmatchedBookLines: _buildUnmatchedBookLinesLocal(old),
+          );
+        }
+        final locked = BankReconciliationModel(
+          id: old.id,
+          reconciliationNumber: old.reconciliationNumber,
+          bankAccountId: old.bankAccountId,
+          bankAccountCode: old.bankAccountCode,
+          bankAccountName: old.bankAccountName,
+          statementDate: old.statementDate,
+          statementBalance: old.statementBalance,
+          ledgerBalance: old.ledgerBalance,
+          clearedBalance: old.clearedBalance,
+          difference: old.difference,
+          notes: notes?.trim().isNotEmpty == true ? notes!.trim() : old.notes,
+          status: 'COMPLETED',
+          totalLines: old.totalLines,
+          matchedLines: old.matchedLines,
+          unmatchedLines: old.unmatchedLines,
+          lines: old.lines,
+          createdAt: old.createdAt,
+        );
+        bankReconciliations[idx] = locked;
+        await Future.wait([
+          LocalRepository.saveBankReconciliations([locked], companyId),
+          OutboxRepository.enqueue(
+            id: _nextOutboxUuid(),
+            companyId: companyId,
+            entityType: 'BANK_RECONCILIATION_COMPLETE',
+            action: 'UPDATE',
+            entityId: id,
+            payload: {if (notes != null && notes.trim().isNotEmpty) 'notes': notes.trim()},
+          ),
+        ]);
+        dataRefreshNotifier.notify(RefreshDomain.accounting);
+        notifyListeners();
+        unawaited(syncEngine.refreshPendingCount());
+        return (
+          success: true,
+          message: 'Reconciliation ${locked.reconciliationNumber} completed & locked locally.',
+          reconciliation: locked,
+          unmatchedBookLines: _buildUnmatchedBookLinesLocal(locked),
+        );
+      }
+    }
+
     try {
       final res = await apiClient.postJson('/api/v1/reconciliations/$id/complete', {
         if (notes != null && notes.trim().isNotEmpty) 'notes': notes.trim(),
@@ -3263,6 +4885,26 @@ class ApexStore extends ChangeNotifier {
   }
 
   Future<({bool success, String message})> deleteBankReconciliation(String id) async {
+    final companyId = authService.currentCompany?.id ?? '';
+    if (LocalDatabase.isInitialized && companyId.isNotEmpty) {
+      bankReconciliations.removeWhere((r) => r.id == id);
+      await Future.wait([
+        LocalRepository.deleteBankReconciliation(id, companyId),
+        OutboxRepository.enqueue(
+          id: _nextOutboxUuid(),
+          companyId: companyId,
+          entityType: 'BANK_RECONCILIATION',
+          action: 'DELETE',
+          entityId: id,
+          payload: {},
+        ),
+      ]);
+      dataRefreshNotifier.notify(RefreshDomain.accounting);
+      notifyListeners();
+      unawaited(syncEngine.refreshPendingCount());
+      return (success: true, message: 'Draft reconciliation deleted locally.');
+    }
+
     try {
       await apiClient.deleteJson('/api/v1/reconciliations/$id');
       await loadAccounting();
@@ -3332,17 +4974,11 @@ class ApexStore extends ChangeNotifier {
         }
         notifyListeners();
 
-        // Background cloud sync
-        unawaited(() async {
-          try {
-            await syncEngine.syncNow();
-            await Future.wait([loadExpenses(), loadInvoicingAndCustomers(), loadAccounting(), loadDashboard()]);
-          } catch (_) {}
-        }());
+        unawaited(syncEngine.refreshPendingCount());
 
         return (
           success: true,
-          message: 'Expense saved locally (${localExp.expenseCode}). Syncing in background.',
+          message: 'Expense saved locally (${localExp.expenseCode}). Queued for background sync.',
         );
       } catch (localErr) {
         debugPrint('Local expense write error: $localErr');
@@ -3409,7 +5045,7 @@ class ApexStore extends ChangeNotifier {
           payload: body,
         );
         notifyListeners();
-        unawaited(syncEngine.syncNow());
+        unawaited(syncEngine.refreshPendingCount());
         return (success: true, message: 'Expense updated locally.');
       }
     }
@@ -3458,7 +5094,7 @@ class ApexStore extends ChangeNotifier {
           payload: {},
         );
         notifyListeners();
-        unawaited(syncEngine.syncNow());
+        unawaited(syncEngine.refreshPendingCount());
         return (success: true, message: 'Expense deleted & reversed locally.');
       }
     }
@@ -3511,7 +5147,7 @@ class ApexStore extends ChangeNotifier {
         payload: {'name': trimmed},
       );
       notifyListeners();
-      unawaited(syncEngine.syncNow());
+      unawaited(syncEngine.refreshPendingCount());
       return (success: true, message: 'Category "$trimmed" added locally.');
     }
 
@@ -3525,6 +5161,40 @@ class ApexStore extends ChangeNotifier {
   }
 
   Future<({bool success, String message})> createRecurringExpense(Map<String, dynamic> body) async {
+    final companyId = authService.currentCompany?.id ?? '';
+    if (LocalDatabase.isInitialized && companyId.isNotEmpty) {
+      final recId = _nextOutboxUuid();
+      final catId = body['categoryId']?.toString() ?? '';
+      final catName = expenseCategories.where((c) => c.id == catId).firstOrNull?.name ?? 'Operating';
+      final rec = RecurringExpenseModel(
+        id: recId,
+        title: body['title']?.toString() ?? 'Recurring Expense',
+        category: catName,
+        description: body['description']?.toString() ?? '',
+        amount: (body['amount'] as num?)?.toDouble() ?? 0.0,
+        paymentSource: (body['paymentSource'] ?? 'BANK').toString().toUpperCase() == 'CASH' ? 'Cash' : 'Bank',
+        frequency: (body['frequency'] ?? 'MONTHLY').toString().toUpperCase(),
+        lastExpenseDate: DateTime.now(),
+        nextExpenseDate: DateTime.tryParse(body['nextExpenseDate']?.toString() ?? '') ?? DateTime.now(),
+        status: 'Active',
+      );
+      recurringExpenses.insert(0, rec);
+      await Future.wait([
+        LocalRepository.saveRecurringExpenses([rec], companyId),
+        OutboxRepository.enqueue(
+          id: _nextOutboxUuid(),
+          companyId: companyId,
+          entityType: 'RECURRING_EXPENSE',
+          action: 'CREATE',
+          entityId: recId,
+          payload: body,
+        ),
+      ]);
+      notifyListeners();
+      unawaited(syncEngine.refreshPendingCount());
+      return (success: true, message: 'Recurring schedule saved locally.');
+    }
+
     try {
       await apiClient.postJson('/api/v1/expenses/recurring', body);
       await loadExpenses();
@@ -3535,6 +5205,49 @@ class ApexStore extends ChangeNotifier {
   }
 
   Future<({bool success, String message})> updateRecurringExpense(String id, Map<String, dynamic> body) async {
+    final companyId = authService.currentCompany?.id ?? '';
+    if (LocalDatabase.isInitialized && companyId.isNotEmpty) {
+      final idx = recurringExpenses.indexWhere((r) => r.id == id);
+      if (idx >= 0) {
+        final cur = recurringExpenses[idx];
+        final rawStatus = (body['status']?.toString() ?? cur.status).toUpperCase();
+        final nextStatus = rawStatus == 'PAUSED'
+            ? 'Paused'
+            : (rawStatus == 'CANCELLED' ? 'Cancelled' : 'Active');
+        final updated = RecurringExpenseModel(
+          id: cur.id,
+          title: body['title']?.toString() ?? cur.title,
+          category: cur.category,
+          description: body['description']?.toString() ?? cur.description,
+          amount: (body['amount'] as num?)?.toDouble() ?? cur.amount,
+          paymentSource: body['paymentSource'] != null
+              ? (body['paymentSource'].toString().toUpperCase() == 'CASH' ? 'Cash' : 'Bank')
+              : cur.paymentSource,
+          frequency: body['frequency']?.toString().toUpperCase() ?? cur.frequency,
+          lastExpenseDate: cur.lastExpenseDate,
+          nextExpenseDate: body['nextExpenseDate'] != null
+              ? (DateTime.tryParse(body['nextExpenseDate'].toString()) ?? cur.nextExpenseDate)
+              : cur.nextExpenseDate,
+          status: nextStatus,
+        );
+        recurringExpenses[idx] = updated;
+        await Future.wait([
+          LocalRepository.saveRecurringExpenses([updated], companyId),
+          OutboxRepository.enqueue(
+            id: _nextOutboxUuid(),
+            companyId: companyId,
+            entityType: 'RECURRING_EXPENSE_UPDATE',
+            action: 'UPDATE',
+            entityId: id,
+            payload: body,
+          ),
+        ]);
+        notifyListeners();
+        unawaited(syncEngine.refreshPendingCount());
+        return (success: true, message: 'Recurring expense updated locally.');
+      }
+    }
+
     try {
       await apiClient.patchJson('/api/v1/expenses/recurring/$id', body);
       await loadExpenses();
@@ -3792,14 +5505,47 @@ class ApexStore extends ChangeNotifier {
   }) async {
     final compId = authService.currentCompany?.id ?? '';
     final acc = chartOfAccounts.where((a) => a.code == accountCode).firstOrNull;
+    final payload = {
+      'keyword': keyword.trim(),
+      'categoryName': categoryName.trim(),
+      'accountCode': accountCode.trim(),
+      'defaultHasVat': defaultHasVat,
+      'paymentMethod': paymentMethod,
+    };
+
+    if (LocalDatabase.isInitialized && compId.isNotEmpty) {
+      final ruleId = _nextOutboxUuid();
+      final localRule = CategorizationRuleModel(
+        id: ruleId,
+        keyword: keyword.trim(),
+        accountCode: accountCode.trim(),
+        accountName: acc?.name ?? categoryName.trim(),
+        categoryName: categoryName.trim(),
+        vatRate: defaultHasVat ? 0.10 : 0.0,
+        createdAt: DateTime.now(),
+      );
+      categorizationRules = [
+        localRule,
+        ...categorizationRules.where((r) => r.keyword.toLowerCase() != localRule.keyword.toLowerCase()),
+      ];
+      await Future.wait([
+        LocalRepository.saveCategorizationRules(categorizationRules, compId),
+        OutboxRepository.enqueue(
+          id: _nextOutboxUuid(),
+          companyId: compId,
+          entityType: 'CATEGORIZATION_RULE',
+          action: 'CREATE',
+          entityId: ruleId,
+          payload: payload,
+        ),
+      ]);
+      notifyListeners();
+      unawaited(syncEngine.refreshPendingCount());
+      return (success: true, message: 'Rule "${localRule.keyword}" -> ${localRule.categoryName} saved locally.');
+    }
+
     try {
-      final res = await apiClient.postJson('/api/v1/onboarding/rules', {
-        'keyword': keyword.trim(),
-        'categoryName': categoryName.trim(),
-        'accountCode': accountCode.trim(),
-        'defaultHasVat': defaultHasVat,
-        'paymentMethod': paymentMethod,
-      });
+      final res = await apiClient.postJson('/api/v1/onboarding/rules', payload);
       final rule = CategorizationRuleModel(
         id: res['id']?.toString() ?? _nextOutboxUuid(),
         keyword: res['keyword']?.toString() ?? keyword.trim(),
@@ -3813,44 +5559,37 @@ class ApexStore extends ChangeNotifier {
         rule,
         ...categorizationRules.where((r) => r.keyword.toLowerCase() != rule.keyword.toLowerCase()),
       ];
-      if (compId.isNotEmpty) {
-        await LocalRepository.saveCategorizationRules(categorizationRules, compId);
-      }
       notifyListeners();
       return (success: true, message: 'Rule "${rule.keyword}" -> ${rule.categoryName} saved.');
     } on ApiException catch (e) {
-      if ((e.statusCode == 0 || e.statusCode >= 500) && compId.isNotEmpty) {
-        final localRule = CategorizationRuleModel(
-          id: _nextOutboxUuid(),
-          keyword: keyword.trim(),
-          accountCode: accountCode.trim(),
-          accountName: acc?.name ?? categoryName.trim(),
-          categoryName: categoryName.trim(),
-          vatRate: defaultHasVat ? 0.10 : 0.0,
-          createdAt: DateTime.now(),
-        );
-        categorizationRules = [
-          localRule,
-          ...categorizationRules.where((r) => r.keyword.toLowerCase() != localRule.keyword.toLowerCase()),
-        ];
-        await LocalRepository.saveCategorizationRules(categorizationRules, compId);
-        notifyListeners();
-        return (success: true, message: 'Saved keyword rule locally (offline).');
-      }
       return (success: false, message: e.message);
     }
   }
 
   Future<({bool success, String message})> deleteCategorizationRule(String ruleId) async {
     final compId = authService.currentCompany?.id ?? '';
+    categorizationRules = categorizationRules.where((r) => r.id != ruleId).toList();
+    if (LocalDatabase.isInitialized && compId.isNotEmpty) {
+      await Future.wait([
+        LocalRepository.deleteCategorizationRule(ruleId, compId),
+        OutboxRepository.enqueue(
+          id: _nextOutboxUuid(),
+          companyId: compId,
+          entityType: 'CATEGORIZATION_RULE',
+          action: 'DELETE',
+          entityId: ruleId,
+          payload: {},
+        ),
+      ]);
+      notifyListeners();
+      unawaited(syncEngine.refreshPendingCount());
+      return (success: true, message: 'Keyword rule deleted locally.');
+    }
+
     try {
       await apiClient.deleteJson('/api/v1/onboarding/rules/$ruleId');
     } on ApiException catch (e) {
       if (e.statusCode != 0 && e.statusCode < 500) return (success: false, message: e.message);
-    }
-    categorizationRules = categorizationRules.where((r) => r.id != ruleId).toList();
-    if (compId.isNotEmpty) {
-      await LocalRepository.deleteCategorizationRule(ruleId, compId);
     }
     notifyListeners();
     return (success: true, message: 'Keyword rule deleted.');
@@ -3862,13 +5601,92 @@ class ApexStore extends ChangeNotifier {
     bool plugToOpeningBalanceEquity = true,
     required List<Map<String, dynamic>> lines,
   }) async {
+    final compId = authService.currentCompany?.id ?? '';
+    final payload = {
+      'cutOffDate': cutOffDate,
+      if (description != null && description.trim().isNotEmpty) 'description': description.trim(),
+      'plugToOpeningBalanceEquity': plugToOpeningBalanceEquity,
+      'lines': lines,
+    };
+
+    if (LocalDatabase.isInitialized && compId.isNotEmpty) {
+      final batchId = _nextOutboxUuid();
+      double totDr = 0.0;
+      double totCr = 0.0;
+      final glLines = <({String accountCode, double debit, double credit, String lineDesc})>[];
+      for (final row in lines) {
+        final dr = _roundBhd((row['debit'] as num?)?.toDouble() ?? 0.0);
+        final cr = _roundBhd((row['credit'] as num?)?.toDouble() ?? 0.0);
+        if (dr <= 0 && cr <= 0) continue;
+        totDr = _roundBhd(totDr + dr);
+        totCr = _roundBhd(totCr + cr);
+        glLines.add((
+          accountCode: row['accountCode'].toString(),
+          debit: dr,
+          credit: cr,
+          lineDesc: row['memo']?.toString() ?? 'Opening balance ($cutOffDate)',
+        ));
+      }
+      final diff = _roundBhd(totDr - totCr);
+      if (diff != 0.0) {
+        if (!plugToOpeningBalanceEquity) {
+          return (success: false, message: 'Opening Trial Balance is unbalanced by ${diff.toStringAsFixed(3)} BHD.');
+        }
+        if (!chartOfAccounts.any((a) => a.code == '3090')) {
+          final eq = AccountModel(
+            code: '3090',
+            name: 'Opening Balance Equity',
+            category: 'Equity',
+            normalBalance: 'Credit',
+            currentBalance: 0.0,
+          );
+          chartOfAccounts.add(eq);
+          await LocalRepository.saveAccounts([eq], compId, pruneSeededPlaceholders: false);
+        }
+        glLines.add((
+          accountCode: '3090',
+          debit: diff < 0 ? diff.abs() : 0.0,
+          credit: diff > 0 ? diff : 0.0,
+          lineDesc: 'Opening Balance Equity plug ($cutOffDate)',
+        ));
+      }
+
+      final postDate = DateTime.tryParse(cutOffDate) ?? DateTime.now();
+      await _applyLocalJournalPosting(
+        companyId: compId,
+        description: description ?? 'Opening Trial Balance as of $cutOffDate',
+        sourceTransaction: 'OPENING_BALANCE',
+        date: postDate,
+        lines: glLines,
+      );
+
+      final batch = ImportBatchModel(
+        id: batchId,
+        batchType: 'TRIAL_BALANCE',
+        cutOffDate: cutOffDate,
+        summary: 'Opening Trial Balance (${glLines.length} lines, ${_roundBhd(totDr + (diff < 0 ? diff.abs() : 0.0)).toStringAsFixed(3)} BHD)',
+        createdIds: [journalEntries.isNotEmpty ? journalEntries.first.id : batchId],
+      );
+      importBatches.insert(0, batch);
+      await Future.wait([
+        LocalRepository.saveImportBatches([batch], compId),
+        OutboxRepository.enqueue(
+          id: _nextOutboxUuid(),
+          companyId: compId,
+          entityType: 'ONBOARDING_TRIAL_BALANCE',
+          action: 'CREATE',
+          entityId: batchId,
+          payload: payload,
+        ),
+      ]);
+      dataRefreshNotifier.notify(RefreshDomain.accounting);
+      notifyListeners();
+      unawaited(syncEngine.refreshPendingCount());
+      return (success: true, message: 'Opening Trial Balance saved locally (${lines.length} rows).');
+    }
+
     try {
-      await apiClient.postJson('/api/v1/onboarding/trial-balance', {
-        'cutOffDate': cutOffDate,
-        if (description != null && description.trim().isNotEmpty) 'description': description.trim(),
-        'plugToOpeningBalanceEquity': plugToOpeningBalanceEquity,
-        'lines': lines,
-      });
+      await apiClient.postJson('/api/v1/onboarding/trial-balance', payload);
       await Future.wait([loadAccounting(), loadOnboardingMetadata()]);
       dataRefreshNotifier.notify(RefreshDomain.accounting);
       return (success: true, message: 'Opening Trial Balance posted (${lines.length} rows).');
@@ -3882,12 +5700,143 @@ class ApexStore extends ChangeNotifier {
     bool postAccountingEntry = true,
     required List<Map<String, dynamic>> rows,
   }) async {
+    final compId = authService.currentCompany?.id ?? '';
+    final payload = {
+      'cutOffDate': cutOffDate,
+      'postAccountingEntry': postAccountingEntry,
+      'rows': rows,
+    };
+
+    if (LocalDatabase.isInitialized && compId.isNotEmpty) {
+      final batchId = _nextOutboxUuid();
+      final cutDate = DateTime.tryParse(cutOffDate) ?? DateTime.now();
+      double totAr = 0.0;
+      double totAp = 0.0;
+      final createdIds = <String>[];
+
+      for (int i = 0; i < rows.length; i++) {
+        final r = rows[i];
+        final kind = r['kind']?.toString().toUpperCase() ?? 'CUSTOMER';
+        final name = r['name']?.toString() ?? 'Party';
+        final bal = _roundBhd((r['openingBalance'] as num?)?.toDouble() ?? 0.0);
+        if (bal <= 0) continue;
+
+        if (kind == 'CUSTOMER') {
+          var cust = customers.where((c) => c.name.toLowerCase() == name.toLowerCase()).firstOrNull;
+          if (cust == null) {
+            cust = CustomerModel(
+              id: _nextOutboxUuid(),
+              name: name,
+              email: r['email']?.toString() ?? '',
+              phone: r['phone']?.toString() ?? '',
+              crNumber: '',
+              vatNumber: r['vatNumber']?.toString() ?? '',
+            );
+            customers.add(cust);
+            await LocalRepository.saveCustomers([cust], compId);
+          }
+          final invId = _nextOutboxUuid();
+          final inv = InvoiceModel(
+            id: invId,
+            invoiceNumber: r['referenceNumber']?.toString() ?? 'OPN-INV-${batchId.substring(0, 6).toUpperCase()}-${i + 1}',
+            customerId: cust.id,
+            customerName: cust.name,
+            issueDate: cutDate,
+            dueDate: DateTime.tryParse(r['dueDate']?.toString() ?? '') ?? cutDate,
+            subtotal: bal,
+            taxAmount: 0.0,
+            totalAmount: bal,
+            paidAmount: 0.0,
+            status: 'Issued',
+            lines: [InvoiceLineModel(description: 'Opening AR ($cutOffDate)', quantity: 1, unitPrice: bal, vatTreatment: 'zero')],
+          );
+          invoices.insert(0, inv);
+          await LocalRepository.saveInvoices([inv], compId);
+          createdIds.add(invId);
+          totAr = _roundBhd(totAr + bal);
+        } else {
+          var sup = suppliers.where((s) => s.name.toLowerCase() == name.toLowerCase()).firstOrNull;
+          if (sup == null) {
+            sup = SupplierModel(
+              id: _nextOutboxUuid(),
+              name: name,
+              email: r['email']?.toString(),
+              phone: r['phone']?.toString(),
+            );
+            suppliers.add(sup);
+            await LocalRepository.saveSuppliers([sup], compId);
+          }
+          final billId = _nextOutboxUuid();
+          final bill = PurchaseBillModel(
+            id: billId,
+            billNumber: r['referenceNumber']?.toString() ?? 'OPN-BILL-${batchId.substring(0, 6).toUpperCase()}-${i + 1}',
+            supplierId: sup.id,
+            vendorName: sup.name,
+            vendorCompany: sup.name,
+            vendorPhone: sup.phone ?? '—',
+            vendorEmail: sup.email ?? '—',
+            billDate: cutDate,
+            dueDate: DateTime.tryParse(r['dueDate']?.toString() ?? '') ?? cutDate,
+            subtotal: bal,
+            taxAmount: 0.0,
+            totalAmount: bal,
+            paidAmount: 0.0,
+            status: 'Pending',
+            paymentSource: 'Credit',
+            category: 'Opening Balance',
+            items: [PurchaseBillItemModel(description: 'Opening AP ($cutOffDate)', quantity: 1, unitCost: bal, taxRate: 0.0)],
+          );
+          purchaseBills.insert(0, bill);
+          await LocalRepository.savePurchases([bill], compId);
+          createdIds.add(billId);
+          totAp = _roundBhd(totAp + bal);
+        }
+      }
+
+      if (postAccountingEntry && (totAr > 0 || totAp > 0)) {
+        final eqDiff = _roundBhd(totAr - totAp);
+        await _applyLocalJournalPosting(
+          companyId: compId,
+          description: 'Month-1 Opening AR/AP Subledgers ($cutOffDate)',
+          sourceTransaction: 'OPENING_BALANCE',
+          date: cutDate,
+          lines: [
+            if (totAr > 0) (accountCode: '1100', debit: totAr, credit: 0.0, lineDesc: 'Opening AR'),
+            if (totAp > 0) (accountCode: '2010', debit: 0.0, credit: totAp, lineDesc: 'Opening AP'),
+            if (eqDiff != 0.0)
+              (accountCode: '3090', debit: eqDiff < 0 ? eqDiff.abs() : 0.0, credit: eqDiff > 0 ? eqDiff : 0.0, lineDesc: 'Opening Balance Equity'),
+          ],
+        );
+      }
+
+      final batch = ImportBatchModel(
+        id: batchId,
+        batchType: 'SUBLEDGERS',
+        cutOffDate: cutOffDate,
+        summary: 'Opening AR (${totAr.toStringAsFixed(3)} BHD) & AP (${totAp.toStringAsFixed(3)} BHD)',
+        createdIds: createdIds,
+      );
+      importBatches.insert(0, batch);
+      await Future.wait([
+        LocalRepository.saveImportBatches([batch], compId),
+        OutboxRepository.enqueue(
+          id: _nextOutboxUuid(),
+          companyId: compId,
+          entityType: 'ONBOARDING_SUBLEDGERS',
+          action: 'CREATE',
+          entityId: batchId,
+          payload: payload,
+        ),
+      ]);
+      dataRefreshNotifier.notify(RefreshDomain.invoices);
+      dataRefreshNotifier.notify(RefreshDomain.accounting);
+      notifyListeners();
+      unawaited(syncEngine.refreshPendingCount());
+      return (success: true, message: 'Imported ${rows.length} opening customer/supplier balance(s) locally.');
+    }
+
     try {
-      await apiClient.postJson('/api/v1/onboarding/subledgers', {
-        'cutOffDate': cutOffDate,
-        'postAccountingEntry': postAccountingEntry,
-        'rows': rows,
-      });
+      await apiClient.postJson('/api/v1/onboarding/subledgers', payload);
       await Future.wait([loadInvoicingAndCustomers(), loadPurchases(), loadAccounting(), loadOnboardingMetadata()]);
       dataRefreshNotifier.notify(RefreshDomain.invoices);
       dataRefreshNotifier.notify(RefreshDomain.accounting);
@@ -3902,12 +5851,95 @@ class ApexStore extends ChangeNotifier {
     bool postAccountingEntry = true,
     required List<Map<String, dynamic>> rows,
   }) async {
+    final compId = authService.currentCompany?.id ?? '';
+    final payload = {
+      'cutOffDate': cutOffDate,
+      'postAccountingEntry': postAccountingEntry,
+      'rows': rows,
+    };
+
+    if (LocalDatabase.isInitialized && compId.isNotEmpty) {
+      final batchId = _nextOutboxUuid();
+      final createdIds = <String>[];
+      double totalVal = 0.0;
+      final savedProds = <ProductModel>[];
+
+      for (final r in rows) {
+        final sku = r['sku']?.toString() ?? '';
+        final name = r['name']?.toString() ?? '';
+        if (sku.isEmpty || name.isEmpty) continue;
+        final qty = ((r['quantity'] as num?)?.toDouble() ?? 0.0).round();
+        final cost = _roundBhd((r['purchaseCost'] as num?)?.toDouble() ?? 0.0);
+        final sell = _roundBhd((r['sellingPrice'] as num?)?.toDouble() ?? 0.0);
+        final existingIdx = products.indexWhere((p) => p.sku.toLowerCase() == sku.toLowerCase());
+        final prodId = existingIdx >= 0 ? products[existingIdx].id : _nextOutboxUuid();
+        final prod = ProductModel(
+          id: prodId,
+          name: name,
+          sku: sku,
+          barcode: r['barcode']?.toString() ?? '',
+          category: r['categoryName']?.toString() ?? 'General',
+          unit: r['unit']?.toString() ?? 'pcs',
+          purchaseCost: cost,
+          sellingPrice: sell,
+          stockQuantity: qty,
+          reorderThreshold: ((r['reorderThreshold'] as num?)?.toDouble() ?? 5.0).round(),
+          taxRate: (r['taxRate'] as num?)?.toDouble() ?? 0.10,
+        );
+        if (existingIdx >= 0) {
+          products[existingIdx] = prod;
+        } else {
+          products.add(prod);
+          createdIds.add(prodId);
+        }
+        savedProds.add(prod);
+        totalVal = _roundBhd(totalVal + _roundBhd(qty * cost));
+      }
+
+      if (savedProds.isNotEmpty) {
+        await LocalRepository.saveProducts(savedProds, compId);
+      }
+      if (postAccountingEntry && totalVal > 0) {
+        await _applyLocalJournalPosting(
+          companyId: compId,
+          description: 'Month-1 Opening Inventory (${totalVal.toStringAsFixed(3)} BHD)',
+          sourceTransaction: 'OPENING_BALANCE',
+          date: DateTime.tryParse(cutOffDate) ?? DateTime.now(),
+          lines: [
+            (accountCode: '1200', debit: totalVal, credit: 0.0, lineDesc: 'Opening inventory valuation'),
+            (accountCode: '3090', debit: 0.0, credit: totalVal, lineDesc: 'Opening Balance Equity'),
+          ],
+        );
+      }
+
+      final batch = ImportBatchModel(
+        id: batchId,
+        batchType: 'INVENTORY',
+        cutOffDate: cutOffDate,
+        summary: 'Opening Inventory (${rows.length} SKUs, ${totalVal.toStringAsFixed(3)} BHD)',
+        createdIds: createdIds,
+      );
+      importBatches.insert(0, batch);
+      await Future.wait([
+        LocalRepository.saveImportBatches([batch], compId),
+        OutboxRepository.enqueue(
+          id: _nextOutboxUuid(),
+          companyId: compId,
+          entityType: 'ONBOARDING_INVENTORY',
+          action: 'CREATE',
+          entityId: batchId,
+          payload: payload,
+        ),
+      ]);
+      dataRefreshNotifier.notify(RefreshDomain.inventory);
+      dataRefreshNotifier.notify(RefreshDomain.accounting);
+      notifyListeners();
+      unawaited(syncEngine.refreshPendingCount());
+      return (success: true, message: 'Imported ${rows.length} opening inventory item(s) locally.');
+    }
+
     try {
-      await apiClient.postJson('/api/v1/onboarding/inventory', {
-        'cutOffDate': cutOffDate,
-        'postAccountingEntry': postAccountingEntry,
-        'rows': rows,
-      });
+      await apiClient.postJson('/api/v1/onboarding/inventory', payload);
       await Future.wait([loadProductsAndInventory(), loadAccounting(), loadOnboardingMetadata()]);
       dataRefreshNotifier.notify(RefreshDomain.inventory);
       dataRefreshNotifier.notify(RefreshDomain.accounting);
@@ -3921,11 +5953,102 @@ class ApexStore extends ChangeNotifier {
     required String cutOffDate,
     required List<Map<String, dynamic>> rows,
   }) async {
+    final compId = authService.currentCompany?.id ?? '';
+    final payload = {'cutOffDate': cutOffDate, 'rows': rows};
+
+    if (LocalDatabase.isInitialized && compId.isNotEmpty) {
+      final batchId = _nextOutboxUuid();
+      final createdIds = <String>[];
+      double totalBhd = 0.0;
+
+      for (final r in rows) {
+        final amt = _roundBhd((r['amount'] as num?)?.toDouble() ?? 0.0);
+        final vat = _roundBhd((r['taxAmount'] as num?)?.toDouble() ?? 0.0);
+        final tot = _roundBhd(amt + vat);
+        final catName = r['targetCategoryName']?.toString() ?? 'Other';
+        final accCode = r['accountCode']?.toString() ?? '6090';
+        final method = r['paymentMethod']?.toString() ?? 'BANK_TRANSFER';
+        final desc = r['description']?.toString() ?? 'Imported Expense';
+        final expDate = DateTime.tryParse(r['expenseDate']?.toString() ?? '') ?? DateTime.now();
+
+        final expId = _nextOutboxUuid();
+        final exp = ExpenseModel(
+          id: expId,
+          expenseCode: 'EXP-LOC-${(expenses.length + 1).toString().padLeft(4, '0')}',
+          category: catName,
+          description: desc,
+          amount: amt,
+          taxAmount: vat,
+          paymentSource: method,
+          date: expDate,
+          loggedBy: authService.currentUser?.fullName ?? 'Owner',
+        );
+        expenses.insert(0, exp);
+        createdIds.add(expId);
+        totalBhd = _roundBhd(totalBhd + tot);
+
+        await LocalRepository.saveExpense(exp, compId);
+        await _applyLocalJournalPosting(
+          companyId: compId,
+          description: 'Imported Expense: $catName - $desc',
+          sourceTransaction: 'EXPENSE',
+          date: expDate,
+          lines: [
+            (accountCode: accCode, debit: amt, credit: 0.0, lineDesc: desc),
+            if (vat > 0) (accountCode: '2110', debit: vat, credit: 0.0, lineDesc: 'VAT input'),
+            (accountCode: method == 'CASH' ? '1010' : '1020', debit: 0.0, credit: tot, lineDesc: method),
+          ],
+        );
+
+        final kw = r['saveRuleKeyword']?.toString().trim() ?? '';
+        if (kw.length >= 2) {
+          final rule = CategorizationRuleModel(
+            id: _nextOutboxUuid(),
+            keyword: kw,
+            accountCode: accCode,
+            accountName: catName,
+            categoryName: catName,
+            vatRate: vat > 0 ? 0.10 : 0.0,
+          );
+          categorizationRules = [
+            rule,
+            ...categorizationRules.where((existing) => existing.keyword.toLowerCase() != kw.toLowerCase()),
+          ];
+        }
+      }
+
+      if (categorizationRules.isNotEmpty) {
+        await LocalRepository.saveCategorizationRules(categorizationRules, compId);
+      }
+
+      final batch = ImportBatchModel(
+        id: batchId,
+        batchType: 'EXPENSES',
+        cutOffDate: cutOffDate,
+        summary: 'Categorized Expenses (${createdIds.length} rows, ${totalBhd.toStringAsFixed(3)} BHD)',
+        createdIds: createdIds,
+      );
+      importBatches.insert(0, batch);
+      await Future.wait([
+        LocalRepository.saveImportBatches([batch], compId),
+        OutboxRepository.enqueue(
+          id: _nextOutboxUuid(),
+          companyId: compId,
+          entityType: 'ONBOARDING_EXPENSES',
+          action: 'CREATE',
+          entityId: batchId,
+          payload: payload,
+        ),
+      ]);
+      dataRefreshNotifier.notify(RefreshDomain.expenses);
+      dataRefreshNotifier.notify(RefreshDomain.accounting);
+      notifyListeners();
+      unawaited(syncEngine.refreshPendingCount());
+      return (success: true, message: 'Normalized & saved ${rows.length} expense row(s) locally.');
+    }
+
     try {
-      await apiClient.postJson('/api/v1/onboarding/expenses', {
-        'cutOffDate': cutOffDate,
-        'rows': rows,
-      });
+      await apiClient.postJson('/api/v1/onboarding/expenses', payload);
       await Future.wait([loadExpenses(), loadAccounting(), loadOnboardingMetadata()]);
       dataRefreshNotifier.notify(RefreshDomain.expenses);
       dataRefreshNotifier.notify(RefreshDomain.accounting);
@@ -3936,6 +6059,44 @@ class ApexStore extends ChangeNotifier {
   }
 
   Future<({bool success, String message})> rollbackImportBatch(String batchId) async {
+    final compId = authService.currentCompany?.id ?? '';
+    if (LocalDatabase.isInitialized && compId.isNotEmpty) {
+      final idx = importBatches.indexWhere((b) => b.id == batchId);
+      if (idx >= 0) {
+        final b = importBatches[idx];
+        importBatches[idx] = ImportBatchModel(
+          id: b.id,
+          batchType: b.batchType,
+          cutOffDate: b.cutOffDate,
+          summary: b.summary,
+          status: 'ROLLED_BACK',
+          createdIds: b.createdIds,
+          createdAt: b.createdAt,
+        );
+        if (b.batchType == 'EXPENSES' && b.createdIds.isNotEmpty) {
+          for (final expId in b.createdIds) {
+            expenses.removeWhere((e) => e.id == expId);
+            await LocalRepository.deleteExpenseById(expId, compId);
+          }
+        }
+        await Future.wait([
+          LocalRepository.saveImportBatches([importBatches[idx]], compId),
+          OutboxRepository.enqueue(
+            id: _nextOutboxUuid(),
+            companyId: compId,
+            entityType: 'ONBOARDING_BATCH_ROLLBACK',
+            action: 'DELETE',
+            entityId: batchId,
+            payload: {},
+          ),
+        ]);
+        dataRefreshNotifier.notify(RefreshDomain.accounting);
+        notifyListeners();
+        unawaited(syncEngine.refreshPendingCount());
+        return (success: true, message: 'Import batch marked rolled back locally (syncs reversal).');
+      }
+    }
+
     try {
       await apiClient.postJson('/api/v1/onboarding/batches/$batchId/rollback', {});
       await Future.wait([refreshAll(), loadOnboardingMetadata()]);
@@ -3961,18 +6122,143 @@ class ApexStore extends ChangeNotifier {
     bool createExpenseRecord = true,
     String? saveRuleKeyword,
   }) async {
+    final compId = authService.currentCompany?.id ?? '';
+    final payload = {
+      'reconciliationId': reconciliationId,
+      'lineId': lineId,
+      'accountCode': accountCode,
+      if (categoryName != null && categoryName.trim().isNotEmpty) 'categoryName': categoryName.trim(),
+      if (description != null && description.trim().isNotEmpty) 'description': description.trim(),
+      'hasVat': hasVat,
+      'createExpenseRecord': createExpenseRecord,
+      if (saveRuleKeyword != null && saveRuleKeyword.trim().length >= 2)
+        'saveRuleKeyword': saveRuleKeyword.trim(),
+    };
+
+    if (LocalDatabase.isInitialized && compId.isNotEmpty) {
+      final recIdx = bankReconciliations.indexWhere((r) => r.id == reconciliationId);
+      if (recIdx >= 0) {
+        final rec = bankReconciliations[recIdx];
+        final line = rec.lines.where((l) => l.id == lineId).firstOrNull;
+        if (line != null && !line.isMatched) {
+          final absAmt = _roundBhd(line.amount.abs());
+          final isOutflow = line.amount < 0;
+          final netAmt = hasVat ? _roundBhd(absAmt / 1.1) : absAmt;
+          final vatAmt = _roundBhd(absAmt - netAmt);
+          final txDesc = (description != null && description.trim().isNotEmpty)
+              ? description.trim()
+              : (line.description ?? line.reference ?? 'Bank feed transaction');
+          final bankCode = rec.bankAccountCode;
+
+          await _applyLocalJournalPosting(
+            companyId: compId,
+            description: 'Bank Feed Post & Match: $txDesc',
+            sourceTransaction: isOutflow ? 'EXPENSE' : 'BANK_FEED',
+            date: line.transactionDate,
+            lines: isOutflow
+                ? [
+                    (accountCode: accountCode, debit: netAmt, credit: 0.0, lineDesc: txDesc),
+                    if (vatAmt > 0) (accountCode: '2110', debit: vatAmt, credit: 0.0, lineDesc: 'VAT 10%'),
+                    (accountCode: bankCode, debit: 0.0, credit: absAmt, lineDesc: 'Bank outflow'),
+                  ]
+                : [
+                    (accountCode: bankCode, debit: absAmt, credit: 0.0, lineDesc: 'Bank inflow'),
+                    (accountCode: accountCode, debit: 0.0, credit: netAmt, lineDesc: txDesc),
+                    if (vatAmt > 0) (accountCode: '2110', debit: 0.0, credit: vatAmt, lineDesc: 'Output VAT 10%'),
+                  ],
+          );
+
+          final postedJeNum = journalEntries.isNotEmpty ? journalEntries.first.referenceNumber : 'JE-LOC';
+          if (isOutflow && createExpenseRecord) {
+            final exp = ExpenseModel(
+              id: _nextOutboxUuid(),
+              expenseCode: 'EXP-BF-${(expenses.length + 1).toString().padLeft(4, '0')}',
+              category: categoryName?.trim().isNotEmpty == true ? categoryName!.trim() : 'Bank Feed Expense',
+              description: txDesc,
+              amount: netAmt,
+              taxAmount: vatAmt,
+              paymentSource: 'BANK_TRANSFER',
+              date: line.transactionDate,
+              loggedBy: authService.currentUser?.fullName ?? 'Owner',
+            );
+            expenses.insert(0, exp);
+            await LocalRepository.saveExpense(exp, compId);
+          }
+
+          if (saveRuleKeyword != null && saveRuleKeyword.trim().length >= 2) {
+            final kw = saveRuleKeyword.trim();
+            final rule = CategorizationRuleModel(
+              id: _nextOutboxUuid(),
+              keyword: kw,
+              accountCode: accountCode,
+              accountName: categoryName?.trim() ?? accountCode,
+              categoryName: categoryName?.trim() ?? accountCode,
+              vatRate: hasVat ? 0.10 : 0.0,
+            );
+            categorizationRules = [
+              rule,
+              ...categorizationRules.where((r) => r.keyword.toLowerCase() != kw.toLowerCase()),
+            ];
+            await LocalRepository.saveCategorizationRules(categorizationRules, compId);
+          }
+
+          final updatedLines = rec.lines
+              .map((l) => l.id == lineId
+                  ? BankReconciliationLineModel(
+                      id: l.id,
+                      journalLineId: '${journalEntries.first.id}#0',
+                      matchedEntryNumber: postedJeNum,
+                      transactionDate: l.transactionDate,
+                      reference: l.reference,
+                      description: l.description,
+                      amount: l.amount,
+                      isMatched: true,
+                    )
+                  : l)
+              .toList();
+          final recomputed = _recalculateLocalReconciliation(BankReconciliationModel(
+            id: rec.id,
+            reconciliationNumber: rec.reconciliationNumber,
+            bankAccountId: rec.bankAccountId,
+            bankAccountCode: rec.bankAccountCode,
+            bankAccountName: rec.bankAccountName,
+            statementDate: rec.statementDate,
+            statementBalance: rec.statementBalance,
+            ledgerBalance: rec.ledgerBalance,
+            clearedBalance: rec.clearedBalance,
+            difference: rec.difference,
+            notes: rec.notes,
+            status: rec.status,
+            lines: updatedLines,
+            createdAt: rec.createdAt,
+          ));
+          bankReconciliations[recIdx] = recomputed;
+          await Future.wait([
+            LocalRepository.saveBankReconciliations([recomputed], compId),
+            OutboxRepository.enqueue(
+              id: _nextOutboxUuid(),
+              companyId: compId,
+              entityType: 'BANK_RECONCILIATION_POST_MATCH',
+              action: 'CREATE',
+              entityId: lineId,
+              payload: payload,
+            ),
+          ]);
+          dataRefreshNotifier.notify(RefreshDomain.accounting);
+          notifyListeners();
+          unawaited(syncEngine.refreshPendingCount());
+          return (
+            success: true,
+            message: 'Posted journal & matched bank line locally.',
+            reconciliation: recomputed,
+            unmatchedBookLines: _buildUnmatchedBookLinesLocal(recomputed),
+          );
+        }
+      }
+    }
+
     try {
-      final res = await apiClient.postJson('/api/v1/onboarding/bank-feed/post-and-match', {
-        'reconciliationId': reconciliationId,
-        'lineId': lineId,
-        'accountCode': accountCode,
-        if (categoryName != null && categoryName.trim().isNotEmpty) 'categoryName': categoryName.trim(),
-        if (description != null && description.trim().isNotEmpty) 'description': description.trim(),
-        'hasVat': hasVat,
-        'createExpenseRecord': createExpenseRecord,
-        if (saveRuleKeyword != null && saveRuleKeyword.trim().length >= 2)
-          'saveRuleKeyword': saveRuleKeyword.trim(),
-      });
+      final res = await apiClient.postJson('/api/v1/onboarding/bank-feed/post-and-match', payload);
       final parsed = _parseReconciliationDetailPayload(res);
       await Future.wait([loadAccounting(), loadExpenses(), loadOnboardingMetadata()]);
       dataRefreshNotifier.notify(RefreshDomain.accounting);

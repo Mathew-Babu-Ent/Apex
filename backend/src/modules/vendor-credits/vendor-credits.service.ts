@@ -48,7 +48,12 @@ export class VendorCreditsService {
    * Posts balanced GL (`Dr 2010 Accounts Payable`, `Cr 1300/5010/6xxx Cost/Inventory`, `Cr 2110 VAT Input`),
    * optionally decrements returned inventory stock (`PURCHASE_RETURN`), and applies credit against an open bill.
    */
-  static async createVendorCredit(companyId: string, userId: string, input: CreateVendorCreditInput) {
+  static async createVendorCredit(
+    companyId: string,
+    userId: string,
+    input: CreateVendorCreditInput,
+    overrideId?: string
+  ) {
     // Verify linked product IDs belong to this company
     const itemProductIds = Array.from(
       new Set(input.items.map((i) => i.productId).filter((id): id is string => Boolean(id)))
@@ -247,6 +252,7 @@ export class VendorCreditsService {
 
       const vendorCredit = await tx.vendorCredit.create({
         data: {
+          ...(overrideId ? { id: overrideId } : {}),
           companyId,
           creditNumber,
           billId: linkedBill?.id ?? null,

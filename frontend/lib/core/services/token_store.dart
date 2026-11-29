@@ -46,6 +46,9 @@ abstract class TokenStore {
   Future<void> saveOnboardingManualSteps(List<String> steps);
   Future<List<String>> readOnboardingManualSteps();
 
+  Future<void> saveSyncIntervalMinutes(int minutes);
+  Future<int> readSyncIntervalMinutes();
+
   Future<void> clearAuth();
 }
 
@@ -66,6 +69,7 @@ class SecureTokenStore implements TokenStore {
   static const _kOnboardingDismissed = 'apex_onboarding_dismissed';
   static const _kOnboardingCompleted = 'apex_onboarding_completed';
   static const _kOnboardingManualSteps = 'apex_onboarding_manual_steps';
+  static const _kSyncIntervalMinutes = 'apex_sync_interval_minutes';
 
   final FlutterSecureStorage _storage;
 
@@ -241,6 +245,21 @@ class SecureTokenStore implements TokenStore {
   }
 
   @override
+  Future<void> saveSyncIntervalMinutes(int minutes) async {
+    await _storage.write(key: _kSyncIntervalMinutes, value: minutes.toString());
+  }
+
+  @override
+  Future<int> readSyncIntervalMinutes() async {
+    final val = await _storage.read(key: _kSyncIntervalMinutes);
+    final parsed = int.tryParse(val ?? '');
+    if (parsed != null && [0, 5, 10, 15, 30].contains(parsed)) {
+      return parsed;
+    }
+    return 5;
+  }
+
+  @override
   Future<void> clearAuth() async {
     await _storage.delete(key: _kToken);
     await _storage.delete(key: _kSession);
@@ -263,6 +282,7 @@ class MemoryTokenStore implements TokenStore {
   bool _onboardingDismissed = false;
   bool _onboardingCompleted = false;
   List<String> _onboardingManualSteps = [];
+  int _syncIntervalMinutes = 5;
 
   @override
   Future<void> saveToken(String? token) async => _token = token;
@@ -347,6 +367,12 @@ class MemoryTokenStore implements TokenStore {
 
   @override
   Future<List<String>> readOnboardingManualSteps() async => List.from(_onboardingManualSteps);
+
+  @override
+  Future<void> saveSyncIntervalMinutes(int minutes) async => _syncIntervalMinutes = minutes;
+
+  @override
+  Future<int> readSyncIntervalMinutes() async => _syncIntervalMinutes;
 
   @override
   Future<void> clearAuth() async {

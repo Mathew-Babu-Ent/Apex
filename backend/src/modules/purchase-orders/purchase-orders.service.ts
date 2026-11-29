@@ -110,7 +110,12 @@ export class PurchaseOrdersService {
   /**
    * Create a non-posting Purchase Order (no GL or stock impact until converted to Purchase Bill).
    */
-  static async createPurchaseOrder(companyId: string, userId: string, input: CreatePurchaseOrderInput) {
+  static async createPurchaseOrder(
+    companyId: string,
+    userId: string,
+    input: CreatePurchaseOrderInput,
+    overrideId?: string
+  ) {
     const computed = PurchaseOrdersService.computeLines(input.items);
 
     return rawPrisma.$transaction(async (tx) => {
@@ -128,6 +133,7 @@ export class PurchaseOrdersService {
 
       const purchaseOrder = await tx.purchaseOrder.create({
         data: {
+          ...(overrideId ? { id: overrideId } : {}),
           companyId,
           poNumber,
           supplierId: input.supplierId,

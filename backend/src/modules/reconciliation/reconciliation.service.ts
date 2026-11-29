@@ -146,6 +146,7 @@ export class ReconciliationService {
           throw new BadRequestError(`Statement line ${idx + 1}: invalid date "${l.transactionDate}".`);
         }
         return {
+          ...(l.id ? { id: l.id } : {}),
           transactionDate: new Date(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate())),
           reference: l.reference?.trim() || null,
           description: l.description?.trim() || null,
@@ -300,7 +301,12 @@ export class ReconciliationService {
    * Starts a new reconciliation session, snapshots Bank GL balance (`1020` by default),
    * optionally parses CSV/OFX statement lines, and runs 1-to-1 deterministic auto-matching.
    */
-  static async createReconciliation(companyId: string, userId: string, input: CreateReconciliationInput) {
+  static async createReconciliation(
+    companyId: string,
+    userId: string,
+    input: CreateReconciliationInput,
+    overrideId?: string
+  ) {
     const bankAccount = input.bankAccountId
       ? await assertTenantOwned(
           rawPrisma.account.findFirst({ where: { id: input.bankAccountId, companyId } }),
@@ -343,6 +349,7 @@ export class ReconciliationService {
 
       const rec = await tx.bankReconciliation.create({
         data: {
+          ...(overrideId ? { id: overrideId } : {}),
           companyId,
           bankAccountId: bankAccount.id,
           reconciliationNumber,
@@ -358,6 +365,7 @@ export class ReconciliationService {
             parsedLines.length > 0
               ? {
                   create: parsedLines.map((l) => ({
+                    ...(l.id ? { id: l.id } : {}),
                     transactionDate: l.transactionDate,
                     reference: l.reference,
                     description: l.description,
@@ -431,6 +439,7 @@ export class ReconciliationService {
     await rawPrisma.$transaction(async (tx) => {
       await tx.bankReconciliationLine.createMany({
         data: parsedLines.map((l) => ({
+          ...(l.id ? { id: l.id } : {}),
           reconciliationId: rec.id,
           transactionDate: l.transactionDate,
           reference: l.reference,

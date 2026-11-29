@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { MAX_STATEMENT_LINES } from './statement-parser.js';
 
 export const statementLineInputSchema = z.object({
+  id: z.string().uuid().optional(),
   transactionDate: z.string().min(1, 'Transaction date is required.'),
   reference: z.string().max(120).optional().nullable(),
   description: z.string().max(255).optional().nullable(),

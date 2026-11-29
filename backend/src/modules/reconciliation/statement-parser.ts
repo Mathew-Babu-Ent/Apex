@@ -5,6 +5,7 @@ import { BHDDecimal } from '../../core/math/decimal.util.js';
 export const MAX_STATEMENT_LINES = 1000;
 
 export interface ParsedStatementLine {
+  id?: string;
   transactionDate: Date;
   reference: string | null;
   description: string | null;

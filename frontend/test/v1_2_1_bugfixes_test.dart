@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'package:frontend/core/config/app_config.dart';
 import 'package:frontend/core/models/apex_models.dart';
@@ -13,6 +14,8 @@ import 'package:frontend/core/services/auth_service.dart';
 import 'package:frontend/core/services/hardware_service.dart';
 import 'package:frontend/core/services/token_store.dart';
 import 'package:frontend/core/services/update_service.dart';
+import 'package:frontend/core/config/platform_helper.dart';
+import 'package:frontend/core/database/local_database.dart';
 import 'package:frontend/core/sync/sync_engine.dart';
 import 'package:frontend/core/utils/bahrain_bank_presets.dart';
 import 'package:frontend/core/utils/statement_pdf_helper.dart';
@@ -234,5 +237,102 @@ void main() {
     expect(soa['totalPaid'], 40.0);
     expect(store.suggestRuleForDescription('POS DEBIT BATELCO MANAMA')?.accountCode, '6040');
     expect(store.suggestRuleForDescription('UNKNOWN VENDOR'), isNull);
+  });
+
+  test('SyncEngine defaults to 5-min batch schedule, persists interval preference & supports off-thread helper', () async {
+    final mockClient = MockClient((_) async => http.Response('{}', 200));
+    final apiClient = ApiClient(baseUrl: 'http://localhost:3000', httpClient: mockClient);
+    final engine = SyncEngine(apiClient: apiClient);
+    expect(engine.syncIntervalMinutes, 5);
+
+    engine.setSyncIntervalMinutes(10);
+    expect(engine.syncIntervalMinutes, 10);
+
+    engine.setSyncIntervalMinutes(0); // Manual Only
+    expect(engine.syncIntervalMinutes, 0);
+
+    final tokenStore = MemoryTokenStore();
+    expect(await tokenStore.readSyncIntervalMinutes(), 5);
+    await tokenStore.saveSyncIntervalMinutes(15);
+    expect(await tokenStore.readSyncIntervalMinutes(), 15);
+
+    final computed = await PlatformHelper.runOffMainThread(() => 21 * 2);
+    expect(computed, 42);
+    engine.dispose();
+  });
+
+  test('ApexStore creates CreditNotes, Estimates, and BankReconciliations offline in local SQLite', () async {
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+    final db = await LocalDatabase.init(inMemoryPath: inMemoryDatabasePath);
+    expect(db.isOpen, isTrue);
+
+    final mockClient = MockClient((_) async => http.Response('{"error":"offline"}', 503));
+    final apiClient = ApiClient(baseUrl: 'http://localhost:3000', httpClient: mockClient);
+    final tokenStore = MemoryTokenStore();
+    await tokenStore.saveToken('jwt.offline.test');
+    await tokenStore.saveSessionJson(jsonEncode({
+      'user': {'id': 'u1', 'email': 'owner@apex.bh', 'fullName': 'Owner', 'tosAcceptedVersion': '1.2.1'},
+      'company': {'id': 'comp-offline-1', 'name': 'Offline Co', 'currency': 'BHD'},
+      'roles': ['Owner'],
+      'permissions': ['accounting.accounts.view', 'invoicing.create', 'accounting.journal.post'],
+    }));
+    final authService = AuthService(apiClient: apiClient, tokenStore: tokenStore);
+    await authService.initialize();
+    final store = ApexStore(
+      apiClient: apiClient,
+      authService: authService,
+      updateService: UpdateService(apiClient: apiClient, tokenStore: tokenStore),
+      syncEngine: SyncEngine(apiClient: apiClient),
+    );
+    store.chartOfAccounts = [
+      AccountModel(id: 'a-1020', code: '1020', name: 'Bank', category: 'Asset', normalBalance: 'Debit', currentBalance: 500.0),
+      AccountModel(id: 'a-1200', code: '1200', name: 'Accounts Receivable', category: 'Asset', normalBalance: 'Debit', currentBalance: 0.0),
+      AccountModel(id: 'a-4010', code: '4010', name: 'Sales Revenue', category: 'Revenue', normalBalance: 'Credit', currentBalance: 0.0),
+      AccountModel(id: 'a-2100', code: '2100', name: 'VAT Output', category: 'Liability', normalBalance: 'Credit', currentBalance: 0.0),
+      AccountModel(id: 'a-6030', code: '6030', name: 'EWA Utilities', category: 'Expense', normalBalance: 'Debit', currentBalance: 0.0),
+      AccountModel(id: 'a-2110', code: '2110', name: 'VAT Input', category: 'Liability', normalBalance: 'Credit', currentBalance: 0.0),
+    ];
+
+    final estRes = await store.createEstimate({
+      'expiryDate': '2026-12-31',
+      'items': [
+        {'description': 'Consulting Retainer', 'quantity': 2, 'unitPrice': 50.0, 'taxRate': 0.10},
+      ],
+    });
+    expect(estRes.success, isTrue);
+    expect(store.estimates.length, 1);
+    expect(store.estimates.first.totalAmount, closeTo(110.0, 0.001));
+
+    final cnRes = await store.createCreditNote({
+      'items': [
+        {'description': 'Service adjustment', 'quantity': 1, 'unitPrice': 20.0, 'taxRate': 0.10},
+      ],
+    });
+    expect(cnRes.success, isTrue);
+    expect(store.creditNotes.length, 1);
+
+    final recRes = await store.createBankReconciliation({
+      'bankAccountId': 'a-1020',
+      'statementDate': '2026-11-29',
+      'statementBalance': 450.0,
+      'rawStatement': 'Date,Reference,Description,Amount\n2026-11-28,REF-1,EWA BILL,-50.000',
+    });
+    expect(recRes.success, isTrue);
+    expect(recRes.reconciliation, isNotNull);
+    expect(recRes.reconciliation!.lines.length, 1);
+
+    final pmRes = await store.postBankLineAndMatch(
+      reconciliationId: recRes.reconciliation!.id,
+      lineId: recRes.reconciliation!.lines.first.id,
+      accountCode: '6030',
+      hasVat: true,
+      saveRuleKeyword: 'EWA',
+    );
+    expect(pmRes.success, isTrue);
+    expect(pmRes.reconciliation!.matchedLines, 1);
+    expect(store.suggestRuleForDescription('EWA BILL')?.accountCode, '6030');
+
+    await LocalDatabase.close();
   });
 }

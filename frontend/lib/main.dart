@@ -88,6 +88,8 @@ class _ApexAppState extends State<ApexApp> {
       _authService.initialize(),
       _updateService.initialize(),
     ]);
+    final savedInterval = await _tokenStore.readSyncIntervalMinutes();
+    _apexStore.syncEngine.setSyncIntervalMinutes(savedInterval);
     if (_authService.isAuthenticated) {
       _apexStore.syncEngine.start();
       await _syncWorkspaceIfNeeded();

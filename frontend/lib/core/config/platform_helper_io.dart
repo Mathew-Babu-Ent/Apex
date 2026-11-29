@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:path_provider/path_provider.dart';
@@ -379,5 +380,10 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
       mode: ProcessStartMode.detached,
     );
     exit(0);
+  }
+
+  /// Executes heavy serialization or pull-response model decoding on a dedicated OS thread via `Isolate.run`.
+  static Future<T> runOffMainThread<T>(T Function() computation) {
+    return Isolate.run(computation);
   }
 }

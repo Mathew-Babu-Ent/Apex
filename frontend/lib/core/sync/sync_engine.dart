@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import '../config/platform_helper.dart';
 import '../database/local_database.dart';
 import '../database/local_repository.dart';
 import '../database/outbox_repository.dart';
@@ -10,8 +11,74 @@ import '../network/api_client.dart';
 
 enum SyncStatus { idle, syncing, offline, error }
 
+typedef _ParsedPullData = ({
+  String companyId,
+  List<AccountModel> accounts,
+  List<JournalEntryModel> journals,
+  List<ExpenseModel> expenses,
+  List<ExpenseCategoryModel> expenseCategories,
+  List<RecurringExpenseModel> recurringExpenses,
+  List<MemberModel> members,
+  List<RoleModel> roles,
+  List<ActivityLogModel> activityLogs,
+});
+
+_ParsedPullData _parsePullModelsOffThread(Map<String, dynamic> response, String fallbackCompanyId) {
+  String cid = fallbackCompanyId;
+
+  List<AccountModel> accounts = const [];
+  if (response['accounts'] is List) {
+    final raw = (response['accounts'] as List).whereType<Map<String, dynamic>>().toList();
+    if (raw.isNotEmpty && cid.isEmpty) cid = raw.first['companyId']?.toString() ?? '';
+    accounts = raw.map(AccountModel.fromJson).toList();
+  }
+
+  List<JournalEntryModel> journals = const [];
+  if (response['journalEntries'] is List) {
+    final raw = (response['journalEntries'] as List).whereType<Map<String, dynamic>>().toList();
+    if (raw.isNotEmpty && cid.isEmpty) cid = raw.first['companyId']?.toString() ?? '';
+    journals = raw.map(JournalEntryModel.fromJson).toList();
+  }
+
+  List<ExpenseModel> expenses = const [];
+  if (response['expenses'] is List) {
+    final raw = (response['expenses'] as List).whereType<Map<String, dynamic>>().toList();
+    if (raw.isNotEmpty && cid.isEmpty) cid = raw.first['companyId']?.toString() ?? '';
+    expenses = raw.map(ExpenseModel.fromJson).toList();
+  }
+
+  final expCats = response['expenseCategories'] is List
+      ? (response['expenseCategories'] as List).whereType<Map<String, dynamic>>().map(ExpenseCategoryModel.fromJson).toList()
+      : const <ExpenseCategoryModel>[];
+  final recExps = response['recurringExpenses'] is List
+      ? (response['recurringExpenses'] as List).whereType<Map<String, dynamic>>().map(RecurringExpenseModel.fromJson).toList()
+      : const <RecurringExpenseModel>[];
+  final members = response['members'] is List
+      ? (response['members'] as List).whereType<Map<String, dynamic>>().map(MemberModel.fromJson).toList()
+      : const <MemberModel>[];
+  final roles = response['roles'] is List
+      ? (response['roles'] as List).whereType<Map<String, dynamic>>().map(RoleModel.fromJson).toList()
+      : const <RoleModel>[];
+  final logs = response['activityLogs'] is List
+      ? (response['activityLogs'] as List).whereType<Map<String, dynamic>>().map(ActivityLogModel.fromJson).toList()
+      : const <ActivityLogModel>[];
+
+  return (
+    companyId: cid,
+    accounts: accounts,
+    journals: journals,
+    expenses: expenses,
+    expenseCategories: expCats,
+    recurringExpenses: recExps,
+    members: members,
+    roles: roles,
+    activityLogs: logs,
+  );
+}
+
 /// Background Synchronization Engine for Apex v1.2.1 Offline-First Architecture.
-/// Manages asynchronous 2-way syncing between local SQLite and cloud PostgreSQL.
+/// Flushes `sync_outbox` in scheduled batches (default: every 5 minutes) and offloads
+/// heavy pull JSON parsing onto a background OS thread (`Isolate.run`) so UI/POS never stutters.
 class SyncEngine extends ChangeNotifier {
   final ApiClient apiClient;
   VoidCallback? onPullCompleted;
@@ -19,6 +86,7 @@ class SyncEngine extends ChangeNotifier {
   SyncStatus _status = SyncStatus.idle;
   bool _isOnline = true;
   int _pendingCount = 0;
+  int _syncIntervalMinutes = 5;
   DateTime? _lastSyncTime;
   String? _lastError;
   Timer? _syncTimer;
@@ -30,7 +98,9 @@ class SyncEngine extends ChangeNotifier {
     required this.apiClient,
     this.onPullCompleted,
     bool autoStart = false,
+    int syncIntervalMinutes = 5,
   }) {
+    _syncIntervalMinutes = [0, 5, 10, 15, 30].contains(syncIntervalMinutes) ? syncIntervalMinutes : 5;
     if (autoStart) {
       start();
     }
@@ -42,17 +112,34 @@ class SyncEngine extends ChangeNotifier {
     _initialSyncTimer?.cancel();
     _initConnectivityListener();
     _startPeriodicSync();
-    // Kick off non-blocking initial delta sync shortly after workspace opens.
-    _initialSyncTimer = Timer(const Duration(milliseconds: 800), () {
-      if (!_disposed && _syncTimer != null) unawaited(syncNow());
-    });
+    unawaited(refreshPendingCount());
   }
 
   SyncStatus get status => _status;
   bool get isOnline => _isOnline;
   int get pendingCount => _pendingCount;
+  int get syncIntervalMinutes => _syncIntervalMinutes;
   DateTime? get lastSyncTime => _lastSyncTime;
   String? get lastError => _lastError;
+
+  Future<void> refreshPendingCount() async {
+    if (!LocalDatabase.isInitialized) return;
+    final count = await OutboxRepository.getPendingCount();
+    if (count != _pendingCount) {
+      _pendingCount = count;
+      notifyListeners();
+    }
+  }
+
+  void setSyncIntervalMinutes(int minutes) {
+    final normalized = [0, 5, 10, 15, 30].contains(minutes) ? minutes : 5;
+    if (_syncIntervalMinutes == normalized) return;
+    _syncIntervalMinutes = normalized;
+    if (_syncTimer != null || normalized > 0) {
+      _startPeriodicSync();
+    }
+    notifyListeners();
+  }
 
   void _initConnectivityListener() {
     _connectivitySub = Connectivity().onConnectivityChanged.listen((results) {
@@ -60,8 +147,8 @@ class SyncEngine extends ChangeNotifier {
       if (online != _isOnline) {
         _isOnline = online;
         notifyListeners();
-        if (_isOnline) {
-          syncNow();
+        if (_isOnline && _syncIntervalMinutes > 0) {
+          unawaited(syncNow());
         }
       }
     });
@@ -69,11 +156,12 @@ class SyncEngine extends ChangeNotifier {
 
   void _startPeriodicSync() {
     _syncTimer?.cancel();
-    // Non-blocking periodic background synchronization every 2 minutes
-    _syncTimer = Timer.periodic(const Duration(minutes: 2), (_) => syncNow());
+    _syncTimer = null;
+    if (_syncIntervalMinutes <= 0) return; // 0 = Manual-only mode
+    _syncTimer = Timer.periodic(Duration(minutes: _syncIntervalMinutes), (_) => unawaited(syncNow()));
   }
 
-  /// Exposed for explicit incremental pulls before background module refreshes.
+  /// Exposed for explicit incremental pulls during manual cloud refresh.
   Future<void> pullNow() async {
     if (_status == SyncStatus.syncing || !LocalDatabase.isInitialized) return;
     try {
@@ -82,7 +170,7 @@ class SyncEngine extends ChangeNotifier {
     } catch (_) {}
   }
 
-  /// Triggers an immediate 2-way sync cycle.
+  /// Triggers a 2-way batch sync cycle on demand or on schedule.
   Future<void> syncNow() async {
     if (_status == SyncStatus.syncing) return;
     if (!LocalDatabase.isInitialized) return;
@@ -91,10 +179,10 @@ class SyncEngine extends ChangeNotifier {
       _status = SyncStatus.syncing;
       notifyListeners();
 
-      // 1. Push pending local mutations to cloud
+      // 1. Push pending local mutations in batched chunks
       await _pushMutations();
 
-      // 2. Pull incremental updates from cloud
+      // 2. Pull incremental updates from cloud (model decoding runs in background isolate)
       await _pullUpdates();
 
       // 3. Update pending count
@@ -110,30 +198,36 @@ class SyncEngine extends ChangeNotifier {
     }
   }
 
-  /// Pushes un-synchronized local outbox mutations to the cloud server.
+  /// Flushes all pending local outbox mutations in sequential 100-item batches (up to 5 batches/tick).
   Future<void> _pushMutations() async {
-    final pending = await OutboxRepository.getPendingMutations(limit: 50);
-    if (pending.isEmpty) return;
+    for (int pass = 0; pass < 5; pass++) {
+      final pending = await OutboxRepository.getPendingMutations(limit: 100);
+      if (pending.isEmpty) break;
 
-    final payload = {
-      'deviceId': 'desktop-client',
-      'mutations': pending.map((m) => m.toSyncPayload()).toList(),
-    };
+      final mutationsList = await PlatformHelper.runOffMainThread(
+        () => pending.map((m) => m.toSyncPayload()).toList(),
+      );
 
-    final response = await apiClient.postJson('/api/v1/sync/push', payload);
-    final processed = (response['processed'] as List?)?.whereType<String>().toList() ?? [];
-    final failed = (response['failed'] as List?)?.whereType<Map<String, dynamic>>().toList() ?? [];
+      final response = await apiClient.postJson('/api/v1/sync/push', {
+        'deviceId': 'desktop-client',
+        'mutations': mutationsList,
+      });
+      final processed = (response['processed'] as List?)?.whereType<String>().toList() ?? [];
+      final failed = (response['failed'] as List?)?.whereType<Map<String, dynamic>>().toList() ?? [];
 
-    if (processed.isNotEmpty) {
-      await OutboxRepository.markSynced(processed);
-    }
-
-    for (final f in failed) {
-      final id = f['id']?.toString();
-      final err = f['error']?.toString() ?? 'Sync failed';
-      if (id != null) {
-        await OutboxRepository.recordFailure(id, err);
+      if (processed.isNotEmpty) {
+        await OutboxRepository.markSynced(processed);
       }
+
+      for (final f in failed) {
+        final id = f['id']?.toString();
+        final err = f['error']?.toString() ?? 'Sync failed';
+        if (id != null) {
+          await OutboxRepository.recordFailure(id, err);
+        }
+      }
+
+      if (pending.length < 100 || processed.isEmpty) break;
     }
   }
 
@@ -256,89 +350,48 @@ class SyncEngine extends ChangeNotifier {
 
     await batch.commit(noResult: true);
 
-    // Ingest Accounts (Chart of Accounts with live balances, replacing placeholders)
-    if (response['accounts'] is List) {
-      final rawAccs = (response['accounts'] as List).whereType<Map<String, dynamic>>().toList();
-      if (rawAccs.isNotEmpty) {
-        final cid = rawAccs.first['companyId']?.toString() ?? detectedCompanyId;
-        if (cid.isNotEmpty) {
-          final parsed = rawAccs.map(AccountModel.fromJson).toList();
-          await LocalRepository.saveAccounts(parsed, cid);
-        }
-      }
-    }
+    // Decode & construct complex model graphs off the UI thread via Isolate.run
+    final parsed = await PlatformHelper.runOffMainThread(
+      () => _parsePullModelsOffThread(response, detectedCompanyId),
+    );
+    final resolvedCid = parsed.companyId;
 
-    // Ingest Journal Entries
-    if (response['journalEntries'] is List) {
-      final rawJournals = (response['journalEntries'] as List).whereType<Map<String, dynamic>>().toList();
-      if (rawJournals.isNotEmpty) {
-        final cid = rawJournals.first['companyId']?.toString() ?? detectedCompanyId;
-        if (cid.isNotEmpty) {
-          final parsed = rawJournals.map(JournalEntryModel.fromJson).toList();
-          await LocalRepository.saveJournalEntries(parsed, cid);
-        }
-      }
+    if (parsed.accounts.isNotEmpty && resolvedCid.isNotEmpty) {
+      await LocalRepository.saveAccounts(parsed.accounts, resolvedCid);
     }
-
-    // Ingest Expenses
-    if (response['expenses'] is List) {
-      final rawExps = (response['expenses'] as List).whereType<Map<String, dynamic>>().toList();
-      if (rawExps.isNotEmpty) {
-        final cid = rawExps.first['companyId']?.toString() ?? detectedCompanyId;
-        if (cid.isNotEmpty) {
-          final parsed = rawExps.map(ExpenseModel.fromJson).toList();
-          await LocalRepository.saveExpenses(parsed, cid);
-        }
-      }
+    if (parsed.journals.isNotEmpty && resolvedCid.isNotEmpty) {
+      await LocalRepository.saveJournalEntries(parsed.journals, resolvedCid);
+    }
+    if (parsed.expenses.isNotEmpty && resolvedCid.isNotEmpty) {
+      await LocalRepository.saveExpenses(parsed.expenses, resolvedCid);
     }
 
     // Ingest Sales
     if (response['sales'] is List) {
       final rawSales = (response['sales'] as List).whereType<Map<String, dynamic>>().toList();
       if (rawSales.isNotEmpty) {
-        final cid = rawSales.first['companyId']?.toString() ?? detectedCompanyId;
+        final cid = rawSales.first['companyId']?.toString() ?? resolvedCid;
         if (cid.isNotEmpty) {
           await LocalRepository.saveCloudSales(rawSales, cid);
         }
       }
     }
 
-    // Ingest Expense Categories, Recurring Expenses, Members, Roles & Activity Logs
-    if (detectedCompanyId.isNotEmpty) {
-      if (response['expenseCategories'] is List) {
-        final list = (response['expenseCategories'] as List)
-            .whereType<Map<String, dynamic>>()
-            .map(ExpenseCategoryModel.fromJson)
-            .toList();
-        await LocalRepository.saveExpenseCategories(list, detectedCompanyId);
+    if (resolvedCid.isNotEmpty) {
+      if (parsed.expenseCategories.isNotEmpty) {
+        await LocalRepository.saveExpenseCategories(parsed.expenseCategories, resolvedCid);
       }
-      if (response['recurringExpenses'] is List) {
-        final list = (response['recurringExpenses'] as List)
-            .whereType<Map<String, dynamic>>()
-            .map(RecurringExpenseModel.fromJson)
-            .toList();
-        await LocalRepository.saveRecurringExpenses(list, detectedCompanyId);
+      if (parsed.recurringExpenses.isNotEmpty) {
+        await LocalRepository.saveRecurringExpenses(parsed.recurringExpenses, resolvedCid);
       }
-      if (response['members'] is List) {
-        final list = (response['members'] as List)
-            .whereType<Map<String, dynamic>>()
-            .map(MemberModel.fromJson)
-            .toList();
-        await LocalRepository.saveMembers(list, detectedCompanyId);
+      if (parsed.members.isNotEmpty) {
+        await LocalRepository.saveMembers(parsed.members, resolvedCid);
       }
-      if (response['roles'] is List) {
-        final list = (response['roles'] as List)
-            .whereType<Map<String, dynamic>>()
-            .map(RoleModel.fromJson)
-            .toList();
-        await LocalRepository.saveRoles(list, detectedCompanyId);
+      if (parsed.roles.isNotEmpty) {
+        await LocalRepository.saveRoles(parsed.roles, resolvedCid);
       }
-      if (response['activityLogs'] is List) {
-        final list = (response['activityLogs'] as List)
-            .whereType<Map<String, dynamic>>()
-            .map(ActivityLogModel.fromJson)
-            .toList();
-        await LocalRepository.saveActivityLogs(list, detectedCompanyId);
+      if (parsed.activityLogs.isNotEmpty) {
+        await LocalRepository.saveActivityLogs(parsed.activityLogs, resolvedCid);
       }
     }
 
