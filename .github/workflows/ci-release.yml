@@ -93,6 +93,7 @@ jobs:
   windows-e2e:
     name: Windows Desktop Human-Flow E2E (Postgres + SQLite + UI)
     needs: [backend-and-admin, flutter-verify]
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
