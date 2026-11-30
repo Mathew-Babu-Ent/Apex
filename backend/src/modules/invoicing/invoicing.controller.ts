@@ -5,6 +5,7 @@ import {
   createInvoiceSchema,
   customerTabTransactionSchema,
   createCustomerSchema,
+  revertInvoicePaymentSchema,
   updateCustomerSchema,
   updateInvoiceSchema,
   updateInvoiceStatusSchema,
@@ -182,6 +183,34 @@ export const invoicingRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       const userId = request.tenantContext!.userId;
       const validated = cancelInvoiceSchema.parse(request.body || {});
       const result = await InvoicingService.cancelInvoice(companyId, userId, id, validated);
+      return reply.send({ invoice: result });
+    }
+  );
+
+  // 4d. Revert Paid / Partially Paid Invoice Back to Unpaid (Reverses Payment Journals)
+  app.post(
+    '/invoices/:id/revert-payment',
+    {
+      preHandler: [authenticate, requirePermissions('invoicing.edit')],
+      schema: {
+        description: 'Revert recorded payments on an invoice back to unpaid status with balanced Cash/Bank reversal journals',
+        tags: ['Invoicing & Customers'],
+        security: [{ bearerAuth: [] }],
+        params: {
+          type: 'object',
+          required: ['id'],
+          properties: {
+            id: { type: 'string', format: 'uuid' },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const companyId = request.tenantContext!.companyId;
+      const userId = request.tenantContext!.userId;
+      const validated = revertInvoicePaymentSchema.parse(request.body || {});
+      const result = await InvoicingService.revertInvoicePayment(companyId, userId, id, validated.reason);
       return reply.send({ invoice: result });
     }
   );

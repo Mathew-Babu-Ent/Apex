@@ -749,20 +749,34 @@ class InvoiceModel {
 
   double get balanceDue => (totalAmount - paidAmount - creditedAmount).clamp(0.0, double.infinity);
 
+  /// True when the user opted to track/display a payment due date on this invoice.
+  bool get hasDueDate => paymentTerms.toUpperCase() != 'NO_DUE_DATE';
+
+  /// Normalizes backend enum status strings (`PAID`, `ISSUED`, `CANCELLED`, etc.) to UI labels.
+  static String normalizeDisplayStatus(String raw) {
+    switch (raw.trim().toUpperCase()) {
+      case 'PAID':
+        return 'Paid';
+      case 'PARTIALLY_PAID':
+      case 'PARTIAL':
+        return 'Partial';
+      case 'OVERDUE':
+        return 'Overdue';
+      case 'CANCELLED':
+        return 'Cancelled';
+      case 'DRAFT':
+        return 'Draft';
+      default:
+        return 'Issued';
+    }
+  }
+
   factory InvoiceModel.fromJson(Map<String, dynamic> json) {
     final cust = json['customer'] is Map ? json['customer'] as Map<String, dynamic> : null;
     final linesRaw = json['lines'] is List
         ? (json['lines'] as List).whereType<Map<String, dynamic>>().map(InvoiceLineModel.fromJson).toList()
         : <InvoiceLineModel>[];
-    final rawStatus = (json['status'] ?? 'ISSUED').toString().toUpperCase();
-    final displayStatus = switch (rawStatus) {
-      'PAID' => 'Paid',
-      'PARTIALLY_PAID' || 'PARTIAL' => 'Partial',
-      'OVERDUE' => 'Overdue',
-      'CANCELLED' => 'Cancelled',
-      'DRAFT' => 'Draft',
-      _ => 'Issued',
-    };
+    final displayStatus = normalizeDisplayStatus((json['status'] ?? 'ISSUED').toString());
     final rawType = (json['invoiceType'] ?? 'SALES').toString().toUpperCase();
     final catLabel = json['categoryLabel']?.toString() ??
         (rawType == 'PURCHASES'
@@ -1398,20 +1412,39 @@ class OwnerDashboardSummary {
   });
 
   factory OwnerDashboardSummary.fromJson(Map<String, dynamic> json) {
-    final fin = (json['financialSummary'] is Map) ? json['financialSummary'] as Map<String, dynamic> : const <String, dynamic>{};
-    final liq = (json['liquidity'] is Map) ? json['liquidity'] as Map<String, dynamic> : const <String, dynamic>{};
-    final sales = (json['salesMetrics'] is Map) ? json['salesMetrics'] as Map<String, dynamic> : const <String, dynamic>{};
-    final alerts = (json['inventoryAlerts'] is Map) ? json['inventoryAlerts'] as Map<String, dynamic> : const <String, dynamic>{};
+    // Backend GET /analytics/owner-dashboard wraps payload under { "dashboard": { ... } };
+    // unwrap while preserving flat-JSON compatibility for unit mocks and local summaries.
+    final payload = (json['dashboard'] is Map<String, dynamic>)
+        ? json['dashboard'] as Map<String, dynamic>
+        : (json['dashboard'] is Map)
+            ? Map<String, dynamic>.from(json['dashboard'] as Map)
+            : json;
+    final fin = (payload['financialSummary'] is Map)
+        ? Map<String, dynamic>.from(payload['financialSummary'] as Map)
+        : const <String, dynamic>{};
+    final liq = (payload['liquidity'] is Map)
+        ? Map<String, dynamic>.from(payload['liquidity'] as Map)
+        : const <String, dynamic>{};
+    final sales = (payload['salesMetrics'] is Map)
+        ? Map<String, dynamic>.from(payload['salesMetrics'] as Map)
+        : const <String, dynamic>{};
+    final alerts = (payload['inventoryAlerts'] is Map)
+        ? Map<String, dynamic>.from(payload['inventoryAlerts'] as Map)
+        : const <String, dynamic>{};
 
     final Map<String, double> breakdown = {};
     if (sales['paymentBreakdown'] is Map) {
       (sales['paymentBreakdown'] as Map).forEach((k, v) {
-        breakdown[k.toString()] = _toDouble(v);
+        // Backend returns { count, total } objects per method; local/legacy shapes may pass a number.
+        final totalVal = (v is Map) ? _toDouble(v['total'] ?? v['amount']) : _toDouble(v);
+        if (totalVal > 0) {
+          breakdown[k.toString()] = totalVal;
+        }
       });
     }
 
-    final topList = (json['topSellingProducts'] is List)
-        ? (json['topSellingProducts'] as List).whereType<Map<String, dynamic>>().toList()
+    final topList = (payload['topSellingProducts'] is List)
+        ? (payload['topSellingProducts'] as List).whereType<Map<String, dynamic>>().toList()
         : <Map<String, dynamic>>[];
 
     return OwnerDashboardSummary(

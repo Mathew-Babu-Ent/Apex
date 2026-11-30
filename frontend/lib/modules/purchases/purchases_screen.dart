@@ -500,6 +500,14 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
   @override
   Widget build(BuildContext context) {
     final store = ApexScope.of(context).apexStore;
+    return ListenableBuilder(
+      listenable: store,
+      builder: (context, _) => _buildView(context),
+    );
+  }
+
+  Widget _buildView(BuildContext context) {
+    final store = ApexScope.of(context).apexStore;
     final double totalBilled = store.purchaseBills.fold(0.0, (sum, b) => sum + b.totalAmount);
     final double pendingAmount = store.purchaseBills
         .where((b) => b.status != 'Paid')
@@ -1397,6 +1405,7 @@ class _CreatePurchaseBillModalState extends State<_CreatePurchaseBillModal> {
                   SizedBox(
                     width: 130,
                     child: DropdownButtonFormField<String>(
+                      isExpanded: true,
                       value: _vatTreatment,
                       decoration: const InputDecoration(
                         isDense: true,

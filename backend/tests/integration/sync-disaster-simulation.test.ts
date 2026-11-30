@@ -88,16 +88,18 @@ describe('V1.1.0 Offline-First Disaster Simulation & Stress Test', () => {
     await app.close();
   });
 
+  const runHex = (Date.now() & 0xffffffff).toString(16).padStart(8, '0');
+
   it('successfully processes 10 offline POS sales mutations in one sync batch with zero lag', async () => {
     const mutations = [];
 
     // Generate 10 offline sales (each purchasing 2 units = 20 units total)
     for (let i = 1; i <= 10; i++) {
       mutations.push({
-        id: `00000000-0000-0000-0000-${i.toString().padStart(12, '0')}`,
+        id: `${runHex}-0000-4000-8000-${i.toString().padStart(12, '0')}`,
         entityType: 'SALE',
         action: 'CREATE',
-        entityId: `sale-offline-${i}`,
+        entityId: `sale-offline-${runHex}-${i}`,
         payload: {
           items: [{ productId: testProductId, quantity: 2 }],
           payments: [{ method: 'CASH', amount: 11.0 }], // 2 units * 5.000 + 10% VAT = 11.000 BHD
@@ -136,10 +138,10 @@ describe('V1.1.0 Offline-First Disaster Simulation & Stress Test', () => {
     const mutations = [];
     for (let i = 1; i <= 10; i++) {
       mutations.push({
-        id: `00000000-0000-0000-0000-${i.toString().padStart(12, '0')}`,
+        id: `${runHex}-0000-4000-8000-${i.toString().padStart(12, '0')}`,
         entityType: 'SALE',
         action: 'CREATE',
-        entityId: `sale-offline-${i}`,
+        entityId: `sale-offline-${runHex}-${i}`,
         payload: {
           items: [{ productId: testProductId, quantity: 2 }],
           payments: [{ method: 'CASH', amount: 11.0 }],

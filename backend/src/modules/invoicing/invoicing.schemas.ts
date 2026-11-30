@@ -26,7 +26,7 @@ export const createInvoiceSchema = z.object({
   customerId: z.string().uuid().optional().nullable(),
   inlineCustomer: inlineCustomerSchema.optional(),
   saleId: z.string().uuid().optional(),
-  dueDate: z.string().refine((v) => !isNaN(Date.parse(v)), 'Invalid date or datetime format'),
+  dueDate: z.string().refine((v) => !isNaN(Date.parse(v)), 'Invalid date or datetime format').optional().nullable(),
   orderNumber: z.string().trim().max(100).optional().nullable(),
   subject: z.string().trim().max(250).optional().nullable(),
   paymentTerms: z.string().trim().max(100).optional().nullable(),
@@ -46,9 +46,15 @@ export const cancelInvoiceSchema = z.object({
 
 export type CancelInvoiceInput = z.infer<typeof cancelInvoiceSchema>;
 
+export const revertInvoicePaymentSchema = z.object({
+  reason: z.string().trim().max(300).optional(),
+});
+
+export type RevertInvoicePaymentInput = z.infer<typeof revertInvoicePaymentSchema>;
+
 export const updateInvoiceSchema = z.object({
   customerId: z.string().uuid().optional().nullable(),
-  dueDate: z.string().refine((v) => !isNaN(Date.parse(v)), 'Invalid date or datetime format').optional(),
+  dueDate: z.string().refine((v) => !isNaN(Date.parse(v)), 'Invalid date or datetime format').optional().nullable(),
   orderNumber: z.string().trim().max(100).optional().nullable(),
   subject: z.string().trim().max(250).optional().nullable(),
   paymentTerms: z.string().trim().max(100).optional().nullable(),

@@ -140,6 +140,14 @@ class _ActivityLogsScreenState extends State<ActivityLogsScreen> {
   @override
   Widget build(BuildContext context) {
     final store = ApexScope.of(context).apexStore;
+    return ListenableBuilder(
+      listenable: store,
+      builder: (context, _) => _buildView(context),
+    );
+  }
+
+  Widget _buildView(BuildContext context) {
+    final store = ApexScope.of(context).apexStore;
     final memberSet = {'All Members', ...store.activityLogs.map((l) => l.memberName), ...store.members.map((m) => m.name)};
     final actionSet = {'All Actions', ...store.activityLogs.map((l) => l.action)};
 

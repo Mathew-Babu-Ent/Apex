@@ -350,6 +350,14 @@ class _MembersScreenState extends State<MembersScreen> {
   @override
   Widget build(BuildContext context) {
     final store = ApexScope.of(context).apexStore;
+    return ListenableBuilder(
+      listenable: store,
+      builder: (context, _) => _buildView(context),
+    );
+  }
+
+  Widget _buildView(BuildContext context) {
+    final store = ApexScope.of(context).apexStore;
     final activeCount = store.members.where((m) => m.status.toUpperCase() == 'ACTIVE').length;
     final pendingCount = store.members.where((m) => m.status.toUpperCase() == 'PENDING').length;
 

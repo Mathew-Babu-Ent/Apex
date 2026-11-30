@@ -74,11 +74,22 @@ class LocalDatabase {
               await db.execute('ALTER TABLE local_products ADD COLUMN $col TEXT;');
             } catch (_) {}
           }
-          for (final col in ['order_number', 'subject', 'payment_terms', 'template_family']) {
+          for (final col in [
+            'order_number',
+            'subject',
+            'payment_terms',
+            'template_family',
+            'customer_notes',
+            'terms_and_conditions',
+            'lines_json',
+          ]) {
             try {
               await db.execute('ALTER TABLE local_invoices ADD COLUMN $col TEXT;');
             } catch (_) {}
           }
+          try {
+            await db.execute('ALTER TABLE local_invoices ADD COLUMN is_tax_inclusive INTEGER NOT NULL DEFAULT 0;');
+          } catch (_) {}
           for (final tbl in ['local_invoices', 'local_purchases']) {
             try {
               await db.execute('ALTER TABLE $tbl ADD COLUMN credited_amount REAL NOT NULL DEFAULT 0.0;');
@@ -243,6 +254,14 @@ class LocalDatabase {
         credited_amount REAL NOT NULL DEFAULT 0.0,
         status TEXT NOT NULL,
         notes TEXT,
+        order_number TEXT,
+        subject TEXT,
+        payment_terms TEXT DEFAULT 'Due on Receipt',
+        template_family TEXT DEFAULT 'APEX_MODERN',
+        is_tax_inclusive INTEGER NOT NULL DEFAULT 0,
+        customer_notes TEXT,
+        terms_and_conditions TEXT,
+        lines_json TEXT,
         is_read_only INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL
       );

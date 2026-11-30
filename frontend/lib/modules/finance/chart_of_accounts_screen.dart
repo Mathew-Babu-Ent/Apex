@@ -492,7 +492,7 @@ class _ChartOfAccountsScreenState extends State<ChartOfAccountsScreen> {
                                 } else if ((ref.startsWith('BILL-') || ref.startsWith('PUR-')) && widget.onNavigate != null) {
                                   widget.onNavigate!('purchases');
                                 } else if (widget.onNavigate != null) {
-                                  widget.onNavigate!('accounting');
+                                  widget.onNavigate!('journal_entries');
                                 }
                               },
                               child: Text(
@@ -701,7 +701,7 @@ class _ChartOfAccountsScreenState extends State<ChartOfAccountsScreen> {
               const SizedBox(height: 8),
               OutlinedButton.icon(
                 onPressed: () {
-                  if (widget.onNavigate != null) widget.onNavigate!('accounting');
+                  if (widget.onNavigate != null) widget.onNavigate!('journal_entries');
                 },
                 icon: const Icon(Icons.add, size: 16),
                 label: const Text('+ Manual Journal Entry'),

@@ -53,7 +53,11 @@ export class InvoicingService {
    * Create a Bahrain NBR-Compliant Tax Invoice and automatically link to Accounts Receivable (1200).
    * Works with an existing customerId, inline customer creation, or walk-in customer (no prior customer required).
    */
-  static async createInvoice(companyId: string, userId: string, input: CreateInvoiceInput) {
+  static async createInvoice(
+    companyId: string,
+    userId: string,
+    input: CreateInvoiceInput & { id?: string }
+  ) {
     return rawPrisma.$transaction((tx) => InvoicingService.createInvoiceInTx(tx, companyId, userId, input));
   }
 
@@ -64,7 +68,7 @@ export class InvoicingService {
     tx: Prisma.TransactionClient,
     companyId: string,
     userId: string,
-    input: CreateInvoiceInput
+    input: CreateInvoiceInput & { id?: string }
   ) {
     if (input.saleId) {
       await assertTenantOwned(
@@ -145,15 +149,22 @@ export class InvoicingService {
     const grandTotal = subtotal.add(taxTotal);
     const invoiceNumber = await InvoicingService.getNextInvoiceNumber(companyId, tx);
 
+    const hasDueDate = Boolean(input.dueDate && String(input.dueDate).trim().length > 0);
+    const resolvedDueDate = hasDueDate ? new Date(input.dueDate!) : new Date();
+    const resolvedPaymentTerms =
+      input.paymentTerms || (hasDueDate ? 'Due on Receipt' : 'NO_DUE_DATE');
+
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     const invoice = await tx.invoice.create({
       data: {
+        ...(input.id && uuidRegex.test(input.id) ? { id: input.id } : {}),
         companyId,
         saleId: input.saleId,
         customerId: customer?.id ?? undefined,
         invoiceNumber,
         invoiceType: 'SALES',
         issueDate: new Date(),
-        dueDate: new Date(input.dueDate),
+        dueDate: resolvedDueDate,
         subtotal: subtotal.toNumber(),
         taxTotal: taxTotal.toNumber(),
         total: grandTotal.toNumber(),
@@ -162,7 +173,7 @@ export class InvoicingService {
         notes: input.notes,
         orderNumber: input.orderNumber || undefined,
         subject: input.subject || undefined,
-        paymentTerms: input.paymentTerms || 'Due on Receipt',
+        paymentTerms: resolvedPaymentTerms,
         templateFamily: input.templateFamily || 'APEX_MODERN',
         isTaxInclusive: input.isTaxInclusive ?? false,
         customerNotes: input.customerNotes || undefined,
@@ -1039,23 +1050,17 @@ export class InvoicingService {
         tx
       );
 
-      // 2. If payments were applied, reverse them:
-      // DR 1200 (AR), CR 1020 (Bank)
+      // 2. If payments were applied, reverse them against the exact Cash (1010) / Bank (1020) mix used
       let paymentReversalJeNumber: string | null = null;
       if (amountPaid.gt(0)) {
-        const payJe = await JournalService.postEntry(
-          {
-            companyId,
-            userId,
-            description: `Payment refund/reversal for cancelled invoice ${invoice.invoiceNumber}`,
-            referenceType: 'INVOICE_PAYMENT_REVERSED',
-            referenceId: invoice.id,
-            lines: [
-              { accountCode: '1200', debit: amountPaid, credit: new Decimal(0), description: `AR restore for payment reversal on ${invoice.invoiceNumber}` },
-              { accountCode: '1020', debit: new Decimal(0), credit: amountPaid, description: `Bank refund for cancelled invoice ${invoice.invoiceNumber}` },
-            ],
-          },
-          tx
+        const payJe = await InvoicingService.postInvoicePaymentReversalJournal(
+          tx,
+          companyId,
+          userId,
+          invoice.id,
+          invoice.invoiceNumber,
+          amountPaid,
+          `Payment refund/reversal for cancelled invoice ${invoice.invoiceNumber}`
         );
         paymentReversalJeNumber = payJe.entryNumber;
       }
@@ -1149,19 +1154,14 @@ export class InvoicingService {
       // If user selected reversePayments:
       let paymentReversalJeNumber: string | null = null;
       if (input.reversePayments && prevPaid.gt(0)) {
-        const payJe = await JournalService.postEntry(
-          {
-            companyId,
-            userId,
-            description: `Payment reversed during invoice ${existing.invoiceNumber} modification`,
-            referenceType: 'INVOICE_PAYMENT_REVERSED',
-            referenceId: existing.id,
-            lines: [
-              { accountCode: '1200', debit: prevPaid, credit: new Decimal(0), description: `AR restore for payment reversal on ${existing.invoiceNumber}` },
-              { accountCode: '1020', debit: new Decimal(0), credit: prevPaid, description: `Bank refund for edited invoice ${existing.invoiceNumber}` },
-            ],
-          },
-          tx
+        const payJe = await InvoicingService.postInvoicePaymentReversalJournal(
+          tx,
+          companyId,
+          userId,
+          existing.id,
+          existing.invoiceNumber,
+          prevPaid,
+          `Payment reversed during invoice ${existing.invoiceNumber} modification`
         );
         paymentReversalJeNumber = payJe.entryNumber;
         amountPaid = new Decimal(0);
@@ -1276,6 +1276,13 @@ export class InvoicingService {
         nextStatus = 'ISSUED';
       }
 
+      const nextPaymentTerms =
+        input.dueDate === null && input.paymentTerms === undefined
+          ? 'NO_DUE_DATE'
+          : input.paymentTerms !== undefined
+            ? (input.paymentTerms || 'Due on Receipt')
+            : undefined;
+
       const updated = await tx.invoice.update({
         where: { id: invoiceId },
         data: {
@@ -1289,7 +1296,7 @@ export class InvoicingService {
           notes: input.notes !== undefined ? input.notes : existing.notes,
           orderNumber: input.orderNumber !== undefined ? (input.orderNumber || null) : undefined,
           subject: input.subject !== undefined ? (input.subject || null) : undefined,
-          paymentTerms: input.paymentTerms !== undefined ? (input.paymentTerms || 'Due on Receipt') : undefined,
+          paymentTerms: nextPaymentTerms,
           templateFamily: input.templateFamily !== undefined ? (input.templateFamily || 'APEX_MODERN') : undefined,
           isTaxInclusive: input.isTaxInclusive !== undefined ? input.isTaxInclusive : undefined,
           customerNotes: input.customerNotes !== undefined ? (input.customerNotes || null) : undefined,
@@ -1304,6 +1311,166 @@ export class InvoicingService {
       return {
         ...updated,
         paymentReversalJournalNumber: paymentReversalJeNumber,
+      };
+    });
+  }
+
+  /**
+   * Shared helper: reverses an invoice's paid amount across the actual Cash (1010) /
+   * Bank (1020) accounts credited/debited in prior `INVOICE_PAYMENT` journals so AR (1200) stays exact.
+   */
+  private static async postInvoicePaymentReversalJournal(
+    tx: any,
+    companyId: string,
+    userId: string,
+    invoiceId: string,
+    invoiceNumber: string,
+    amountToReverse: Decimal,
+    description: string
+  ) {
+    const paymentJes = await tx.journalEntry.findMany({
+      where: {
+        companyId,
+        referenceId: invoiceId,
+        referenceType: { in: ['INVOICE_PAYMENT', 'INVOICE_PAYMENT_REVERSED'] },
+      },
+      include: {
+        lines: { include: { account: { select: { code: true } } } },
+      },
+      orderBy: { createdAt: 'asc' },
+    });
+
+    let netCash = new Decimal(0);
+    let netBank = new Decimal(0);
+    for (const je of paymentJes) {
+      for (const l of je.lines) {
+        const code = l.account?.code;
+        if (code === '1010') {
+          netCash = netCash.add(new Decimal(l.debit.toString())).sub(new Decimal(l.credit.toString()));
+        } else if (code === '1020') {
+          netBank = netBank.add(new Decimal(l.debit.toString())).sub(new Decimal(l.credit.toString()));
+        }
+      }
+    }
+
+    let cashReversal = netCash.gt(0) ? Decimal.min(netCash, amountToReverse) : new Decimal(0);
+    let bankReversal = BHDDecimal.roundBHD(amountToReverse.sub(cashReversal));
+    if (netBank.gt(0) && bankReversal.gt(netBank)) {
+      bankReversal = netBank;
+      cashReversal = BHDDecimal.roundBHD(amountToReverse.sub(bankReversal));
+    }
+
+    const lines: any[] = [
+      {
+        accountCode: '1200',
+        debit: amountToReverse,
+        credit: new Decimal(0),
+        description: `AR restore for payment reversal on ${invoiceNumber}`,
+      },
+    ];
+    if (cashReversal.gt(0)) {
+      lines.push({
+        accountCode: '1010',
+        debit: new Decimal(0),
+        credit: cashReversal,
+        description: `Cash payment reversal for ${invoiceNumber}`,
+      });
+    }
+    if (bankReversal.gt(0)) {
+      lines.push({
+        accountCode: '1020',
+        debit: new Decimal(0),
+        credit: bankReversal,
+        description: `Bank payment reversal for ${invoiceNumber}`,
+      });
+    }
+
+    return JournalService.postEntry(
+      {
+        companyId,
+        userId,
+        description,
+        referenceType: 'INVOICE_PAYMENT_REVERSED',
+        referenceId: invoiceId,
+        lines,
+      },
+      tx
+    );
+  }
+
+  /**
+   * Reverts recorded Cash/Bank payments on an invoice back to unpaid (ISSUED, or
+   * PARTIALLY_PAID if credit notes are still applied) without losing lines or numbering.
+   */
+  static async revertInvoicePayment(
+    companyId: string,
+    userId: string,
+    invoiceId: string,
+    reason?: string
+  ) {
+    return rawPrisma.$transaction(async (tx) => {
+      const existing = await tx.invoice.findFirst({
+        where: { id: invoiceId, companyId },
+        include: { customer: true, lines: true },
+      });
+
+      if (!existing) {
+        throw new NotFoundError('Invoice', invoiceId);
+      }
+      if (existing.status === 'CANCELLED') {
+        throw new BadRequestError(`Cancelled invoice ${existing.invoiceNumber} cannot be reverted to unpaid.`);
+      }
+
+      const prevPaid = new Decimal(existing.amountPaid.toString());
+      if (prevPaid.lte(0)) {
+        throw new BadRequestError(`Invoice ${existing.invoiceNumber} has no recorded payments to revert.`);
+      }
+
+      const payJe = await InvoicingService.postInvoicePaymentReversalJournal(
+        tx,
+        companyId,
+        userId,
+        existing.id,
+        existing.invoiceNumber,
+        prevPaid,
+        `Reverted payment for invoice ${existing.invoiceNumber}${reason ? `: ${reason}` : ''}`
+      );
+
+      const credited = new Decimal((existing.creditedAmount ?? 0).toString());
+      const nextStatus = credited.gt(0) ? 'PARTIALLY_PAID' : 'ISSUED';
+
+      const updated = await tx.invoice.update({
+        where: { id: invoiceId },
+        data: {
+          amountPaid: 0,
+          status: nextStatus,
+        },
+        include: {
+          customer: true,
+          lines: true,
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          companyId,
+          userId,
+          action: 'INVOICE_PAYMENT_REVERTED',
+          entityType: 'Invoice',
+          entityId: existing.id,
+          previousState: { status: existing.status, amountPaid: prevPaid.toFixed(3) },
+          newState: {
+            status: nextStatus,
+            amountPaid: '0.000',
+            reason: reason ?? 'Reverted to unpaid',
+            paymentReversalJournal: payJe.entryNumber,
+          },
+        },
+      });
+
+      return {
+        ...updated,
+        paymentReversalJournalNumber: payJe.entryNumber,
       };
     });
   }

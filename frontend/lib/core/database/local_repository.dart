@@ -291,6 +291,14 @@ class LocalRepository {
           'credited_amount': inv.creditedAmount,
           'status': inv.status,
           'notes': inv.notes,
+          'order_number': inv.orderNumber,
+          'subject': inv.subject,
+          'payment_terms': inv.paymentTerms,
+          'template_family': inv.templateFamily,
+          'is_tax_inclusive': inv.isTaxInclusive ? 1 : 0,
+          'customer_notes': inv.customerNotes,
+          'terms_and_conditions': inv.termsAndConditions,
+          'lines_json': jsonEncode(inv.lines.map((l) => l.toJson()).toList()),
           'is_read_only': inv.isReadOnlyEntry ? 1 : 0,
           'created_at': inv.createdAt.toIso8601String(),
         },
@@ -315,6 +323,19 @@ class LocalRepository {
     );
 
     return rows.map((r) {
+      List<InvoiceLineModel> parsedLines = const [];
+      final rawLinesJson = r['lines_json'] as String?;
+      if (rawLinesJson != null && rawLinesJson.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(rawLinesJson);
+          if (decoded is List) {
+            parsedLines = decoded
+                .whereType<Map<String, dynamic>>()
+                .map(InvoiceLineModel.fromJson)
+                .toList();
+          }
+        } catch (_) {}
+      }
       return InvoiceModel(
         id: r['id'] as String,
         invoiceNumber: r['invoice_number'] as String,
@@ -330,7 +351,19 @@ class LocalRepository {
         paidAmount: (r['paid_amount'] as num?)?.toDouble() ?? 0.0,
         creditedAmount: (r['credited_amount'] as num?)?.toDouble() ?? 0.0,
         status: r['status'] as String? ?? 'Issued',
+        lines: parsedLines,
         notes: r['notes'] as String? ?? '',
+        orderNumber: r['order_number'] as String?,
+        subject: r['subject'] as String?,
+        paymentTerms: (r['payment_terms'] as String?)?.isNotEmpty == true
+            ? r['payment_terms'] as String
+            : 'Due on Receipt',
+        templateFamily: (r['template_family'] as String?)?.isNotEmpty == true
+            ? r['template_family'] as String
+            : 'APEX_MODERN',
+        isTaxInclusive: (r['is_tax_inclusive'] as int?) == 1,
+        customerNotes: r['customer_notes'] as String?,
+        termsAndConditions: r['terms_and_conditions'] as String?,
         isReadOnlyEntry: (r['is_read_only'] as int?) == 1,
         createdAt: DateTime.tryParse(r['created_at'] as String? ?? '') ?? DateTime.now(),
       );
@@ -598,9 +631,20 @@ class LocalRepository {
   // JOURNAL ENTRIES (General Ledger Snapshot Local Cache)
   // =========================================================================
 
-  static Future<void> saveJournalEntries(List<JournalEntryModel> journals, String companyId) async {
+  static Future<void> saveJournalEntries(
+    List<JournalEntryModel> journals,
+    String companyId, {
+    bool pruneLocalPlaceholders = false,
+  }) async {
     if (!LocalDatabase.isInitialized || journals.isEmpty) return;
     final db = LocalDatabase.instance;
+    if (pruneLocalPlaceholders) {
+      await db.delete(
+        'local_journal_entries',
+        where: "company_id = ? AND entry_number LIKE 'JE-LOC-%'",
+        whereArgs: [companyId],
+      );
+    }
     final batch = db.batch();
 
     for (final j in journals) {

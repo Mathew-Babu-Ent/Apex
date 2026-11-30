@@ -276,6 +276,14 @@ class _RolesPermissionsScreenState extends State<RolesPermissionsScreen> {
   @override
   Widget build(BuildContext context) {
     final store = ApexScope.of(context).apexStore;
+    return ListenableBuilder(
+      listenable: store,
+      builder: (context, _) => _buildView(context),
+    );
+  }
+
+  Widget _buildView(BuildContext context) {
+    final store = ApexScope.of(context).apexStore;
     final roles = store.roles;
     if (roles.isEmpty) {
       return const Center(child: Text('No roles loaded for this company yet.'));

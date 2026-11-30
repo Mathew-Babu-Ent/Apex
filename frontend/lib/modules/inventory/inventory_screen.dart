@@ -467,6 +467,7 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                                 Expanded(
                                   flex: 2,
                                   child: DropdownButtonFormField<String?>(
+                                    isExpanded: true,
                                     initialValue: store.productCategories
                                             .any((c) => c.id == selectedCategoryId)
                                         ? selectedCategoryId

@@ -4,6 +4,8 @@
   [int]$LatencyMs = 0,
   [switch]$SkipReleaseExeSmoke,
   [switch]$FullMonthSuite,
+  [switch]$Megalodon,
+  [switch]$Story,
   [switch]$HeavyVolume,
   [switch]$LeaveRunning
 )
@@ -48,31 +50,49 @@ try {
     if ($LASTEXITCODE -ne 0) {
       Write-Host "Starting Docker Desktop daemon..."
       Start-Process "C:\Program Files\Docker\Docker\Docker Desktop.exe" -ErrorAction SilentlyContinue
-      for ($i = 0; $i -lt 30; $i++) {
+      for ($i = 0; $i -lt 15; $i++) {
         Start-Sleep -Seconds 2
         Invoke-DockerIgnoreError @("info")
         if ($LASTEXITCODE -eq 0) { break }
       }
-      if ($LASTEXITCODE -ne 0) { throw "Docker daemon is not running." }
+      if ($LASTEXITCODE -ne 0) {
+        $envFile = Join-Path $BackendDir ".env"
+        if (Test-Path $envFile) {
+          $envMatch = Get-Content $envFile | Where-Object { $_ -match "^DATABASE_URL=(.+)$" }
+          if ($envMatch) {
+            $rawDbUrl = ($envMatch -split "=", 2)[1].Trim('"').Trim("'")
+            if (-not [string]::IsNullOrWhiteSpace($rawDbUrl)) {
+              Write-Host "ℹ️ Docker Desktop daemon not active; utilizing PostgreSQL configured in backend/.env"
+              $DatabaseUrl = $rawDbUrl
+              $UseDocker = $false
+            }
+          }
+        }
+        if ($UseDocker) {
+          throw "Docker daemon is not running and no DATABASE_URL configured in backend/.env."
+        }
+      }
     }
-    Invoke-DockerIgnoreError @("rm", "-f", $ContainerName)
-    docker run -d --name $ContainerName `
-      -e POSTGRES_USER=apex_e2e `
-      -e POSTGRES_PASSWORD=apex_e2e_pass `
-      -e POSTGRES_DB=apex_e2e_db `
-      -p 55432:5432 `
-      postgres:16-alpine | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "Failed to start Docker PostgreSQL container." }
+    if ($UseDocker) {
+      Invoke-DockerIgnoreError @("rm", "-f", $ContainerName)
+      docker run -d --name $ContainerName `
+        -e POSTGRES_USER=apex_e2e `
+        -e POSTGRES_PASSWORD=apex_e2e_pass `
+        -e POSTGRES_DB=apex_e2e_db `
+        -p 55432:5432 `
+        postgres:16-alpine | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw "Failed to start Docker PostgreSQL container." }
 
-    $pgReady = $false
-    for ($i = 0; $i -lt 30; $i++) {
-      Invoke-DockerIgnoreError @("exec", $ContainerName, "pg_isready", "-U", "apex_e2e", "-d", "apex_e2e_db")
-      if ($LASTEXITCODE -eq 0) { $pgReady = $true; break }
-      Start-Sleep -Seconds 1
+      $pgReady = $false
+      for ($i = 0; $i -lt 30; $i++) {
+        Invoke-DockerIgnoreError @("exec", $ContainerName, "pg_isready", "-U", "apex_e2e", "-d", "apex_e2e_db")
+        if ($LASTEXITCODE -eq 0) { $pgReady = $true; break }
+        Start-Sleep -Seconds 1
+      }
+      if (-not $pgReady) { throw "Ephemeral Docker Postgres did not become ready in time." }
+
+      $DatabaseUrl = "postgresql://apex_e2e:apex_e2e_pass@127.0.0.1:55432/apex_e2e_db?schema=public"
     }
-    if (-not $pgReady) { throw "Ephemeral Docker Postgres did not become ready in time." }
-
-    $DatabaseUrl = "postgresql://apex_e2e:apex_e2e_pass@127.0.0.1:55432/apex_e2e_db?schema=public"
   }
 
   $env:DATABASE_URL = $DatabaseUrl
@@ -116,7 +136,8 @@ try {
   }
 
   if ($hasVisualStudio) {
-    $TestTarget = if ($FullMonthSuite) { "integration_test/full_month_e2e_test.dart" } else { "integration_test/app_e2e_test.dart" }
+    $runMegalodon = $FullMonthSuite -or $Megalodon -or $Story
+    $TestTarget = if ($runMegalodon) { "integration_test/full_month_e2e_test.dart" } else { "integration_test/app_e2e_test.dart" }
     $Defines = @("--dart-define=APEX_API_BASE_URL=$ApiBaseUrl")
     if ($HeavyVolume) {
       $Defines += "--dart-define=APEX_HEAVY_VOLUME=true"

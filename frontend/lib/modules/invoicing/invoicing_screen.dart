@@ -62,7 +62,7 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
   }
 
   Future<void> _refreshData() async {
-    if (!mounted) return;
+    if (!mounted || _isLoading) return;
     setState(() => _isLoading = true);
     try {
       await ApexScope.of(context).apexStore.loadInvoicingAndCustomers();
@@ -127,7 +127,7 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
             if (newInv.customerId != null && newInv.customerId!.isNotEmpty)
               'customerId': newInv.customerId,
             if (inlineCustomer != null) 'inlineCustomer': inlineCustomer,
-            'dueDate': newInv.dueDate.toUtc().toIso8601String(),
+            'dueDate': newInv.hasDueDate ? newInv.dueDate.toUtc().toIso8601String() : null,
             if (newInv.notes.isNotEmpty) 'notes': newInv.notes,
             if (newInv.orderNumber != null && newInv.orderNumber!.isNotEmpty)
               'orderNumber': newInv.orderNumber,
@@ -409,6 +409,69 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
     );
   }
 
+  Future<void> _openRevertPaymentDialog(InvoiceModel invoice) async {
+    final store = ApexScope.of(context).apexStore;
+    if (invoice.isReadOnlyEntry || invoice.invoiceType != 'SALES') return;
+    if (invoice.status == 'Cancelled' || invoice.paidAmount <= 0) return;
+
+    final reasonCtrl = TextEditingController();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Row(
+          children: [
+            const Icon(Icons.undo_rounded, color: AppColors.warning, size: 22),
+            const SizedBox(width: 8),
+            Text('Revert ${invoice.invoiceNumber} to Unpaid?'),
+          ],
+        ),
+        content: SizedBox(
+          width: 440,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'This reverses recorded payments (${CurrencyFormatter.formatBHD(invoice.paidAmount)}) back from Cash/Bank into Accounts Receivable (1200) and reopens this invoice as Unpaid (Issued).',
+                style: AppTypography.bodySecondary,
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                controller: reasonCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Reversal Reason (Optional)',
+                  hintText: 'e.g. Bounced transfer or paid on wrong invoice',
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Keep Paid')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: AppColors.warning),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Revert to Unpaid', style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    final res = await store.revertInvoiceToUnpaid(invoice.id, reason: reasonCtrl.text.trim());
+    if (!mounted) return;
+    if (res.success) {
+      SystemSound.play(SystemSoundType.click);
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(res.message),
+        backgroundColor: res.success ? AppColors.success : AppColors.danger,
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
   Future<void> _openEditInvoiceDialog(InvoiceModel invoice) async {
     final store = ApexScope.of(context).apexStore;
     if (invoice.isReadOnlyEntry || invoice.invoiceType != 'SALES') {
@@ -471,17 +534,8 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
     final scope = ApexScope.of(context);
     final company = scope.authService.currentCompany;
     final folder = await scope.apexStore.ensureDefaultReceiptsFolder();
-    final companyBank = company?.invoiceSettings['bankDetails'];
-    String bankWireText = 'Bank: Apex Commercial Bank • IBAN: BH00APEX00001234567890 • Currency: BHD';
-    if (companyBank is Map && companyBank.isNotEmpty) {
-      final parts = <String>[];
-      if (companyBank['bankName']?.toString().isNotEmpty == true) parts.add('Bank: ${companyBank['bankName']}');
-      if (companyBank['accountHolder']?.toString().isNotEmpty == true) parts.add('Beneficiary: ${companyBank['accountHolder']}');
-      if (companyBank['iban']?.toString().isNotEmpty == true) parts.add('IBAN: ${companyBank['iban']}');
-      if (companyBank['accountNumber']?.toString().isNotEmpty == true) parts.add('Acc #: ${companyBank['accountNumber']}');
-      if (companyBank['swift']?.toString().isNotEmpty == true) parts.add('SWIFT: ${companyBank['swift']}');
-      if (parts.isNotEmpty) bankWireText = parts.join(' • ');
-    }
+    final parsed = _WireDetailsHelper.parse(invoice.notes);
+    final bankWireText = _WireDetailsHelper.resolveForPdf(parsed.wireLine, company?.invoiceSettings['bankDetails']);
 
     final linesToRender = invoice.lines.isNotEmpty
         ? invoice.lines
@@ -624,14 +678,23 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
               Row(
                 children: [
                   if (!invoice.isReadOnlyEntry && invoice.invoiceType == 'SALES' && invoice.status != 'Cancelled') ...[
-                    if (invoice.status != 'Paid')
+                    if (invoice.status != 'Paid') ...[
                       ElevatedButton.icon(
                         onPressed: () => _openRecordPaymentDialog(invoice),
                         icon: const Icon(Icons.payment, size: 16),
                         label: const Text('Record Payment'),
                         style: ElevatedButton.styleFrom(backgroundColor: AppColors.success),
                       ),
-                    const SizedBox(width: 8),
+                      const SizedBox(width: 8),
+                    ],
+                    if (invoice.paidAmount > 0) ...[
+                      OutlinedButton.icon(
+                        onPressed: () => _openRevertPaymentDialog(invoice),
+                        icon: const Icon(Icons.undo_rounded, size: 16, color: AppColors.warning),
+                        label: const Text('Revert to Unpaid', style: TextStyle(color: AppColors.warning)),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
                     OutlinedButton.icon(
                       onPressed: () => _openCreateCreditNoteDialog(sourceInvoice: invoice),
                       icon: const Icon(Icons.assignment_return_outlined, size: 16),
@@ -972,9 +1035,15 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
                   children: [
                     _buildA4MetaRow('Date of Supply', DateFormat('yyyy-MM-dd').format(invoice.issueDate)),
                     const SizedBox(height: 4),
-                    _buildA4MetaRow('Due Date', DateFormat('yyyy-MM-dd').format(invoice.dueDate)),
+                    _buildA4MetaRow(
+                      'Due Date',
+                      invoice.hasDueDate ? DateFormat('yyyy-MM-dd').format(invoice.dueDate) : '—',
+                    ),
                     const SizedBox(height: 4),
-                    _buildA4MetaRow('Payment Terms', invoice.paymentTerms),
+                    _buildA4MetaRow(
+                      'Payment Terms',
+                      invoice.paymentTerms == 'NO_DUE_DATE' ? 'Optional (Not Set)' : invoice.paymentTerms,
+                    ),
                   ],
                 ),
               ),
@@ -1456,9 +1525,15 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
               _buildDetailItem('Template Family', invoice.templateFamily.replaceAll('_', ' ')),
               _buildDetailItem('Tax Calculation', invoice.isTaxInclusive ? 'Tax Inclusive' : 'Tax Exclusive (Standard)'),
               _buildDetailItem('PO Reference', invoice.orderNumber ?? 'None'),
-              _buildDetailItem('Payment Terms', invoice.paymentTerms),
+              _buildDetailItem(
+                'Payment Terms',
+                invoice.paymentTerms == 'NO_DUE_DATE' ? 'Optional (Not Set)' : invoice.paymentTerms,
+              ),
               _buildDetailItem('Issue Date', DateFormat('yyyy-MM-dd').format(invoice.issueDate)),
-              _buildDetailItem('Due Date', DateFormat('yyyy-MM-dd').format(invoice.dueDate)),
+              _buildDetailItem(
+                'Due Date',
+                invoice.hasDueDate ? DateFormat('yyyy-MM-dd').format(invoice.dueDate) : 'None (Optional)',
+              ),
             ],
           ),
         ),
@@ -1509,6 +1584,14 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final store = ApexScope.of(context).apexStore;
+    return ListenableBuilder(
+      listenable: store,
+      builder: (context, _) => _buildView(context),
+    );
+  }
+
+  Widget _buildView(BuildContext context) {
     final store = ApexScope.of(context).apexStore;
 
     if (_selectedEstimate != null) {
@@ -2067,7 +2150,10 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
                                   style: AppTypography.metadata)),
                           Padding(
                               padding: const EdgeInsets.all(12),
-                              child: Text('${inv.dueDate.year}-${inv.dueDate.month.toString().padLeft(2, '0')}-${inv.dueDate.day.toString().padLeft(2, '0')}',
+                              child: Text(
+                                  inv.hasDueDate
+                                      ? '${inv.dueDate.year}-${inv.dueDate.month.toString().padLeft(2, '0')}-${inv.dueDate.day.toString().padLeft(2, '0')}'
+                                      : '—',
                                   style: AppTypography.metadata)),
                           Padding(
                               padding: const EdgeInsets.all(12),
@@ -2099,6 +2185,14 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
                                       padding: EdgeInsets.zero,
                                       tooltip: 'Record Payment',
                                       onPressed: () => _openRecordPaymentDialog(inv),
+                                    ),
+                                  if (inv.paidAmount > 0)
+                                    IconButton(
+                                      icon: const Icon(Icons.undo_rounded, size: 16, color: AppColors.warning),
+                                      constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                      padding: EdgeInsets.zero,
+                                      tooltip: 'Revert Paid Invoice to Unpaid',
+                                      onPressed: () => _openRevertPaymentDialog(inv),
                                     ),
                                   IconButton(
                                     icon: const Icon(Icons.edit_outlined, size: 16, color: AppColors.primaryAccent),
@@ -2427,6 +2521,7 @@ class _CreateInvoiceModalState extends State<_CreateInvoiceModal> {
   String _inlineCategory = 'CUSTOMER';
   late DateTime _supplyDate;
   late DateTime _dueDate;
+  bool _includeDueDate = false;
   final TextEditingController _notesCtrl = TextEditingController();
   final TextEditingController _orderNumberCtrl = TextEditingController();
   final TextEditingController _subjectCtrl = TextEditingController();
@@ -2441,6 +2536,7 @@ class _CreateInvoiceModalState extends State<_CreateInvoiceModal> {
   bool _hydratedBank = false;
   final TextEditingController _bankNameCtrl = TextEditingController();
   final TextEditingController _accountHolderCtrl = TextEditingController();
+  final TextEditingController _accountNumberCtrl = TextEditingController();
   final TextEditingController _ibanCtrl = TextEditingController();
   final TextEditingController _swiftCtrl = TextEditingController();
 
@@ -2458,11 +2554,12 @@ class _CreateInvoiceModalState extends State<_CreateInvoiceModal> {
       final company = ApexScope.of(context).authService.currentCompany;
       final invSettings = company?.invoiceSettings ?? {};
       final bank = invSettings['bankDetails'] is Map ? (invSettings['bankDetails'] as Map) : {};
-      _bankNameCtrl.text = bank['bankName']?.toString() ?? 'Apex Commercial Bank';
+      _bankNameCtrl.text = bank['bankName']?.toString() ?? '';
       _accountHolderCtrl.text = bank['accountHolder']?.toString() ??
           (company != null && company.legalName.isNotEmpty ? company.legalName : (company?.name ?? ''));
-      _ibanCtrl.text = bank['iban']?.toString() ?? 'BH00APEX00001234567890';
-      _swiftCtrl.text = bank['swift']?.toString() ?? 'APEXBHBM';
+      _accountNumberCtrl.text = bank['accountNumber']?.toString() ?? '';
+      _ibanCtrl.text = bank['iban']?.toString() ?? '';
+      _swiftCtrl.text = bank['swift']?.toString() ?? '';
     }
   }
 
@@ -2495,6 +2592,7 @@ class _CreateInvoiceModalState extends State<_CreateInvoiceModal> {
     _termsCtrl.dispose();
     _bankNameCtrl.dispose();
     _accountHolderCtrl.dispose();
+    _accountNumberCtrl.dispose();
     _ibanCtrl.dispose();
     _swiftCtrl.dispose();
     for (var l in _lines) {
@@ -2564,18 +2662,16 @@ class _CreateInvoiceModalState extends State<_CreateInvoiceModal> {
       return;
     }
 
-    String fullNotes = _notesCtrl.text.trim();
-    if (_includeBankDetails) {
-      final bankParts = <String>[];
-      if (_bankNameCtrl.text.trim().isNotEmpty) bankParts.add('Bank: ${_bankNameCtrl.text.trim()}');
-      if (_accountHolderCtrl.text.trim().isNotEmpty) bankParts.add('Beneficiary: ${_accountHolderCtrl.text.trim()}');
-      if (_ibanCtrl.text.trim().isNotEmpty) bankParts.add('IBAN: ${_ibanCtrl.text.trim()}');
-      if (_swiftCtrl.text.trim().isNotEmpty) bankParts.add('SWIFT: ${_swiftCtrl.text.trim()}');
-      if (bankParts.isNotEmpty) {
-        final bText = 'Wire Details: ${bankParts.join(' • ')}';
-        fullNotes = fullNotes.isEmpty ? bText : '$fullNotes\n$bText';
-      }
-    }
+    final wireLine = _includeBankDetails
+        ? _WireDetailsHelper.formatLine(
+            bankName: _bankNameCtrl.text.trim(),
+            accountHolder: _accountHolderCtrl.text.trim(),
+            accountNumber: _accountNumberCtrl.text.trim(),
+            iban: _ibanCtrl.text.trim(),
+            swift: _swiftCtrl.text.trim(),
+          )
+        : '';
+    final String fullNotes = _WireDetailsHelper.mergeNotes(_notesCtrl.text.trim(), wireLine);
 
     final newInvoiceNumber = 'INV-${DateTime.now().year}-${(store.invoices.length + 1).toString().padLeft(4, '0')}';
 
@@ -2595,7 +2691,7 @@ class _CreateInvoiceModalState extends State<_CreateInvoiceModal> {
       notes: fullNotes,
       orderNumber: _orderNumberCtrl.text.trim().isEmpty ? null : _orderNumberCtrl.text.trim(),
       subject: _subjectCtrl.text.trim().isEmpty ? null : _subjectCtrl.text.trim(),
-      paymentTerms: _paymentTerms,
+      paymentTerms: _includeDueDate ? _paymentTerms : 'NO_DUE_DATE',
       templateFamily: _templateFamily,
       isTaxInclusive: _isTaxInclusive,
       customerNotes: _customerNotesCtrl.text.trim().isEmpty ? null : _customerNotesCtrl.text.trim(),
@@ -2661,6 +2757,7 @@ class _CreateInvoiceModalState extends State<_CreateInvoiceModal> {
                               Text('Customer / Client', style: AppTypography.tableHeader),
                               const SizedBox(height: 6),
                               DropdownButtonFormField<String>(
+                                isExpanded: true,
                                 initialValue: _selectedCustomerMode,
                                 decoration: const InputDecoration(contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12)),
                                 items: [
@@ -2755,31 +2852,48 @@ class _CreateInvoiceModalState extends State<_CreateInvoiceModal> {
                           ),
                         ),
                         const SizedBox(width: 16),
-                        // Due Date
+                        // Due Date (Optional)
                         Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text('Due Date', style: AppTypography.tableHeader),
+                              Row(
+                                children: [
+                                  SizedBox(
+                                    width: 20,
+                                    height: 20,
+                                    child: Checkbox(
+                                      value: _includeDueDate,
+                                      onChanged: (v) => setState(() => _includeDueDate = v ?? false),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Text('Due Date (Optional)', style: AppTypography.tableHeader),
+                                ],
+                              ),
                               const SizedBox(height: 6),
                               InkWell(
-                                onTap: () async {
-                                  final picked = await showDatePicker(
-                                    context: context,
-                                    initialDate: _dueDate,
-                                    firstDate: DateTime(2020),
-                                    lastDate: DateTime(2035),
-                                  );
-                                  if (picked != null) setState(() => _dueDate = picked);
-                                },
+                                onTap: !_includeDueDate
+                                    ? null
+                                    : () async {
+                                        final picked = await showDatePicker(
+                                          context: context,
+                                          initialDate: _dueDate,
+                                          firstDate: DateTime(2020),
+                                          lastDate: DateTime(2035),
+                                        );
+                                        if (picked != null) setState(() => _dueDate = picked);
+                                      },
                                 child: InputDecorator(
                                   decoration: const InputDecoration(
                                     contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                                     suffixIcon: Icon(Icons.event_available, size: 16),
                                   ),
                                   child: Text(
-                                    '${_dueDate.year}-${_dueDate.month.toString().padLeft(2, '0')}-${_dueDate.day.toString().padLeft(2, '0')}',
-                                    style: AppTypography.body,
+                                    _includeDueDate
+                                        ? '${_dueDate.year}-${_dueDate.month.toString().padLeft(2, '0')}-${_dueDate.day.toString().padLeft(2, '0')}'
+                                        : 'Optional (Not Set)',
+                                    style: _includeDueDate ? AppTypography.body : AppTypography.bodySecondary,
                                   ),
                                 ),
                               ),
@@ -2795,6 +2909,7 @@ class _CreateInvoiceModalState extends State<_CreateInvoiceModal> {
                               Text('Payment Terms', style: AppTypography.tableHeader),
                               const SizedBox(height: 6),
                               DropdownButtonFormField<String>(
+                                isExpanded: true,
                                 value: _paymentTerms,
                                 decoration: const InputDecoration(
                                   contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
@@ -2810,6 +2925,9 @@ class _CreateInvoiceModalState extends State<_CreateInvoiceModal> {
                                     setState(() {
                                       _paymentTerms = val;
                                       _dueDate = _calculateDueDate(_supplyDate, val);
+                                      if (val != 'Due on Receipt') {
+                                        _includeDueDate = true;
+                                      }
                                     });
                                   }
                                 },
@@ -2850,6 +2968,7 @@ class _CreateInvoiceModalState extends State<_CreateInvoiceModal> {
                         const SizedBox(width: 14),
                         Expanded(
                           child: DropdownButtonFormField<String>(
+                            isExpanded: true,
                             value: _templateFamily,
                             decoration: const InputDecoration(
                               labelText: 'Template Family',
@@ -3048,6 +3167,7 @@ class _CreateInvoiceModalState extends State<_CreateInvoiceModal> {
                                 SizedBox(
                                   width: 155,
                                   child: DropdownButtonFormField<String>(
+                                    isExpanded: true,
                                     initialValue: line.vatTreatment,
                                     decoration: const InputDecoration(
                                       contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 6),
@@ -3209,6 +3329,13 @@ class _CreateInvoiceModalState extends State<_CreateInvoiceModal> {
                                             child: TextField(
                                               controller: _ibanCtrl,
                                               decoration: const InputDecoration(labelText: 'IBAN Number', isDense: true),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: TextField(
+                                              controller: _accountNumberCtrl,
+                                              decoration: const InputDecoration(labelText: 'Account #', isDense: true),
                                             ),
                                           ),
                                           const SizedBox(width: 8),
@@ -3393,6 +3520,7 @@ class _EditInvoiceModal extends StatefulWidget {
 class _EditInvoiceModalState extends State<_EditInvoiceModal> {
   late String _selectedCustomerMode;
   late DateTime _dueDate;
+  late bool _includeDueDate;
   late TextEditingController _notesCtrl;
   late TextEditingController _orderNumberCtrl;
   late TextEditingController _subjectCtrl;
@@ -3403,8 +3531,10 @@ class _EditInvoiceModalState extends State<_EditInvoiceModal> {
   late bool _reversePayments;
   bool _includeBankDetails = true;
   bool _hydratedBank = false;
+  String? _invoiceWireLine;
   final TextEditingController _bankNameCtrl = TextEditingController();
   final TextEditingController _accountHolderCtrl = TextEditingController();
+  final TextEditingController _accountNumberCtrl = TextEditingController();
   final TextEditingController _ibanCtrl = TextEditingController();
   final TextEditingController _swiftCtrl = TextEditingController();
   final List<_LineDraft> _lines = [];
@@ -3413,11 +3543,21 @@ class _EditInvoiceModalState extends State<_EditInvoiceModal> {
   void initState() {
     super.initState();
     _selectedCustomerMode = widget.invoice.customerId ?? '__WALKIN__';
+    _includeDueDate = widget.invoice.hasDueDate;
     _dueDate = widget.invoice.dueDate;
-    _notesCtrl = TextEditingController(text: widget.invoice.notes);
+    final parsed = _WireDetailsHelper.parse(widget.invoice.notes);
+    _notesCtrl = TextEditingController(text: parsed.cleanNotes);
+    _invoiceWireLine = parsed.wireLine;
+    if (parsed.wireLine != null) {
+      _bankNameCtrl.text = parsed.bankName;
+      _accountHolderCtrl.text = parsed.accountHolder;
+      _accountNumberCtrl.text = parsed.accountNumber;
+      _ibanCtrl.text = parsed.iban;
+      _swiftCtrl.text = parsed.swift;
+    }
     _orderNumberCtrl = TextEditingController(text: widget.invoice.orderNumber ?? '');
     _subjectCtrl = TextEditingController(text: widget.invoice.subject ?? '');
-    _paymentTerms = widget.invoice.paymentTerms;
+    _paymentTerms = widget.invoice.paymentTerms == 'NO_DUE_DATE' ? 'Due on Receipt' : widget.invoice.paymentTerms;
     _templateFamily = widget.invoice.templateFamily;
     _customerNotesCtrl = TextEditingController(text: widget.invoice.customerNotes ?? '');
     _termsCtrl = TextEditingController(text: widget.invoice.termsAndConditions ?? '');
@@ -3449,14 +3589,17 @@ class _EditInvoiceModalState extends State<_EditInvoiceModal> {
     super.didChangeDependencies();
     if (!_hydratedBank) {
       _hydratedBank = true;
-      final company = ApexScope.of(context).authService.currentCompany;
-      final invSettings = company?.invoiceSettings ?? {};
-      final bank = invSettings['bankDetails'] is Map ? (invSettings['bankDetails'] as Map) : {};
-      _bankNameCtrl.text = bank['bankName']?.toString() ?? 'Apex Commercial Bank';
-      _accountHolderCtrl.text = bank['accountHolder']?.toString() ??
-          (company != null && company.legalName.isNotEmpty ? company.legalName : (company?.name ?? ''));
-      _ibanCtrl.text = bank['iban']?.toString() ?? 'BH00APEX00001234567890';
-      _swiftCtrl.text = bank['swift']?.toString() ?? 'APEXBHBM';
+      if (_invoiceWireLine == null) {
+        final company = ApexScope.of(context).authService.currentCompany;
+        final invSettings = company?.invoiceSettings ?? {};
+        final bank = invSettings['bankDetails'] is Map ? (invSettings['bankDetails'] as Map) : {};
+        _bankNameCtrl.text = bank['bankName']?.toString() ?? '';
+        _accountHolderCtrl.text = bank['accountHolder']?.toString() ??
+            (company != null && company.legalName.isNotEmpty ? company.legalName : (company?.name ?? ''));
+        _accountNumberCtrl.text = bank['accountNumber']?.toString() ?? '';
+        _ibanCtrl.text = bank['iban']?.toString() ?? '';
+        _swiftCtrl.text = bank['swift']?.toString() ?? '';
+      }
     }
   }
 
@@ -3469,6 +3612,7 @@ class _EditInvoiceModalState extends State<_EditInvoiceModal> {
     _termsCtrl.dispose();
     _bankNameCtrl.dispose();
     _accountHolderCtrl.dispose();
+    _accountNumberCtrl.dispose();
     _ibanCtrl.dispose();
     _swiftCtrl.dispose();
     for (final l in _lines) {
@@ -3507,32 +3651,28 @@ class _EditInvoiceModalState extends State<_EditInvoiceModal> {
       return;
     }
 
-    String fullNotes = _notesCtrl.text.trim();
-    if (_includeBankDetails) {
-      final bankParts = <String>[];
-      if (_bankNameCtrl.text.trim().isNotEmpty) bankParts.add('Bank: ${_bankNameCtrl.text.trim()}');
-      if (_accountHolderCtrl.text.trim().isNotEmpty) bankParts.add('Beneficiary: ${_accountHolderCtrl.text.trim()}');
-      if (_ibanCtrl.text.trim().isNotEmpty) bankParts.add('IBAN: ${_ibanCtrl.text.trim()}');
-      if (_swiftCtrl.text.trim().isNotEmpty) bankParts.add('SWIFT: ${_swiftCtrl.text.trim()}');
-      if (bankParts.isNotEmpty) {
-        final bText = 'Wire Details: ${bankParts.join(' • ')}';
-        if (!fullNotes.contains(bText)) {
-          fullNotes = fullNotes.isEmpty ? bText : '$fullNotes\n$bText';
-        }
-      }
-    }
+    final wireLine = _includeBankDetails
+        ? _WireDetailsHelper.formatLine(
+            bankName: _bankNameCtrl.text.trim(),
+            accountHolder: _accountHolderCtrl.text.trim(),
+            accountNumber: _accountNumberCtrl.text.trim(),
+            iban: _ibanCtrl.text.trim(),
+            swift: _swiftCtrl.text.trim(),
+          )
+        : '';
+    final String fullNotes = _WireDetailsHelper.mergeNotes(_notesCtrl.text.trim(), wireLine);
 
     widget.onInvoiceUpdated({
       'customerId': _selectedCustomerMode == '__WALKIN__' ? null : _selectedCustomerMode,
-      'dueDate': _dueDate.toUtc().toIso8601String(),
+      'dueDate': _includeDueDate ? _dueDate.toUtc().toIso8601String() : null,
       'notes': fullNotes,
       'reversePayments': _reversePayments,
-      if (_orderNumberCtrl.text.trim().isNotEmpty) 'orderNumber': _orderNumberCtrl.text.trim(),
-      if (_subjectCtrl.text.trim().isNotEmpty) 'subject': _subjectCtrl.text.trim(),
-      'paymentTerms': _paymentTerms,
+      'orderNumber': _orderNumberCtrl.text.trim().isEmpty ? null : _orderNumberCtrl.text.trim(),
+      'subject': _subjectCtrl.text.trim().isEmpty ? null : _subjectCtrl.text.trim(),
+      'paymentTerms': _includeDueDate ? _paymentTerms : 'NO_DUE_DATE',
       'templateFamily': _templateFamily,
-      if (_customerNotesCtrl.text.trim().isNotEmpty) 'customerNotes': _customerNotesCtrl.text.trim(),
-      if (_termsCtrl.text.trim().isNotEmpty) 'termsAndConditions': _termsCtrl.text.trim(),
+      'customerNotes': _customerNotesCtrl.text.trim().isEmpty ? null : _customerNotesCtrl.text.trim(),
+      'termsAndConditions': _termsCtrl.text.trim().isEmpty ? null : _termsCtrl.text.trim(),
       'lines': validLines
           .map((l) => {
                 if (l.productId != null) 'productId': l.productId,
@@ -3632,6 +3772,7 @@ class _EditInvoiceModalState extends State<_EditInvoiceModal> {
                               Text('Customer / Client', style: AppTypography.tableHeader),
                               const SizedBox(height: 6),
                               DropdownButtonFormField<String>(
+                                isExpanded: true,
                                 initialValue: _selectedCustomerMode,
                                 decoration: const InputDecoration(contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12)),
                                 items: [
@@ -3656,28 +3797,123 @@ class _EditInvoiceModalState extends State<_EditInvoiceModal> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text('Payment Due Date', style: AppTypography.tableHeader),
+                              Row(
+                                children: [
+                                  SizedBox(
+                                    width: 20,
+                                    height: 20,
+                                    child: Checkbox(
+                                      value: _includeDueDate,
+                                      onChanged: (v) => setState(() => _includeDueDate = v ?? false),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Text('Due Date (Optional)', style: AppTypography.tableHeader),
+                                ],
+                              ),
                               const SizedBox(height: 6),
                               InkWell(
-                                onTap: () async {
-                                  final picked = await showDatePicker(
-                                    context: context,
-                                    initialDate: _dueDate,
-                                    firstDate: DateTime(2020),
-                                    lastDate: DateTime(2035),
-                                  );
-                                  if (picked != null) setState(() => _dueDate = picked);
-                                },
+                                onTap: !_includeDueDate
+                                    ? null
+                                    : () async {
+                                        final picked = await showDatePicker(
+                                          context: context,
+                                          initialDate: _dueDate,
+                                          firstDate: DateTime(2020),
+                                          lastDate: DateTime(2035),
+                                        );
+                                        if (picked != null) setState(() => _dueDate = picked);
+                                      },
                                 child: InputDecorator(
                                   decoration: const InputDecoration(
                                     contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                                     suffixIcon: Icon(Icons.event_available, size: 16),
                                   ),
                                   child: Text(
-                                    '${_dueDate.year}-${_dueDate.month.toString().padLeft(2, '0')}-${_dueDate.day.toString().padLeft(2, '0')}'),
+                                    _includeDueDate
+                                        ? '${_dueDate.year}-${_dueDate.month.toString().padLeft(2, '0')}-${_dueDate.day.toString().padLeft(2, '0')}'
+                                        : 'Optional (Not Set)',
+                                    style: _includeDueDate ? AppTypography.body : AppTypography.bodySecondary,
+                                  ),
                                 ),
                               ),
                             ],
+                          ),
+                        ),
+                      ],
+                    ),
+
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _orderNumberCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Order # / PO Reference',
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          flex: 2,
+                          child: TextField(
+                            controller: _subjectCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Subject / Project Title',
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: DropdownButtonFormField<String>(
+                            isExpanded: true,
+                            value: ['Due on Receipt', 'Net 15', 'Net 30', 'Net 60'].contains(_paymentTerms)
+                                ? _paymentTerms
+                                : 'Due on Receipt',
+                            decoration: const InputDecoration(labelText: 'Payment Terms', isDense: true),
+                            items: const [
+                              DropdownMenuItem(value: 'Due on Receipt', child: Text('Due on Receipt')),
+                              DropdownMenuItem(value: 'Net 15', child: Text('Net 15 Days')),
+                              DropdownMenuItem(value: 'Net 30', child: Text('Net 30 Days')),
+                              DropdownMenuItem(value: 'Net 60', child: Text('Net 60 Days')),
+                            ],
+                            onChanged: (val) {
+                              if (val != null) {
+                                setState(() {
+                                  _paymentTerms = val;
+                                  if (val != 'Due on Receipt') _includeDueDate = true;
+                                });
+                              }
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: DropdownButtonFormField<String>(
+                            isExpanded: true,
+                            value: [
+                              'APEX_MODERN',
+                              'CLASSIC_EXEC',
+                              'MINIMAL_STUDIO',
+                              'INDUSTRIAL_COMPACT',
+                              'EMERALD_COMMERCIAL',
+                            ].contains(_templateFamily)
+                                ? _templateFamily
+                                : 'APEX_MODERN',
+                            decoration: const InputDecoration(labelText: 'Template Family', isDense: true),
+                            items: const [
+                              DropdownMenuItem(value: 'APEX_MODERN', child: Text('Apex Modern')),
+                              DropdownMenuItem(value: 'CLASSIC_EXEC', child: Text('Classic Executive')),
+                              DropdownMenuItem(value: 'MINIMAL_STUDIO', child: Text('Minimalist Studio')),
+                              DropdownMenuItem(value: 'INDUSTRIAL_COMPACT', child: Text('Industrial Compact')),
+                              DropdownMenuItem(value: 'EMERALD_COMMERCIAL', child: Text('Emerald Commercial')),
+                            ],
+                            onChanged: (val) {
+                              if (val != null) setState(() => _templateFamily = val);
+                            },
                           ),
                         ),
                       ],
@@ -3687,10 +3923,58 @@ class _EditInvoiceModalState extends State<_EditInvoiceModal> {
 
                     // Table Header for Lines
                     Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        const Icon(Icons.format_list_bulleted, size: 18, color: AppColors.primaryAccent),
-                        const SizedBox(width: 6),
-                        Text('Line Items', style: AppTypography.cardHeading),
+                        Row(
+                          children: [
+                            const Icon(Icons.format_list_bulleted, size: 18, color: AppColors.primaryAccent),
+                            const SizedBox(width: 6),
+                            Text('Line Items', style: AppTypography.cardHeading),
+                          ],
+                        ),
+                        PopupMenuButton<ProductModel>(
+                          tooltip: 'Add item from catalog',
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                            decoration: BoxDecoration(
+                              color: AppColors.surfaceSubtle,
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(color: AppColors.border),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.list_alt, size: 16, color: AppColors.primaryAccent),
+                                const SizedBox(width: 6),
+                                Text('Add from Product Catalog', style: AppTypography.buttonText.copyWith(color: AppColors.primaryAccent)),
+                                const Icon(Icons.arrow_drop_down, size: 18, color: AppColors.secondaryText),
+                              ],
+                            ),
+                          ),
+                          onSelected: (prod) {
+                            _addLine(_LineDraft(
+                              productId: prod.id,
+                              description: prod.name,
+                              specifications: prod.description ?? '',
+                              qty: '1',
+                              unitPrice: prod.sellingPrice.toStringAsFixed(3),
+                              vatTreatment: 'standard',
+                              isSpecsExpanded: (prod.description ?? '').trim().isNotEmpty,
+                            ));
+                          },
+                          itemBuilder: (ctx) => ApexScope.of(context).apexStore.products.map((p) {
+                            return PopupMenuItem<ProductModel>(
+                              value: p,
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Text(p.name, style: AppTypography.bodyMedium),
+                                  const SizedBox(width: 16),
+                                  Text(CurrencyFormatter.formatBHD(p.sellingPrice), style: AppTypography.financialTableAmount),
+                                ],
+                              ),
+                            );
+                          }).toList(),
+                        ),
                       ],
                     ),
                     const SizedBox(height: 8),
@@ -3762,6 +4046,7 @@ class _EditInvoiceModalState extends State<_EditInvoiceModal> {
                             SizedBox(
                               width: 110,
                               child: DropdownButtonFormField<String>(
+                                isExpanded: true,
                                 value: line.vatTreatment,
                                 decoration: const InputDecoration(isDense: true, contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8)),
                                 items: const [
@@ -3819,16 +4104,34 @@ class _EditInvoiceModalState extends State<_EditInvoiceModal> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text('Notes on the Invoice', style: AppTypography.tableHeader),
+                               Text('Notes on the Invoice', style: AppTypography.tableHeader),
                               const SizedBox(height: 6),
                               TextField(
                                 controller: _notesCtrl,
-                                maxLines: 3,
+                                maxLines: 2,
                                 style: AppTypography.body,
                                 decoration: const InputDecoration(
                                   hintText: 'e.g. Terms or remarks',
                                   contentPadding: EdgeInsets.all(12),
                                 ),
+                              ),
+                              const SizedBox(height: 10),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: TextField(
+                                      controller: _customerNotesCtrl,
+                                      decoration: const InputDecoration(labelText: 'Customer Notes', isDense: true),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: TextField(
+                                      controller: _termsCtrl,
+                                      decoration: const InputDecoration(labelText: 'Terms & Conditions', isDense: true),
+                                    ),
+                                  ),
+                                ],
                               ),
                               const SizedBox(height: 12),
                               Container(
@@ -3890,6 +4193,13 @@ class _EditInvoiceModalState extends State<_EditInvoiceModal> {
                                             child: TextField(
                                               controller: _ibanCtrl,
                                               decoration: const InputDecoration(labelText: 'IBAN Number', isDense: true),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: TextField(
+                                              controller: _accountNumberCtrl,
+                                              decoration: const InputDecoration(labelText: 'Account #', isDense: true),
                                             ),
                                           ),
                                           const SizedBox(width: 8),
@@ -4043,5 +4353,109 @@ class _EditInvoiceModalState extends State<_EditInvoiceModal> {
         ),
       ),
     );
+  }
+}
+
+/// Shared parser/formatter separating clean user notes from per-invoice `Wire Details:` lines
+/// so creating, editing, previewing, and exporting invoices stays consistent without duplication.
+class _WireDetailsHelper {
+  static ({
+    String cleanNotes,
+    String? wireLine,
+    String bankName,
+    String accountHolder,
+    String accountNumber,
+    String iban,
+    String swift,
+  }) parse(String rawNotes) {
+    final lines = rawNotes.split('\n');
+    final kept = <String>[];
+    String? wireLine;
+    String bankName = '';
+    String accountHolder = '';
+    String accountNumber = '';
+    String iban = '';
+    String swift = '';
+
+    for (final line in lines) {
+      final trimmed = line.trim();
+      if (trimmed.startsWith('Wire Details:')) {
+        wireLine = trimmed.substring('Wire Details:'.length).trim();
+        for (final part in wireLine.split('•')) {
+          final p = part.trim();
+          if (p.startsWith('Bank:')) {
+            bankName = p.substring('Bank:'.length).trim();
+          } else if (p.startsWith('Beneficiary:')) {
+            accountHolder = p.substring('Beneficiary:'.length).trim();
+          } else if (p.startsWith('Acc #:')) {
+            accountNumber = p.substring('Acc #:'.length).trim();
+          } else if (p.startsWith('IBAN:')) {
+            iban = p.substring('IBAN:'.length).trim();
+          } else if (p.startsWith('SWIFT:')) {
+            swift = p.substring('SWIFT:'.length).trim();
+          }
+        }
+      } else {
+        kept.add(line);
+      }
+    }
+
+    return (
+      cleanNotes: kept.join('\n').trim(),
+      wireLine: wireLine,
+      bankName: bankName,
+      accountHolder: accountHolder,
+      accountNumber: accountNumber,
+      iban: iban,
+      swift: swift,
+    );
+  }
+
+  static String formatLine({
+    required String bankName,
+    required String accountHolder,
+    required String accountNumber,
+    required String iban,
+    required String swift,
+  }) {
+    final parts = <String>[];
+    if (bankName.isNotEmpty) parts.add('Bank: $bankName');
+    if (accountHolder.isNotEmpty) parts.add('Beneficiary: $accountHolder');
+    if (accountNumber.isNotEmpty) parts.add('Acc #: $accountNumber');
+    if (iban.isNotEmpty) parts.add('IBAN: $iban');
+    if (swift.isNotEmpty) parts.add('SWIFT: $swift');
+    return parts.isEmpty ? '' : 'Wire Details: ${parts.join(' • ')}';
+  }
+
+  static String mergeNotes(String cleanNotes, String wireLine) {
+    if (wireLine.isEmpty) return cleanNotes;
+    if (cleanNotes.isEmpty) return wireLine;
+    return '$cleanNotes\n$wireLine';
+  }
+
+  static String resolveForPdf(String? invoiceWireLine, dynamic companyBankSetting) {
+    if (invoiceWireLine != null && invoiceWireLine.trim().isNotEmpty) {
+      return invoiceWireLine.trim();
+    }
+    if (companyBankSetting is Map && companyBankSetting.isNotEmpty) {
+      final parts = <String>[];
+      if (companyBankSetting['bankName']?.toString().trim().isNotEmpty == true) {
+        parts.add('Bank: ${companyBankSetting['bankName'].toString().trim()}');
+      }
+      if (companyBankSetting['accountHolder']?.toString().trim().isNotEmpty == true) {
+        parts.add('Beneficiary: ${companyBankSetting['accountHolder'].toString().trim()}');
+      }
+      if (companyBankSetting['iban']?.toString().trim().isNotEmpty == true) {
+        parts.add('IBAN: ${companyBankSetting['iban'].toString().trim()}');
+      }
+      if (companyBankSetting['accountNumber']?.toString().trim().isNotEmpty == true) {
+        parts.add('Acc #: ${companyBankSetting['accountNumber'].toString().trim()}');
+      }
+      if (companyBankSetting['swift']?.toString().trim().isNotEmpty == true) {
+        parts.add('SWIFT: ${companyBankSetting['swift'].toString().trim()}');
+      }
+      if (parts.isNotEmpty) return parts.join(' • ');
+    }
+    return '';
   }
 }

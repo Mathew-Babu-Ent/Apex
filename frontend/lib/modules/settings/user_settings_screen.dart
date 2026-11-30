@@ -183,11 +183,11 @@ class _UserSettingsScreenState extends State<UserSettingsScreen> with SingleTick
   final _customFolderCtrl = TextEditingController();
   final _invoiceHeaderNoteCtrl = TextEditingController(text: 'Thank you for your business with Apex Commercial Trading.');
   final _invoiceTermsCtrl = TextEditingController(text: 'Payment due upon receipt unless on an approved Customer Tab.');
-  final _bankNameCtrl = TextEditingController(text: 'Apex Commercial Bank');
-  final _accountHolderCtrl = TextEditingController(text: 'Apex Commercial Enterprise W.L.L.');
-  final _ibanCtrl = TextEditingController(text: 'BH00APEX00001234567890');
-  final _accountNumberCtrl = TextEditingController(text: '1234567890');
-  final _swiftCtrl = TextEditingController(text: 'APEXBHBM');
+  final _bankNameCtrl = TextEditingController();
+  final _accountHolderCtrl = TextEditingController();
+  final _ibanCtrl = TextEditingController();
+  final _accountNumberCtrl = TextEditingController();
+  final _swiftCtrl = TextEditingController();
 
   // POS & Print Customization State
   final _receiptTaglineCtrl = TextEditingController(text: 'High Performance Systems & Warranty Center');

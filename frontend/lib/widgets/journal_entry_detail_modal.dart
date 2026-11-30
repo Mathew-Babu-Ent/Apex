@@ -7,6 +7,7 @@ import '../core/theme/app_typography.dart';
 import '../core/utils/currency_formatter.dart';
 import '../core/widgets/app_card.dart';
 import '../core/widgets/status_badge.dart';
+import 'edit_journal_entry_modal.dart';
 
 /// Interactive modal for inspecting a full balanced Journal Entry voucher.
 /// Provides direct drill-down to any linked Source Invoice / Receipt.
@@ -299,6 +300,29 @@ class JournalEntryDetailModal extends StatelessWidget {
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.end,
                   children: [
+                    if (linkedInvoice != null && onOpenInvoice != null) ...[
+                      OutlinedButton.icon(
+                        onPressed: () {
+                          Navigator.pop(context);
+                          onOpenInvoice!(linkedInvoice!);
+                        },
+                        icon: const Icon(Icons.receipt_long, size: 16),
+                        label: Text('Open Invoice ${linkedInvoice.invoiceNumber}'),
+                      ),
+                      const SizedBox(width: 10),
+                    ],
+                    if (!isReversed && ApexScope.of(context).authService.hasPermission('accounting.journal.edit')) ...[
+                      OutlinedButton.icon(
+                        onPressed: () {
+                          final parentContext = Navigator.of(context).context;
+                          Navigator.pop(context);
+                          EditJournalEntryModal.show(parentContext, entry: entry);
+                        },
+                        icon: const Icon(Icons.edit_outlined, size: 16),
+                        label: const Text('Edit Journal Entry'),
+                      ),
+                      const SizedBox(width: 10),
+                    ],
                     OutlinedButton(
                       onPressed: () => Navigator.pop(context),
                       child: const Text('Close'),

@@ -163,6 +163,14 @@ class _BankingScreenState extends State<BankingScreen> with SingleTickerProvider
 
   @override
   Widget build(BuildContext context) {
+    final store = ApexScope.of(context).apexStore;
+    return ListenableBuilder(
+      listenable: store,
+      builder: (context, _) => _buildView(context),
+    );
+  }
+
+  Widget _buildView(BuildContext context) {
     final scope = ApexScope.of(context);
     final store = scope.apexStore;
     final company = scope.authService.currentCompany;

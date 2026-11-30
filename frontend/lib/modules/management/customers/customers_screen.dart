@@ -711,6 +711,14 @@ class _CustomersScreenState extends State<CustomersScreen> with SingleTickerProv
   @override
   Widget build(BuildContext context) {
     final store = ApexScope.of(context).apexStore;
+    return ListenableBuilder(
+      listenable: store,
+      builder: (context, _) => _buildView(context),
+    );
+  }
+
+  Widget _buildView(BuildContext context) {
+    final store = ApexScope.of(context).apexStore;
     final filteredCustomers = store.customers.where((c) {
       if (_selectedCategoryFilter != 'ALL' && c.category != _selectedCategoryFilter) {
         return false;

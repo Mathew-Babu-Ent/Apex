@@ -133,6 +133,8 @@ class SyncEngine extends ChangeNotifier {
   String? _lastError;
   Timer? _syncTimer;
   Timer? _initialSyncTimer;
+  Future<void>? _activeSyncFuture;
+  bool _resyncRequested = false;
   bool _disposed = false;
   StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
 
@@ -214,19 +216,35 @@ class SyncEngine extends ChangeNotifier {
   }
 
   /// Triggers a 2-way batch sync cycle on demand or on schedule.
-  Future<void> syncNow() async {
-    if (_status == SyncStatus.syncing) return;
-    if (!LocalDatabase.isInitialized) return;
+  /// Coalesces concurrent callers onto the active sync future so callers that
+  /// `await syncEngine.syncNow()` before firing dependent REST calls truly wait
+  /// for in-flight outbox pushes to finish on the server.
+  Future<void> syncNow() {
+    if (_activeSyncFuture != null) {
+      _resyncRequested = true;
+      return _activeSyncFuture!;
+    }
+    if (!LocalDatabase.isInitialized) return Future.value();
+    final future = _executeSyncNow();
+    _activeSyncFuture = future.whenComplete(() {
+      _activeSyncFuture = null;
+    });
+    return _activeSyncFuture!;
+  }
 
+  Future<void> _executeSyncNow() async {
     try {
       _status = SyncStatus.syncing;
       notifyListeners();
 
-      // 1. Push pending local mutations in batched chunks
-      await _pushMutations();
+      do {
+        _resyncRequested = false;
+        // 1. Push pending local mutations in batched chunks
+        await _pushMutations();
 
-      // 2. Pull incremental updates from cloud (model decoding runs in background isolate)
-      await _pullUpdates();
+        // 2. Pull incremental updates from cloud (model decoding runs in background isolate)
+        await _pullUpdates();
+      } while (_resyncRequested && _isOnline && !_disposed);
 
       // 3. Update pending count
       _pendingCount = await OutboxRepository.getPendingCount();
@@ -411,7 +429,12 @@ class SyncEngine extends ChangeNotifier {
       await LocalRepository.saveAccounts(parsed.accounts, resolvedCid);
     }
     if (parsed.journals.isNotEmpty && resolvedCid.isNotEmpty) {
-      await LocalRepository.saveJournalEntries(parsed.journals, resolvedCid);
+      final outboxEmpty = await OutboxRepository.getPendingCount() == 0;
+      await LocalRepository.saveJournalEntries(
+        parsed.journals,
+        resolvedCid,
+        pruneLocalPlaceholders: outboxEmpty,
+      );
     }
     if (parsed.expenses.isNotEmpty && resolvedCid.isNotEmpty) {
       await LocalRepository.saveExpenses(parsed.expenses, resolvedCid);

@@ -85,6 +85,15 @@ class AuthService extends ChangeNotifier {
   Future<void> _refreshSessionInBackground() async {
     try {
       await refreshProfileAndCompany();
+      // Silently renew JWT so long-running desktop sessions stay valid without unexpected 401 expirations.
+      try {
+        final refreshed = await apiClient.postJson('/api/v1/auth/refresh', {});
+        final newToken = refreshed['token']?.toString();
+        if (newToken != null && newToken.isNotEmpty) {
+          apiClient.updateToken(newToken);
+          await tokenStore.saveToken(newToken);
+        }
+      } catch (_) {}
     } on ApiException catch (e) {
       if (e.statusCode == 401 || e.statusCode == 403) {
         await logout();

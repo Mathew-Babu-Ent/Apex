@@ -8,6 +8,7 @@ import '../../core/widgets/app_card.dart';
 import '../../core/widgets/date_range_filter_button.dart';
 import '../../core/widgets/status_badge.dart';
 import '../../core/sync/data_refresh_notifier.dart';
+import '../../widgets/edit_journal_entry_modal.dart';
 import '../../widgets/journal_entry_detail_modal.dart';
 
 /// Accounts & Ledgers Screen:
@@ -218,15 +219,20 @@ class _AccountsLedgerScreenState extends State<AccountsLedgerScreen> {
   @override
   Widget build(BuildContext context) {
     final store = ApexScope.of(context).apexStore;
-    if (_selectedAccount != null) {
-      final latest = store.chartOfAccounts.cast<AccountModel?>().firstWhere(
-            (a) => a?.id == _selectedAccount!.id || a?.code == _selectedAccount!.code,
-            orElse: () => _selectedAccount,
-          );
-      return _buildAccountSubpage(latest ?? _selectedAccount!);
-    }
+    return ListenableBuilder(
+      listenable: store,
+      builder: (context, _) {
+        if (_selectedAccount != null) {
+          final latest = store.chartOfAccounts.cast<AccountModel?>().firstWhere(
+                (a) => a?.id == _selectedAccount!.id || a?.code == _selectedAccount!.code,
+                orElse: () => _selectedAccount,
+              );
+          return _buildAccountSubpage(latest ?? _selectedAccount!);
+        }
 
-    return _buildCompactAccountsList();
+        return _buildCompactAccountsList();
+      },
+    );
   }
 
   Widget _buildCompactAccountsList() {
@@ -493,7 +499,7 @@ class _AccountsLedgerScreenState extends State<AccountsLedgerScreen> {
             entry: je,
             date: je.date,
             ref: je.referenceNumber,
-            desc: line.description.isNotEmpty ? line.description : je.description,
+            desc: je.description.isNotEmpty ? je.description : line.description,
             debit: line.debit,
             credit: line.credit,
             source: je.sourceTransaction,
@@ -703,15 +709,15 @@ class _AccountsLedgerScreenState extends State<AccountsLedgerScreen> {
                 : SingleChildScrollView(
                     scrollDirection: Axis.horizontal,
                     child: ConstrainedBox(
-                      constraints: const BoxConstraints(minWidth: 880),
+                      constraints: const BoxConstraints(minWidth: 960),
                       child: Table(
                         columnWidths: const {
                           0: FlexColumnWidth(1.3),
-                          1: FlexColumnWidth(1.7),
-                          2: FlexColumnWidth(3.5),
-                          3: FlexColumnWidth(1.6),
-                          4: FlexColumnWidth(1.6),
-                          5: FlexColumnWidth(1.3),
+                          1: FlexColumnWidth(2.0),
+                          2: FlexColumnWidth(3.3),
+                          3: FlexColumnWidth(1.5),
+                          4: FlexColumnWidth(1.5),
+                          5: FlexColumnWidth(2.0),
                         },
                         children: [
                           TableRow(
@@ -749,11 +755,13 @@ class _AccountsLedgerScreenState extends State<AccountsLedgerScreen> {
                                       JournalEntryDetailModal.show(
                                         context,
                                         entry: tx.entry,
-                                        onOpenInvoice: (inv) => widget.onNavigate?.call('invoices'),
+                                        onOpenInvoice: (inv) => widget.onNavigate?.call('invoicing'),
                                       );
                                     },
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
+                                    child: Wrap(
+                                      spacing: 6,
+                                      runSpacing: 4,
+                                      crossAxisAlignment: WrapCrossAlignment.center,
                                       children: [
                                         Text(
                                           tx.ref,
@@ -765,8 +773,7 @@ class _AccountsLedgerScreenState extends State<AccountsLedgerScreen> {
                                         ),
                                         if (tx.entry.sourceTransaction == 'INVOICE' ||
                                             tx.ref.startsWith('INV-') ||
-                                            tx.desc.toLowerCase().contains('invoice')) ...[
-                                          const SizedBox(width: 6),
+                                            tx.desc.toLowerCase().contains('invoice'))
                                           Container(
                                             padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
                                             decoration: BoxDecoration(
@@ -775,7 +782,6 @@ class _AccountsLedgerScreenState extends State<AccountsLedgerScreen> {
                                             ),
                                             child: const Text('Invoice', style: TextStyle(fontSize: 10, color: AppColors.primaryAccent, fontWeight: FontWeight.w600)),
                                           ),
-                                        ],
                                       ],
                                     ),
                                   ),
@@ -811,10 +817,31 @@ class _AccountsLedgerScreenState extends State<AccountsLedgerScreen> {
                                   child: Center(
                                     child: isReversed
                                         ? const StatusBadge(label: 'Reversed', variant: BadgeVariant.neutral)
-                                        : TextButton.icon(
-                                            onPressed: () => _openReverseJournalDialog(tx.entry),
-                                            icon: const Icon(Icons.undo, size: 15, color: AppColors.danger),
-                                            label: const Text('Reverse', style: TextStyle(fontSize: 12, color: AppColors.danger)),
+                                        : Wrap(
+                                            alignment: WrapAlignment.center,
+                                            spacing: 2,
+                                            runSpacing: 2,
+                                            crossAxisAlignment: WrapCrossAlignment.center,
+                                            children: [
+                                              if (ApexScope.of(context).authService.hasPermission('accounting.journal.edit'))
+                                                IconButton(
+                                                  tooltip: 'Edit Journal Entry',
+                                                  onPressed: () => EditJournalEntryModal.show(context, entry: tx.entry),
+                                                  icon: const Icon(Icons.edit_outlined, size: 16, color: AppColors.primaryAccent),
+                                                  constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                                  padding: EdgeInsets.zero,
+                                                ),
+                                              TextButton.icon(
+                                                style: TextButton.styleFrom(
+                                                  minimumSize: Size.zero,
+                                                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                                ),
+                                                onPressed: () => _openReverseJournalDialog(tx.entry),
+                                                icon: const Icon(Icons.undo, size: 15, color: AppColors.danger),
+                                                label: const Text('Reverse', style: TextStyle(fontSize: 12, color: AppColors.danger)),
+                                              ),
+                                            ],
                                           ),
                                   ),
                                 ),

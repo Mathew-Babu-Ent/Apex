@@ -545,4 +545,81 @@ void main() {
     await tester.pumpAndSettle();
     expect(picked, isNotNull);
   });
+
+  test('OwnerDashboardSummary.fromJson unwraps backend dashboard envelope and object paymentBreakdown', () {
+    final parsed = OwnerDashboardSummary.fromJson({
+      'dashboard': {
+        'financialSummary': {
+          'grossRevenue': 2450.250,
+          'costOfGoodsSold': 900.000,
+          'grossProfit': 1550.250,
+          'grossMarginPercentage': 63.27,
+          'operatingExpenses': 300.000,
+          'netProfit': 1250.250,
+          'netProfitMarginPercentage': 51.03,
+        },
+        'liquidity': {
+          'cashOnHand': 500.000,
+          'bankBalance': 3200.000,
+          'pettyCash': 100.000,
+          'totalCashLiquidity': 3800.000,
+          'accountsReceivable': 650.000,
+          'accountsPayable': 210.000,
+          'vatPayable': 95.000,
+          'inventoryValuation': 1400.000,
+        },
+        'salesMetrics': {
+          'salesCount': 18,
+          'grossSales': 2450.250,
+          'averageOrderValue': 136.125,
+          'paymentBreakdown': {
+            'CASH': {'count': 8, 'total': 850.250},
+            'CARD': {'count': 0, 'total': 0},
+            'BENEFIT_PAY': {'count': 10, 'total': 1600.000},
+          },
+        },
+        'topSellingProducts': [
+          {'productId': 'p1', 'name': 'Blend', 'sku': 'SKU-1', 'quantitySold': 12, 'totalRevenue': 102.0},
+        ],
+        'inventoryAlerts': {'lowStockItemsCount': 2},
+      },
+    });
+
+    expect(parsed.grossRevenue, closeTo(2450.250, 0.001));
+    expect(parsed.netProfit, closeTo(1250.250, 0.001));
+    expect(parsed.totalCashLiquidity, closeTo(3800.000, 0.001));
+    expect(parsed.accountsReceivable, closeTo(650.000, 0.001));
+    expect(parsed.paymentBreakdown['CASH'], closeTo(850.250, 0.001));
+    expect(parsed.paymentBreakdown['BENEFIT_PAY'], closeTo(1600.000, 0.001));
+    expect(parsed.paymentBreakdown.containsKey('CARD'), isFalse);
+    expect(parsed.topSellingProducts.length, equals(1));
+  });
+
+  test('InvoiceModel.hasDueDate handles optional NO_DUE_DATE invoices', () {
+    final noDue = InvoiceModel.fromJson({
+      'id': 'inv-1',
+      'invoiceNumber': 'INV-2026-0001',
+      'paymentTerms': 'NO_DUE_DATE',
+      'issueDate': '2026-11-30T10:00:00Z',
+      'dueDate': '2026-11-30T10:00:00Z',
+      'subtotal': 10.0,
+      'taxTotal': 1.0,
+      'total': 11.0,
+      'amountPaid': 0.0,
+    });
+    expect(noDue.hasDueDate, isFalse);
+
+    final withDue = InvoiceModel.fromJson({
+      'id': 'inv-2',
+      'invoiceNumber': 'INV-2026-0002',
+      'paymentTerms': 'Net 30',
+      'issueDate': '2026-11-30T10:00:00Z',
+      'dueDate': '2026-12-30T10:00:00Z',
+      'subtotal': 10.0,
+      'taxTotal': 1.0,
+      'total': 11.0,
+      'amountPaid': 0.0,
+    });
+    expect(withDue.hasDueDate, isTrue);
+  });
 }

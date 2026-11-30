@@ -84,27 +84,32 @@ void main() {
       if (path == '/api/v1/analytics/owner-dashboard') {
         return http.Response(
           jsonEncode({
-            'financialSummary': {
-              'grossRevenue': 1250.500,
-              'costOfGoodsSold': 400.000,
-              'operatingExpenses': 150.000,
-              'netProfit': 700.500,
-              'netProfitMarginPercentage': 56.0,
+            'dashboard': {
+              'financialSummary': {
+                'grossRevenue': 1250.500,
+                'costOfGoodsSold': 400.000,
+                'operatingExpenses': 150.000,
+                'netProfit': 700.500,
+                'netProfitMarginPercentage': 56.0,
+              },
+              'liquidity': {
+                'cashOnHand': 320.000,
+                'bankBalance': 4500.000,
+                'pettyCash': 100.000,
+                'totalCashLiquidity': 4920.000,
+                'accountsReceivable': 220.000,
+                'accountsPayable': 85.000,
+              },
+              'salesMetrics': {
+                'salesCount': 14,
+                'grossSales': 1250.500,
+                'paymentBreakdown': {
+                  'CASH': {'count': 4, 'total': 320.0},
+                  'BENEFIT_PAY': {'count': 10, 'total': 930.5},
+                },
+              },
+              'topSellingProducts': [],
             },
-            'liquidity': {
-              'cashOnHand': 320.000,
-              'bankBalance': 4500.000,
-              'pettyCash': 100.000,
-              'totalCashLiquidity': 4920.000,
-              'accountsReceivable': 220.000,
-              'accountsPayable': 85.000,
-            },
-            'salesMetrics': {
-              'salesCount': 14,
-              'grossSales': 1250.500,
-              'paymentBreakdown': {'CASH': 320.0, 'BENEFIT_PAY': 930.5},
-            },
-            'topSellingProducts': [],
           }),
           200,
         );

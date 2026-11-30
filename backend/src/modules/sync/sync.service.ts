@@ -230,10 +230,15 @@ export class SyncService {
       }
 
       case 'INVOICE': {
+        const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+        const payload = {
+          ...(mutation.payload as any),
+          ...(uuidRegex.test(mutation.entityId) ? { id: mutation.entityId } : {}),
+        };
         const result = await InvoicingService.createInvoice(
           companyId,
           userId,
-          mutation.payload as any
+          payload
         );
         await rawPrisma.idempotencyRecord.create({
           data: {

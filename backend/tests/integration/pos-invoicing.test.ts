@@ -427,4 +427,73 @@ describe.sequential('Phase 6: POS Engine, Shifts & Invoicing Integration Tests',
     });
     expect(res.statusCode).toBe(401);
   });
+
+  // TEST 11: Optional Due Date + Revert Paid Invoice Back to Unpaid + Edit Reopened Invoice
+  it('Supports optional dueDate, reverting paid invoice to unpaid, and full editing afterwards', async () => {
+    // 1. Create invoice with dueDate omitted (optional due date)
+    const createRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/invoices',
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: {
+        subject: 'Custom Event Catering',
+        lines: [{ description: 'Catering Tray', quantity: 2, unitPrice: 25.0, taxRate: 0.1 }],
+      },
+    });
+    expect(createRes.statusCode).toBe(201);
+    const inv = createRes.json().invoice;
+    expect(inv.paymentTerms).toBe('NO_DUE_DATE');
+
+    // 2. Pay invoice in full via CASH
+    const payRes = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/invoices/${inv.id}/status`,
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: { status: 'PAID', amountPaid: 55.0, paymentMethod: 'CASH' },
+    });
+    expect(payRes.statusCode).toBe(200);
+    expect(payRes.json().invoice.status).toBe('PAID');
+
+    // 3. Revert paid invoice back to unpaid
+    const revertRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/invoices/${inv.id}/revert-payment`,
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: { reason: 'Customer transfer bounced' },
+    });
+    expect(revertRes.statusCode).toBe(200);
+    const reverted = revertRes.json().invoice;
+    expect(reverted.status).toBe('ISSUED');
+    expect(Number(reverted.amountPaid)).toBe(0);
+    expect(reverted.paymentReversalJournalNumber).toBeTruthy();
+
+    // 4. Re-reverting an already-unpaid invoice returns 400
+    const secondRevert = await app.inject({
+      method: 'POST',
+      url: `/api/v1/invoices/${inv.id}/revert-payment`,
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: {},
+    });
+    expect(secondRevert.statusCode).toBe(400);
+
+    // 5. Edit all fields + lines on the reopened invoice
+    const editRes = await app.inject({
+      method: 'PUT',
+      url: `/api/v1/invoices/${inv.id}`,
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: {
+        subject: 'Updated Event Catering',
+        orderNumber: 'PO-REV-001',
+        dueDate: null,
+        notes: 'Updated notes\nWire Details: Bank: NBB • IBAN: BH67NBOB00000012345678',
+        lines: [{ description: 'Deluxe Catering Tray', quantity: 3, unitPrice: 30.0, taxRate: 0.1 }],
+      },
+    });
+    expect(editRes.statusCode).toBe(200);
+    const edited = editRes.json().invoice;
+    expect(edited.subject).toBe('Updated Event Catering');
+    expect(edited.orderNumber).toBe('PO-REV-001');
+    expect(edited.paymentTerms).toBe('NO_DUE_DATE');
+    expect(Number(edited.total)).toBe(99.0);
+  });
 });

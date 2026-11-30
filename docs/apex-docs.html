@@ -1230,9 +1230,9 @@ InstagramProgressBar(
             <tbody>
               <tr>
                 <td data-label="Screen"><code>InvoicingScreen</code><br/><code>modules/invoicing/invoicing_screen.dart</code></td>
-                <td data-label="Lines">3,490+</td>
-                <td data-label="State">Smart View Header (Mouse-Wheel Scroll Cycle), <code>_selectedInvoice</code> Full-Page View Switch (Option 1: 65% A4 Canvas + 35% Action &amp; Financial Rail), 5 Document Template Families, Pre-Posting GL Allocation Tray</td>
-                <td data-label="Features">Full Linear/Stripe-style invoice workspace. Implements 5 visual document template families (Apex Modern, Classic Executive, Minimalist Studio, Industrial Compact, Emerald Commercial) with live interactive template switching and zero-dependency PDF 1.4 generation. Features Item Technical Specifications (HP Victus specs: RAM, CPU, GPU, Display, S/N) with auto-population from product master and editable line trays. Embeds live double-entry GL audit breakdown (Dr 1200 AR, Cr 4010 Revenue, Cr 2100 VAT), multi-tender settlement tracking, Phase 2 <strong>Tax Credit Notes</strong> (<code>credit_notes_widgets.dart</code>: Smart View tab, <code>CreateCreditNoteModal</code>, Option 1 <code>CreditNoteHubView</code>, restock, Apply, Refund, Void), and Phase 3 <strong>Sales Estimates / Quotations</strong> (<code>estimates_widgets.dart</code>: non-posting quote builder, Option 1 <code>EstimateHubView</code>, 1-click Convert to Tax Invoice).</td>
+                <td data-label="Lines">4,460+</td>
+                <td data-label="State">Reactive <code>ListenableBuilder(listenable: store)</code>, Smart View Header (Mouse-Wheel Scroll Cycle), <code>_selectedInvoice</code> Full-Page View Switch (Option 1: 65% A4 Canvas + 35% Action &amp; Financial Rail), 5 Document Template Families, Pre-Posting GL Allocation Tray</td>
+                <td data-label="Features">Full Linear/Stripe-style invoice workspace with automatic state refresh (no manual reload needed). Implements 5 visual document template families (Apex Modern, Classic Executive, Minimalist Studio, Industrial Compact, Emerald Commercial) with live switching and zero-dependency PDF 1.4 generation, optional payment due dates (<code>NO_DUE_DATE</code> renders as <code>&mdash;</code>), per-invoice editable Bank Wire details seeded from Company Settings (<code>_WireDetailsHelper</code>), <strong>Revert Paid Invoice to Unpaid</strong> (<code>POST /invoices/:id/revert-payment</code> reversing exact Cash/Bank splits), full <code>_EditInvoiceModal</code> (all metadata + line items + payment reversal toggle), Item Technical Specifications, Pre-Posting GL tray, Phase 2 <strong>Tax Credit Notes</strong> (<code>credit_notes_widgets.dart</code>), and Phase 3 <strong>Sales Estimates / Quotations</strong> (<code>estimates_widgets.dart</code>).</td>
               </tr>
               <tr>
                 <td data-label="Screen"><code>PurchasesScreen</code> + <code>vendor_credits_widgets.dart</code> + <code>purchase_orders_widgets.dart</code><br/><code>modules/purchases/purchases_screen.dart</code></td>
@@ -1263,24 +1263,24 @@ InstagramProgressBar(
         </div>
 
         <details class="walkthrough">
-          <summary>Line-by-line walkthrough: InvoicingScreen create &amp; status payment flow (lines 20–75)</summary>
+          <summary>Line-by-line walkthrough: InvoicingScreen create, optional dueDate, revert &amp; edit flow (lines 119–166, 412–485)</summary>
           <div class="walkthrough-body">
-            <pre><code>20:  void _openCreateInvoiceDialog() {
-21:    final store = ApexScope.of(context).apexStore;
-28:    showDialog(
-29:      context: context,
-30:      barrierDismissible: false,
-31:      builder: (ctx) =&gt; _CreateInvoiceModal(
-32:        onInvoiceCreated: (newInv) async {
-33:          final res = await store.createInvoice({
-34:            'customerId': newInv.customerId ?? store.customers.first.id,
-35:            'dueDate': newInv.dueDate.toIso8601String(),
-37:            'lines': newInv.lines.map((l) =&gt; {...}).toList(),
-44:          });
+            <pre><code>119: void _openCreateInvoiceDialog() {
+120:   final store = ApexScope.of(context).apexStore;
+121:   showDialog(
+124:     builder: (ctx) =&gt; _CreateInvoiceModal(
+125:       onInvoiceCreated: (newInv, {Map&lt;String, dynamic&gt;? inlineCustomer}) async {
+126:         final res = await store.createInvoice({
+130:           'dueDate': newInv.hasDueDate ? newInv.dueDate.toUtc().toIso8601String() : null,
+136:           'paymentTerms': newInv.paymentTerms,
+143:           'lines': newInv.lines.map((l) =&gt; {...}).toList(),
+154:         });
 ...
-58:  Future&lt;void&gt; _openEditInvoiceDialog(InvoiceModel invoice) async {
-60:    if (invoice.status == 'Paid' || invoice.status == 'Cancelled') { ... }</code></pre>
-            <p><code>barrierDismissible: false</code> protects multi-line modal drafts while <code>store.createInvoice(...)</code> submits authoritative BHD line data to Fastify, awaits balanced ledger commit, and displays server response feedback via <code>ScaffoldMessenger</code>.</p>
+412: Future&lt;void&gt; _openRevertPaymentDialog(InvoiceModel invoice) async {
+461:   final res = await store.revertInvoiceToUnpaid(invoice.id, reason: reasonCtrl.text.trim());
+...
+475: Future&lt;void&gt; _openEditInvoiceDialog(InvoiceModel invoice) async {</code></pre>
+            <p><code>barrierDismissible: false</code> protects multi-line modal drafts while <code>store.createInvoice(...)</code> writes to local SQLite immediately with UUID parity for background outbox sync, supports optional due dates (<code>NO_DUE_DATE</code>), lets Paid invoices revert cleanly back to Unpaid via <code>POST /invoices/:id/revert-payment</code>, and supports full line/metadata editing in <code>_EditInvoiceModal</code>.</p>
           </div>
         </details>
 
@@ -1339,12 +1339,12 @@ void _openUnifiedStockLogModal({ProductModel? preselectedProduct}) {
               <tr>
                 <td data-label="Screen"><code>JournalEntriesScreen</code><br/><code>modules/finance/journal_entries_screen.dart</code></td>
                 <td data-label="Lines">720+</td>
-                <td data-label="Mechanics">Supports manual balanced journal creation (<code>POST /journals/manual</code>), inline editing with revision audit snapshots (<code>PATCH /journals/:id</code>), IFRS reversal (<code>POST /journals/:id/reverse</code>), and permission-gated revision history (<code>accounting.audit.view</code>).</td>
+                <td data-label="Mechanics">Reactive <code>ListenableBuilder(listenable: store)</code>; supports manual balanced journal creation (<code>POST /journals/manual</code>), search + date-range filtering, shared <code>EditJournalEntryModal</code> (<code>widgets/edit_journal_entry_modal.dart</code>, <code>PATCH /journals/:id</code>), invoice deep-links (<code>'invoicing'</code>), IFRS reversal (<code>POST /journals/:id/reverse</code>), and permission-gated revision history (<code>accounting.audit.view</code>).</td>
               </tr>
               <tr>
                 <td data-label="Screen"><code>AccountsLedgerScreen</code><br/><code>modules/finance/accounts_screen.dart</code></td>
-                <td data-label="Lines">680+</td>
-                <td data-label="Mechanics">Account cards with <code>ACC-XXXX</code> badges, working Create/Edit/Delete ledger controls, and T-Account drilldown with exact source filtering &amp; reversal actions.</td>
+                <td data-label="Lines">1,255+</td>
+                <td data-label="Mechanics">Account cards with <code>ACC-XXXX</code> badges, working Create/Edit/Delete ledger controls, T-Account drilldown with search + date-range filter, clickable reference inspecting (<code>JournalEntryDetailModal</code> with direct <code>Open Invoice</code> &rarr; <code>'invoicing'</code>), inline <code>EditJournalEntryModal</code> &amp; reversal actions, and wrapped responsive cells.</td>
               </tr>
               <tr>
                 <td data-label="Screen"><code>BankingScreen</code><br/><code>modules/finance/banking_screen.dart</code></td>
@@ -1428,8 +1428,8 @@ void _openUnifiedStockLogModal({ProductModel? preselectedProduct}) {
               </tr>
               <tr>
                 <td data-label="Screen"><code>UserSettingsScreen</code><br/><code>modules/settings/user_settings_screen.dart</code></td>
-                <td data-label="Lines">940</td>
-                <td data-label="Features">4 tabs (<code>TabController</code>): User Profile, owner-only Company Settings (<code>isOwner</code> / <code>admin.edit</code>), Invoice Customizer (5 templates + logo + save folder), and Searchable Software Operating Manual.</td>
+                <td data-label="Lines">1,170+</td>
+                <td data-label="Features">4 tabs (<code>TabController</code>): User Profile, owner-only Company Settings (<code>isOwner</code> / <code>admin.edit</code>), Invoice Customizer (5 templates + configurable blank-by-default Company Bank Wire settings + logo + save folder), and Searchable Software Operating Manual.</td>
               </tr>
             </tbody>
           </table>
@@ -1735,8 +1735,8 @@ void _openUnifiedStockLogModal({ProductModel? preselectedProduct}) {
               </tr>
               <tr>
                 <td data-label="Module"><strong>Invoicing &amp; Customers</strong><br/><code>/api/v1</code></td>
-                <td data-label="Endpoints"><code>POST /invoices</code>, <code>GET /invoices</code>, <code>GET /invoices/:id</code>, <code>PUT /invoices/:id</code>, <code>POST /invoices/:id/cancel</code>, <code>PATCH /invoices/:id/status</code>, <code>POST /customers</code>, <code>GET /customers</code>, <code>GET /customers/:id/statement</code></td>
-                <td data-label="Guards"><code>invoicing.*</code> permissions; tenant checks on <code>saleId</code>/<code>productId</code>; sequential number preservation on cancellation with stock restoration and reversing journals; in-place editing with optional payment reversal; customer 360 statement calculations.</td>
+                <td data-label="Endpoints"><code>POST /invoices</code>, <code>GET /invoices</code>, <code>GET /invoices/:id</code>, <code>PUT /invoices/:id</code>, <code>POST /invoices/:id/cancel</code>, <code>POST /invoices/:id/revert-payment</code>, <code>PATCH /invoices/:id/status</code>, <code>POST /customers</code>, <code>GET /customers</code>, <code>GET /customers/:id/statement</code></td>
+                <td data-label="Guards"><code>invoicing.*</code> permissions; tenant checks on <code>saleId</code>/<code>productId</code>; optional <code>dueDate</code> (<code>NO_DUE_DATE</code>); <code>revert-payment</code> reverses exact Cash/Bank splits &amp; logs <code>INVOICE_PAYMENT_REVERTED</code>; sequential number preservation on cancellation; full in-place editing; customer 360 statement calculations.</td>
               </tr>
               <tr>
                 <td data-label="Module"><strong>Purchases &amp; Expenses</strong><br/><code>/api/v1</code></td>
@@ -1794,7 +1794,7 @@ void _openUnifiedStockLogModal({ProductModel? preselectedProduct}) {
         <div class="callout info" style="margin-top:16px;">
           <strong>New V1 Governance &amp; Security Endpoints Added:</strong>
           <ul>
-            <li><strong>v1.2.2 30-Day Full-Company Simulation &amp; Win32 Verification Suite:</strong> Added <code>frontend/integration_test/full_month_e2e_test.dart</code> and modular drivers under <code>frontend/integration_test/month_sim/</code> (activated via <code>scripts/run-e2e-windows.ps1 -FullMonthSuite</code>, with optional <code>-HeavyVolume</code> and <code>-LeaveRunning</code> switches). Simulates a fresh Bahraini SME across Day 1 to Day 30 (registration, legal terms, custom RBAC/JIT invites, TOTP MFA, Month-1 onboarding &amp; rollback, 20+ SKUs, PO-to-Bill, Vendor Credits, POS shifts with split tenders, Estimates → Delivery Notes → Invoices → Receipt Vouchers → Credit Notes, recurring expenses, CSV Bank Reconciliation + auto-match, manual journals + reversals, offline SQLite WAL burst + idempotent 24-entity sync, Trial Balance/Balance Sheet BHD 0.000 equilibrium proofs, fail-closed Platform Admin telemetry, and a full 16-module Win32 UI + tab-switch latency benchmark). Also resolved production defects exposed by the full-month run: <code>ApiClient</code> empty-body <code>DELETE</code> headers + Fastify <code>4xx</code> error preservation, <code>OnboardingService</code> AR/Inventory COA codes (<code>1200</code>/<code>1300</code>), <code>PurchasesController</code> <code>SPLIT</code> bill payment schema, normalized offline POS tax math + mutable <code>LocalRepository.loadSales</code> copy + <code>ApexStore._bgSyncInFlight</code> await handling, <code>AppShell</code> O(1) cached module subtrees (reducing 4-tab switch benchmark from 5655ms to 279ms), <code>AppCard</code> Material surface wrapper, and RenderFlex overflow fixes in <code>ClickableEntityLink</code>, <code>InvoicingScreen</code>, <code>PurchasesScreen</code>, <code>ExpensesScreen</code>, <code>CustomersScreen</code>, and <code>UserSettingsScreen</code>.</li>
+            <li><strong>v1.2.2 Megalodon Real-UI E2E &amp; 30-Day Full-Company Simulation Suite:</strong> Added <code>frontend/integration_test/full_month_e2e_test.dart</code> and modular drivers under <code>frontend/integration_test/month_sim/</code> including <code>phase8_megalodon_ui_journeys.dart</code> (activated via <code>scripts/run-e2e-windows.ps1 -Megalodon</code> or <code>-FullMonthSuite</code>, with optional <code>-HeavyVolume</code> and <code>-LeaveRunning</code> switches). Simulates a fresh Bahraini SME across Day 1 to Day 30 AND executes real Flutter Desktop Win32 UI journeys (non-zero Dashboard KPIs, Chart of Accounts <code>+ Manual Journal Entry</code> &amp; <code>JE-*</code> links, <code>AccountsLedgerScreen</code> date filters + <code>EditJournalEntryModal</code> + <code>Open Invoice</code> links, Company Settings Bank Wire persistence, real modal Invoice creation with optional due date, <code>Record Payment</code> &rarr; <code>Revert to Unpaid</code>, full <code>_EditInvoiceModal</code> edit, Customer 360 drawer + PDF/XLSX SOA exports, and offline SQLite WAL + 24-entity sync equilibrium). Also fixed production issues uncovered by real-UI testing: <code>OwnerDashboardSummary.fromJson</code> envelope unwrapping, broken nav keys (<code>'accounting'</code> &rarr; <code>'journal_entries'</code>, <code>'invoices'</code> &rarr; <code>'invoicing'</code>), reactive <code>ListenableBuilder(listenable: store)</code> wrappers across 10 screens, silent background JWT refresh in <code>AuthService</code>, complete <code>local_invoices</code> SQLite field/line persistence (<code>order_number</code>, <code>subject</code>, <code>payment_terms</code>, <code>template_family</code>, <code>is_tax_inclusive</code>, <code>customer_notes</code>, <code>terms_and_conditions</code>, <code>lines_json</code>), <code>SyncService</code> client UUID preservation on pushed <code>INVOICE</code> mutations, <code>SyncEngine.syncNow()</code> in-flight future coalescing + re-sync loop, <code>loadInvoicingAndCustomers()</code> pending-outbox guard, shared <code>EditJournalEntryModal</code>, and layout overflow fixes in <code>AccountsLedgerScreen</code> &amp; <code>InvoicingScreen</code> dropdowns.</li>
             <li><strong>v1.2.1 100% Complete Local-First DB, Zero-Latency Tab Preservation, 24-Entity Sync Pull Parity &amp; Automated Windows Desktop E2E Suite:</strong> Expanded local SQLite persistence to all 26 operational &amp; configuration tables and full offline write-through across all primary and secondary modules; replaced destructive tab rebuilding in <code>AppShell</code> with a fixed-slot lazy <code>IndexedStack</code> and wired reactive <code>ListenableBuilder</code> updates into <code>InventoryScreen</code>, <code>ChartOfAccountsScreen</code>, <code>DashboardScreen</code>, and <code>FinancialOverviewScreen</code> (backed by cached store statements + normalized <code>amount</code>/<code>balance</code> keys); isolated per-table SQLite hydration errors, scoped sync watermarks per <code>companyId</code>, fixed Prisma <code>Decimal</code> JSON-string parsing in <code>SyncEngine._pullUpdates()</code> &amp; <code>LocalRepository.saveCloudSales()</code>, expanded <code>SyncService.pull()</code> &amp; <code>SyncEngine</code> to all 24 tenant-scoped entity collections, replaced full-screen scrollable <code>showDateRangePicker</code> with a compact fixed-width desktop modal (<code>_DesktopDateRangeDialog</code>), fixed responsive layout overflows in <code>InventoryScreen</code> (<code>AppCard(expandChild: true)</code>), <code>ChartOfAccountsScreen</code>, and <code>PosScreen</code>, added scheduled 5-minute background batch sync with <code>Isolate.run</code> worker-thread decoding, and added <code>scripts/run-e2e-windows.ps1</code> + <code>frontend/integration_test/real_stack_e2e_suite.dart</code> (gated in GitHub Actions before <code>ApexSetup.exe</code> release builds).</li>
             <li><strong>v1.2.0 Commercial ERP &amp; Double-Entry Document Suite:</strong> Added Item Master Technical Specifications (`description`/`specifications` on Products and Invoice Lines), 5 universal Document Template Families (`APEX_MODERN`, `CLASSIC_EXECUTIVE`, `MINIMALIST_STUDIO`, `INDUSTRIAL_COMPACT`, `EMERALD_COMMERCIAL`), Pre-Posting GL Allocation tray, Full-Page Invoice Hub &amp; Account Ledger Hub, Clickwrap Terms of Service enforcement (`403 TERMS_ACCEPTANCE_REQUIRED` + `terms_acceptance_logs`), POS Print &amp; Receipt Customization Settings, **Credit Notes** (`CN-*`) &amp; **Vendor Credits** (`VC-*`), **Estimates** (`EST-*`) &amp; **Purchase Orders** (`PO-*`), **Receipt/Payment Vouchers** (`RV-*` / `PV-*`) &amp; Price-Redacted **Delivery Notes** (`DN-*`), and the **Bank Reconciliation Engine** (`BR-*`, CSV/OFX statement parser, deterministic <code>1020</code> GL matching, and BHD 0.000 completion locks).</li>
             <li><strong>v1.2.0 Security Hardening &amp; Compliance Remediation:</strong> Enforced per-mutation RBAC inside <code>SyncService.push()</code> (<code>sales.create</code>, <code>expenses.create</code>, <code>invoicing.create</code>, <code>inventory.create</code>, <code>inventory.adjust</code>) with rate limiting on <code>/sync/*</code>; persisted tenant workspace suspension on <code>Company.status</code> blocking both logins and active JWTs (<code>403 COMPANY_SUSPENDED</code>); enforced backend Terms of Service gating in <code>authenticate()</code> for production &amp; <code>ENFORCE_TOS_GUARD=true</code> (<code>403 TERMS_ACCEPTANCE_REQUIRED</code>); disabled public Swagger UI <code>/docs</code> when <code>NODE_ENV=production</code> unless <code>ENABLE_API_DOCS=true</code>; added AuditLog telemetry for failed logins, invalid MFA challenges, and company fiscal settings changes; and upgraded <code>@fastify/jwt</code> (v10) &amp; <code>@fastify/swagger-ui</code> (v6).</li>

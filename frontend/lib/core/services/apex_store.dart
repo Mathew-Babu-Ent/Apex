@@ -738,12 +738,77 @@ class ApexStore extends ChangeNotifier {
     };
   }
 
+  /// Computes an offline-capable Dashboard KPI snapshot from local Chart of Accounts,
+  /// POS sales, and inventory cache when the backend analytics endpoint is unreachable.
+  OwnerDashboardSummary buildLocalDashboardSummary() {
+    final pl = buildLocalProfitAndLoss();
+    final rev = (pl['revenue'] as Map<String, dynamic>?)?['total'] as double? ?? 0.0;
+    final cogs = (pl['costOfGoodsSold'] as Map<String, dynamic>?)?['total'] as double? ?? 0.0;
+    final opex = (pl['operatingExpenses'] as Map<String, dynamic>?)?['total'] as double? ?? 0.0;
+    final grossProfit = (pl['grossProfit'] as double?) ?? 0.0;
+    final netProfit = (pl['netProfit'] as double?) ?? 0.0;
+
+    double acctBalance(String code) => _roundBhd(
+          chartOfAccounts
+              .where((a) => a.code == code)
+              .fold(0.0, (sum, a) => sum + a.currentBalance),
+        );
+
+    final cash = acctBalance('1010');
+    final bank = acctBalance('1020');
+    final petty = acctBalance('1030');
+    final paymentBreakdown = <String, double>{};
+    double grossSales = 0.0;
+    for (final s in posSales) {
+      final total = _roundBhd(double.tryParse('${s['total'] ?? 0}') ?? 0.0);
+      grossSales = _roundBhd(grossSales + total);
+      final payments = s['payments'];
+      if (payments is List) {
+        for (final p in payments.whereType<Map>()) {
+          final method = (p['paymentMethod'] ?? p['method'] ?? 'CASH').toString();
+          final amt = _roundBhd(double.tryParse('${p['amount'] ?? 0}') ?? 0.0);
+          if (amt > 0) {
+            paymentBreakdown[method] = _roundBhd((paymentBreakdown[method] ?? 0.0) + amt);
+          }
+        }
+      }
+    }
+
+    return OwnerDashboardSummary(
+      grossRevenue: rev,
+      costOfGoodsSold: cogs,
+      grossProfit: grossProfit,
+      grossMarginPercentage: (pl['grossMarginPercentage'] as double?) ?? 0.0,
+      operatingExpenses: opex,
+      netProfit: netProfit,
+      netProfitMarginPercentage: (pl['netProfitMarginPercentage'] as double?) ?? 0.0,
+      cashOnHand: cash,
+      bankBalance: bank,
+      pettyCash: petty,
+      totalCashLiquidity: _roundBhd(cash + bank + petty),
+      accountsReceivable: acctBalance('1200'),
+      accountsPayable: acctBalance('2010'),
+      vatPayable: acctBalance('2100'),
+      inventoryValuation: acctBalance('1300'),
+      salesCount: posSales.length,
+      grossSales: grossSales,
+      averageOrderValue: posSales.isNotEmpty ? _roundBhd(grossSales / posSales.length) : 0.0,
+      lowStockItemsCount: products.where((p) => p.isLowStock).length,
+      paymentBreakdown: paymentBreakdown,
+      topSellingProducts: dashboardSummary.topSellingProducts,
+    );
+  }
+
   Future<void> loadDashboard({String timeframe = 'this_month'}) async {
     final res = await _safeFetch(
       () => apiClient.getJson('/api/v1/analytics/owner-dashboard', query: {'timeframe': timeframe}),
     );
     if (res != null) {
       dashboardSummary = OwnerDashboardSummary.fromJson(res);
+      hasLoadedDashboard = true;
+      notifyListeners();
+    } else if (chartOfAccounts.isNotEmpty || posSales.isNotEmpty) {
+      dashboardSummary = buildLocalDashboardSummary();
       hasLoadedDashboard = true;
       notifyListeners();
     }
@@ -828,17 +893,17 @@ class ApexStore extends ChangeNotifier {
     notifyListeners();
     try {
       final compId = authService.currentCompany?.id ?? '';
-      if (compId.isNotEmpty) {
+      if (compId.isNotEmpty && (chartOfAccounts.isEmpty || journalEntries.isEmpty)) {
         final localAccs = await _safeLocalLoad('accounts', () => LocalRepository.loadAccounts(compId), <AccountModel>[]);
         final localJournals = await _safeLocalLoad('journals', () => LocalRepository.loadJournalEntries(compId), <JournalEntryModel>[]);
-        if (localAccs.isNotEmpty) chartOfAccounts = localAccs;
-        if (localJournals.isNotEmpty) journalEntries = localJournals;
+        if (chartOfAccounts.isEmpty && localAccs.isNotEmpty) chartOfAccounts = localAccs;
+        if (journalEntries.isEmpty && localJournals.isNotEmpty) journalEntries = localJournals;
         if (localAccs.isNotEmpty || localJournals.isNotEmpty) notifyListeners();
       }
 
       final results = await Future.wait([
         _safeFetch(() => apiClient.getJson('/api/v1/accounting/accounts')),
-        _safeFetch(() => apiClient.getJson('/api/v1/accounting/journals')),
+        _safeFetch(() => apiClient.getJson('/api/v1/accounting/journals?limit=200&offset=0')),
         _safeFetch(() => apiClient.getJson('/api/v1/reconciliations')),
       ]);
 
@@ -851,19 +916,36 @@ class ApexStore extends ChangeNotifier {
         if (compId.isNotEmpty) unawaited(LocalRepository.saveAccounts(chartOfAccounts, compId));
         updated = true;
       }
-      if (results[1]?['entries'] is List) {
-        journalEntries = (results[1]!['entries'] as List)
+      final rawEntries = (results[1]?['entries'] ?? results[1]?['journals']) as List?;
+      if (rawEntries != null) {
+        final loaded = rawEntries
             .whereType<Map<String, dynamic>>()
             .map(JournalEntryModel.fromJson)
             .toList();
-        if (compId.isNotEmpty) unawaited(LocalRepository.saveJournalEntries(journalEntries, compId));
-        updated = true;
-      } else if (results[1]?['journals'] is List) {
-        journalEntries = (results[1]!['journals'] as List)
-            .whereType<Map<String, dynamic>>()
-            .map(JournalEntryModel.fromJson)
-            .toList();
-        if (compId.isNotEmpty) unawaited(LocalRepository.saveJournalEntries(journalEntries, compId));
+        final totalCount = (results[1]?['total'] as num?)?.toInt() ?? loaded.length;
+        // Fetch remaining pages cleanly within backend clampPagination(maxLimit=200) DoS bounds
+        int offset = loaded.length;
+        int pageGuard = 0;
+        while (loaded.length < totalCount && offset < 2000 && pageGuard < 10) {
+          pageGuard++;
+          final nextPage = await _safeFetch(
+            () => apiClient.getJson('/api/v1/accounting/journals?limit=200&offset=$offset'),
+          );
+          final nextRaw = (nextPage?['entries'] ?? nextPage?['journals']) as List?;
+          if (nextRaw == null || nextRaw.isEmpty) break;
+          final parsedPage = nextRaw
+              .whereType<Map<String, dynamic>>()
+              .map(JournalEntryModel.fromJson)
+              .toList();
+          loaded.addAll(parsedPage);
+          offset += parsedPage.length;
+          if (parsedPage.length < 200) break;
+        }
+        journalEntries = loaded;
+        if (compId.isNotEmpty) {
+          final outboxEmpty = !LocalDatabase.isInitialized || (await OutboxRepository.getPendingCount()) == 0;
+          unawaited(LocalRepository.saveJournalEntries(journalEntries, compId, pruneLocalPlaceholders: outboxEmpty));
+        }
         updated = true;
       }
       if (results[2]?['reconciliations'] is List) {
@@ -909,6 +991,16 @@ class ApexStore extends ChangeNotifier {
       if (pv.isNotEmpty) paymentVouchers = pv;
       if (inv.isNotEmpty || cust.isNotEmpty || cn.isNotEmpty || est.isNotEmpty) {
         notifyListeners();
+      }
+    }
+
+    // Never allow a background/triggered GET /invoices to overwrite unpushed local-first
+    // invoices before SyncEngine flushes them to Postgres.
+    if (LocalDatabase.isInitialized) {
+      if (syncEngine.status == SyncStatus.syncing ||
+          syncEngine.pendingCount > 0 ||
+          await OutboxRepository.getPendingCount() > 0) {
+        await syncEngine.syncNow();
       }
     }
 
@@ -2002,7 +2094,24 @@ class ApexStore extends ChangeNotifier {
   Future<({bool success, String message})> editJournal(
       String id, Map<String, dynamic> body) async {
     try {
-      await apiClient.patchJson('/api/v1/accounting/journals/$id', body);
+      if (syncEngine.status == SyncStatus.syncing || syncEngine.pendingCount > 0) {
+        await syncEngine.syncNow();
+      }
+      final res = await apiClient.patchJson('/api/v1/accounting/journals/$id', body);
+      if (res['entry'] is Map<String, dynamic>) {
+        final updatedModel = JournalEntryModel.fromJson(res['entry'] as Map<String, dynamic>);
+        final idx = journalEntries.indexWhere((e) => e.id == id);
+        if (idx >= 0) {
+          journalEntries[idx] = updatedModel;
+        } else {
+          journalEntries.insert(0, updatedModel);
+        }
+        final compId = authService.currentCompany?.id ?? '';
+        if (compId.isNotEmpty) {
+          unawaited(LocalRepository.saveJournalEntries([updatedModel], compId));
+        }
+        notifyListeners();
+      }
       await Future.wait([loadAccounting(), loadDashboard()]);
       return (success: true, message: 'Journal entry updated with audit log.');
     } on ApiException catch (e) {
@@ -2221,26 +2330,43 @@ class ApexStore extends ChangeNotifier {
         }
         final total = subtotal + taxTotal;
 
+        final custId = body['customerId']?.toString();
+        final resolvedCustomerName = body['inlineCustomer']?['name']?.toString() ??
+            (custId != null && custId.isNotEmpty
+                ? (customers.where((c) => c.id == custId).firstOrNull?.name ?? 'Customer')
+                : 'Walk-in Customer');
+        final hasDueDate = body['dueDate'] != null && body['dueDate'].toString().trim().isNotEmpty;
+        final paymentTerms = body['paymentTerms']?.toString() ?? (hasDueDate ? 'Due on Receipt' : 'NO_DUE_DATE');
+
         final localInv = InvoiceModel(
           id: invId,
           invoiceNumber: invNumber,
-          invoiceType: 'TAX_INVOICE',
-          customerId: body['customerId']?.toString() ?? '',
-          customerName: body['inlineCustomer']?['name']?.toString() ?? 'Walk-in Customer',
+          invoiceType: 'SALES',
+          customerId: (custId != null && custId.isNotEmpty) ? custId : null,
+          customerName: resolvedCustomerName,
           issueDate: DateTime.now(),
-          dueDate: body['dueDate'] != null ? DateTime.tryParse(body['dueDate'].toString()) ?? DateTime.now() : DateTime.now(),
+          dueDate: hasDueDate ? (DateTime.tryParse(body['dueDate'].toString()) ?? DateTime.now()) : DateTime.now(),
           subtotal: subtotal,
           taxAmount: taxTotal,
           totalAmount: total,
           paidAmount: 0.0,
-          status: 'ISSUED',
+          status: 'Issued',
           notes: body['notes']?.toString() ?? '',
+          orderNumber: body['orderNumber']?.toString(),
+          subject: body['subject']?.toString(),
+          paymentTerms: paymentTerms,
+          templateFamily: body['templateFamily']?.toString() ?? 'APEX_MODERN',
+          isTaxInclusive: body['isTaxInclusive'] == true,
+          customerNotes: body['customerNotes']?.toString(),
+          termsAndConditions: body['termsAndConditions']?.toString(),
           lines: lines.map((l) {
             final q = (l['quantity'] as num?)?.toDouble() ?? 1.0;
             final p = (l['unitPrice'] as num?)?.toDouble() ?? 0.0;
             final r = (l['taxRate'] as num?)?.toDouble() ?? 0.10;
             return InvoiceLineModel(
+              productId: l['productId']?.toString(),
               description: l['description']?.toString() ?? '',
+              specifications: l['specifications']?.toString(),
               quantity: q,
               unitPrice: p,
               vatTreatment: r > 0.001 ? 'standard' : 'zero',
@@ -2274,9 +2400,13 @@ class ApexStore extends ChangeNotifier {
             ],
           );
         }
+        dataRefreshNotifier.notify(RefreshDomain.invoices);
+        dataRefreshNotifier.notify(RefreshDomain.accounting);
+        dataRefreshNotifier.notify(RefreshDomain.customers);
         notifyListeners();
 
         unawaited(syncEngine.refreshPendingCount());
+        unawaited(syncEngine.syncNow());
 
         return (
           success: true,
@@ -2319,6 +2449,7 @@ class ApexStore extends ChangeNotifier {
           id: inv.id,
           invoiceNumber: inv.invoiceNumber,
           invoiceType: inv.invoiceType,
+          categoryLabel: inv.categoryLabel,
           customerId: inv.customerId,
           customerName: inv.customerName,
           issueDate: inv.issueDate,
@@ -2328,8 +2459,16 @@ class ApexStore extends ChangeNotifier {
           totalAmount: inv.totalAmount,
           paidAmount: newPaid,
           creditedAmount: inv.creditedAmount,
-          status: status,
+          status: InvoiceModel.normalizeDisplayStatus(status),
           notes: inv.notes,
+          orderNumber: inv.orderNumber,
+          subject: inv.subject,
+          paymentTerms: inv.paymentTerms,
+          templateFamily: inv.templateFamily,
+          isTaxInclusive: inv.isTaxInclusive,
+          customerNotes: inv.customerNotes,
+          termsAndConditions: inv.termsAndConditions,
+          isReadOnlyEntry: inv.isReadOnlyEntry,
           lines: inv.lines,
         );
         invoices[idx] = updatedInv;
@@ -2364,8 +2503,10 @@ class ApexStore extends ChangeNotifier {
         );
         dataRefreshNotifier.notify(RefreshDomain.invoices);
         dataRefreshNotifier.notify(RefreshDomain.accounting);
+        dataRefreshNotifier.notify(RefreshDomain.customers);
         notifyListeners();
         unawaited(syncEngine.refreshPendingCount());
+        unawaited(syncEngine.syncNow());
         return (success: true, message: 'Invoice status & ledger updated locally.');
       }
     }
@@ -2397,6 +2538,7 @@ class ApexStore extends ChangeNotifier {
           id: inv.id,
           invoiceNumber: inv.invoiceNumber,
           invoiceType: inv.invoiceType,
+          categoryLabel: inv.categoryLabel,
           customerId: inv.customerId,
           customerName: inv.customerName,
           issueDate: inv.issueDate,
@@ -2404,10 +2546,18 @@ class ApexStore extends ChangeNotifier {
           subtotal: inv.subtotal,
           taxAmount: inv.taxAmount,
           totalAmount: inv.totalAmount,
-          paidAmount: inv.paidAmount,
+          paidAmount: 0.0,
           creditedAmount: inv.creditedAmount,
-          status: 'CANCELLED',
+          status: 'Cancelled',
           notes: inv.notes,
+          orderNumber: inv.orderNumber,
+          subject: inv.subject,
+          paymentTerms: inv.paymentTerms,
+          templateFamily: inv.templateFamily,
+          isTaxInclusive: inv.isTaxInclusive,
+          customerNotes: inv.customerNotes,
+          termsAndConditions: inv.termsAndConditions,
+          isReadOnlyEntry: inv.isReadOnlyEntry,
           lines: inv.lines,
         );
         invoices[idx] = updatedInv;
@@ -2434,8 +2584,10 @@ class ApexStore extends ChangeNotifier {
         );
         dataRefreshNotifier.notify(RefreshDomain.invoices);
         dataRefreshNotifier.notify(RefreshDomain.accounting);
+        dataRefreshNotifier.notify(RefreshDomain.customers);
         notifyListeners();
         unawaited(syncEngine.refreshPendingCount());
+        unawaited(syncEngine.syncNow());
         return (success: true, message: 'Invoice cancelled locally. Syncing reversal.');
       }
     }
@@ -2444,10 +2596,37 @@ class ApexStore extends ChangeNotifier {
       await apiClient.postJson('/api/v1/invoices/$invoiceId/cancel', {
         if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
       });
-      unawaited(Future.wait([loadInvoicingAndCustomers(), loadAccounting(), loadDashboard()]));
+      await Future.wait([loadInvoicingAndCustomers(), loadAccounting(), loadDashboard()]);
       dataRefreshNotifier.notify(RefreshDomain.invoices);
       dataRefreshNotifier.notify(RefreshDomain.accounting);
+      dataRefreshNotifier.notify(RefreshDomain.customers);
       return (success: true, message: 'Invoice cancelled. Reversing journals posted & stock returned.');
+    } on ApiException catch (e) {
+      return (success: false, message: e.message);
+    }
+  }
+
+  /// Reverts a Paid / Partially Paid invoice back to Unpaid (`ISSUED`) by reversing
+  /// its recorded payment journals cleanly on Postgres and reloading all linked views.
+  Future<({bool success, String message})> revertInvoiceToUnpaid(
+    String invoiceId, {
+    String? reason,
+  }) async {
+    try {
+      if (syncEngine.status == SyncStatus.syncing || syncEngine.pendingCount > 0) {
+        await syncEngine.syncNow();
+      }
+      if (LocalDatabase.isInitialized && await OutboxRepository.getPendingCount() > 0) {
+        await syncEngine.syncNow();
+      }
+      await apiClient.postJson('/api/v1/invoices/$invoiceId/revert-payment', {
+        if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+      });
+      await Future.wait([loadInvoicingAndCustomers(), loadAccounting(), loadDashboard()]);
+      dataRefreshNotifier.notify(RefreshDomain.invoices);
+      dataRefreshNotifier.notify(RefreshDomain.accounting);
+      dataRefreshNotifier.notify(RefreshDomain.customers);
+      return (success: true, message: 'Invoice payment reversed and status reverted to Unpaid.');
     } on ApiException catch (e) {
       return (success: false, message: e.message);
     }
@@ -2455,10 +2634,23 @@ class ApexStore extends ChangeNotifier {
 
   Future<({bool success, String message})> updateInvoice(String invoiceId, Map<String, dynamic> body) async {
     try {
+      if (syncEngine.status == SyncStatus.syncing || syncEngine.pendingCount > 0) {
+        await syncEngine.syncNow();
+      }
+      if (LocalDatabase.isInitialized && await OutboxRepository.getPendingCount() > 0) {
+        await syncEngine.syncNow();
+      }
       await apiClient.putJson('/api/v1/invoices/$invoiceId', body);
-      await Future.wait([loadInvoicingAndCustomers(), loadAccounting(), loadDashboard()]);
+      await Future.wait([
+        loadInvoicingAndCustomers(),
+        loadAccounting(),
+        loadDashboard(),
+        loadProductsAndInventory(),
+      ]);
       dataRefreshNotifier.notify(RefreshDomain.invoices);
       dataRefreshNotifier.notify(RefreshDomain.accounting);
+      dataRefreshNotifier.notify(RefreshDomain.customers);
+      dataRefreshNotifier.notify(RefreshDomain.inventory);
       return (success: true, message: 'Invoice updated and ledger balanced.');
     } on ApiException catch (e) {
       return (success: false, message: e.message);

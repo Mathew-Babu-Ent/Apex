@@ -305,6 +305,14 @@ class _ExpensesScreenState extends State<ExpensesScreen> with SingleTickerProvid
   @override
   Widget build(BuildContext context) {
     final store = ApexScope.of(context).apexStore;
+    return ListenableBuilder(
+      listenable: store,
+      builder: (context, _) => _buildView(context),
+    );
+  }
+
+  Widget _buildView(BuildContext context) {
+    final store = ApexScope.of(context).apexStore;
     final totalExpenses = store.expenses.fold(0.0, (sum, e) => sum + e.amount);
     final bankExpenses = store.expenses.where((e) => e.paymentSource.toLowerCase() == 'bank').fold(0.0, (sum, e) => sum + e.amount);
     final cashExpenses = store.expenses.where((e) => e.paymentSource.toLowerCase() == 'cash').fold(0.0, (sum, e) => sum + e.amount);

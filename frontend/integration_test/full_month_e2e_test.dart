@@ -18,6 +18,7 @@ import 'month_sim/phase4_finance_bank_rec.dart';
 import 'month_sim/phase5_offline_sync_burst.dart';
 import 'month_sim/phase6_accounting_security_proof.dart';
 import 'month_sim/phase7_desktop_ui_benchmark.dart';
+import 'month_sim/phase8_megalodon_ui_journeys.dart';
 import 'month_sim/sim_context.dart';
 
 /// Full 30-Day Company Simulation & All-Feature Native Windows E2E Test.
@@ -90,6 +91,14 @@ void main() {
         tester,
         simCtx,
         apiClient: apiClient,
+        store: store,
+      );
+
+      // Phase 8 (Megalodon): Drive real UI forms, Dashboard non-zero KPIs, CoA/Ledger links,
+      // Settings bank details, optional dueDate invoice create -> pay -> revert -> edit, and Customer 360 SOA.
+      await runPhase8MegalodonUiJourneys(
+        tester,
+        simCtx,
         store: store,
       );
 
