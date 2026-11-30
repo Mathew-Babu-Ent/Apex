@@ -44,7 +44,7 @@ async function main() {
     userId,
     version: CURRENT_TERMS_VERSION,
     ipAddress: '127.0.0.1',
-    userAgent: 'Apex-E2E-Seed/1.2.1',
+    userAgent: 'Apex-E2E-Seed/1.2.2',
   });
 
   // Post initial capital injection so Financial Overview / COA show real non-zero balances

@@ -1,7 +1,7 @@
 import { rawPrisma } from '../../core/database/prisma.client.js';
 import { BadRequestError, NotFoundError } from '../../core/errors/app.error.js';
 
-export const CURRENT_TERMS_VERSION = '1.2.1';
+export const CURRENT_TERMS_VERSION = '1.2.2';
 
 export class LegalService {
   /**

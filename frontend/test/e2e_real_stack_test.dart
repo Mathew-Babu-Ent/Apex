@@ -26,7 +26,7 @@ void main() {
     (call) async => {
       'appName': 'Apex',
       'packageName': 'bh.apex.pos',
-      'version': '1.2.1',
+      'version': '1.2.2',
       'buildNumber': '10',
     },
   );

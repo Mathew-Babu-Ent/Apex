@@ -54,7 +54,7 @@ export const legalRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
           type: 'object',
           required: ['version'],
           properties: {
-            version: { type: 'string', example: '1.2.1' },
+            version: { type: 'string', example: '1.2.2' },
           },
         },
       },

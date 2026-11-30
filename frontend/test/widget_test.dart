@@ -48,7 +48,7 @@ void main() {
               'email': 'owner@apex.bh',
               'fullName': 'Tariq Al-Mansoor',
               'isMfaEnabled': true,
-              'tosAcceptedVersion': '1.2.1',
+              'tosAcceptedVersion': '1.2.2',
             },
             'company': {
               'id': 'c1',
@@ -225,7 +225,7 @@ void main() {
     await tokenStore.saveToken('jwt.valid.cashier');
     await tokenStore.saveSessionJson(
       jsonEncode({
-        'user': {'id': 'u2', 'email': 'cashier@apex.bh', 'fullName': 'Fatima Cashier', 'isMfaEnabled': false, 'tosAcceptedVersion': '1.2.1'},
+        'user': {'id': 'u2', 'email': 'cashier@apex.bh', 'fullName': 'Fatima Cashier', 'isMfaEnabled': false, 'tosAcceptedVersion': '1.2.2'},
         'company': {'id': 'c1', 'name': 'Apex Coffee', 'currency': 'BHD'},
         'roles': ['Cashier'],
         'permissions': ['sales.create', 'sales.view'],

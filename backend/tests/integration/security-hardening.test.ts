@@ -110,7 +110,7 @@ describe.sequential('Security Hardening Regression Tests (SEC-01, SEC-02, SEC-04
       method: 'POST',
       url: '/api/v1/legal/terms/accept',
       headers: { authorization: `Bearer ${ownerToken}` },
-      payload: { version: '1.2.1' },
+      payload: { version: '1.2.2' },
     });
     expect(acceptRes.statusCode).toBe(200);
 
