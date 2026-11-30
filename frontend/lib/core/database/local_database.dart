@@ -98,6 +98,8 @@ class LocalDatabase {
           for (final stmt in [
             'ALTER TABLE local_products ADD COLUMN created_at TEXT;',
             'ALTER TABLE local_accounts ADD COLUMN created_at TEXT;',
+            'ALTER TABLE local_accounts ADD COLUMN normal_balance TEXT NOT NULL DEFAULT \'DEBIT\';',
+            'ALTER TABLE local_accounts ADD COLUMN is_system INTEGER NOT NULL DEFAULT 0;',
             'ALTER TABLE local_purchases ADD COLUMN items_json TEXT;',
             'ALTER TABLE local_purchases ADD COLUMN payment_source TEXT;',
             'ALTER TABLE local_purchases ADD COLUMN category TEXT;',

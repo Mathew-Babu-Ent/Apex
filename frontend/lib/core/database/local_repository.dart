@@ -472,7 +472,45 @@ class LocalRepository {
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
     }
-    await batch.commit(noResult: true);
+    try {
+      await batch.commit(noResult: true);
+    } catch (e) {
+      if (e.toString().contains('no column named normal_balance')) {
+        try {
+          await db.execute("ALTER TABLE local_accounts ADD COLUMN normal_balance TEXT NOT NULL DEFAULT 'DEBIT';");
+          await db.execute("ALTER TABLE local_accounts ADD COLUMN is_system INTEGER NOT NULL DEFAULT 0;");
+          await db.execute("ALTER TABLE local_accounts ADD COLUMN created_at TEXT;");
+        } catch (_) {}
+        final retryBatch = db.batch();
+        if (pruneSeededPlaceholders && accounts.any((a) => !a.id.startsWith('std-'))) {
+          retryBatch.delete(
+            'local_accounts',
+            where: "company_id = ? AND id LIKE 'std-%'",
+            whereArgs: [companyId],
+          );
+        }
+        for (final a in accounts) {
+          retryBatch.insert(
+            'local_accounts',
+            {
+              'id': a.id,
+              'company_id': companyId,
+              'code': a.code,
+              'name': a.name,
+              'category': a.category,
+              'normal_balance': a.normalBalance,
+              'is_system': a.isSystem ? 1 : 0,
+              'balance': a.currentBalance,
+              'created_at': a.createdAt.toIso8601String(),
+            },
+            conflictAlgorithm: ConflictAlgorithm.replace,
+          );
+        }
+        await retryBatch.commit(noResult: true);
+        return;
+      }
+      rethrow;
+    }
   }
 
   static List<AccountModel> getStandardBahrainAccounts(String companyId) {
