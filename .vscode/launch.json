@@ -1,0 +1,55 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Apex: Windows Desktop (Live Hot Reload)",
+      "cwd": "frontend",
+      "request": "launch",
+      "type": "dart",
+      "deviceId": "windows",
+      "program": "lib/main.dart",
+      "args": [
+        "--dart-define=APEX_API_BASE_URL=http://127.0.0.1:3000"
+      ]
+    },
+    {
+      "name": "Apex: Chrome Web (Live Hot Reload)",
+      "cwd": "frontend",
+      "request": "launch",
+      "type": "dart",
+      "deviceId": "chrome",
+      "program": "lib/main.dart",
+      "args": [
+        "--dart-define=APEX_API_BASE_URL=http://127.0.0.1:3000"
+      ]
+    },
+    {
+      "name": "Apex: Fastify Backend API",
+      "type": "node",
+      "request": "launch",
+      "cwd": "${workspaceFolder}/backend",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": ["tsx", "watch", "src/server.ts"],
+      "outputCapture": "std",
+      "console": "integratedTerminal"
+    }
+  ],
+  "compounds": [
+    {
+      "name": "▶️ Launch Full Stack (Backend + Windows App)",
+      "configurations": [
+        "Apex: Fastify Backend API",
+        "Apex: Windows Desktop (Live Hot Reload)"
+      ],
+      "stopAll": true
+    },
+    {
+      "name": "▶️ Launch Full Stack (Backend + Chrome Web)",
+      "configurations": [
+        "Apex: Fastify Backend API",
+        "Apex: Chrome Web (Live Hot Reload)"
+      ],
+      "stopAll": true
+    }
+  ]
+}

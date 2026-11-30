@@ -1,0 +1,43 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Apex: Run Live Dev (Windows Desktop)",
+      "type": "shell",
+      "command": "powershell -ExecutionPolicy Bypass -File scripts/dev-live.ps1",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "new",
+        "focus": true
+      },
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      }
+    },
+    {
+      "label": "Apex: Run Live Dev (Chrome Web)",
+      "type": "shell",
+      "command": "powershell -ExecutionPolicy Bypass -File scripts/dev-live.ps1 -Web",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "new",
+        "focus": true
+      }
+    },
+    {
+      "label": "Apex: Run E2E Test Suite (Megalodon)",
+      "type": "shell",
+      "command": "powershell -ExecutionPolicy Bypass -File scripts/run-e2e-windows.ps1 -Megalodon -Story",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "new",
+        "focus": true
+      },
+      "group": "test"
+    }
+  ]
+}
