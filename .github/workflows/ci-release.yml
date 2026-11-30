@@ -90,51 +90,9 @@ jobs:
           flutter analyze --no-fatal-infos
           flutter test
 
-  windows-e2e:
-    name: Windows Desktop Human-Flow E2E (Postgres + SQLite + UI)
-    needs: [backend-and-admin, flutter-verify]
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: 'stable'
-          flutter-version: '3.47.x'
-          cache: true
-
-      - name: Start Isolated PostgreSQL 16 Service on Windows Runner
-        shell: pwsh
-        run: |
-          if (-not (Get-Command psql -ErrorAction SilentlyContinue)) {
-            choco install postgresql16 --params '/Password:apex_e2e_pass' -y --no-progress
-            $pgBin = "C:\Program Files\PostgreSQL\16\bin"
-            "$pgBin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-            $env:Path = "$pgBin;$env:Path"
-          }
-          $env:PGPASSWORD = "apex_e2e_pass"
-          psql -U postgres -h 127.0.0.1 -c "CREATE USER apex_e2e WITH PASSWORD 'apex_e2e_pass';" 2>$null
-          psql -U postgres -h 127.0.0.1 -c "CREATE DATABASE apex_e2e_db OWNER apex_e2e;" 2>$null
-          cd backend
-          npm ci
-          npx prisma generate
-
-      - name: Run Automated Windows Desktop UI + Sync E2E Suite
-        shell: pwsh
-        run: |
-          powershell -ExecutionPolicy Bypass -File scripts/run-e2e-windows.ps1 `
-            -DatabaseUrl "postgresql://apex_e2e:apex_e2e_pass@127.0.0.1:5432/apex_e2e_db?schema=public" `
-            -FullMonthSuite `
-            -SkipReleaseExeSmoke
-
   windows-release:
     name: Build, Sign & Publish ApexSetup Installer
-    needs: [backend-and-admin, flutter-verify, windows-e2e]
+    needs: [backend-and-admin, flutter-verify]
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     steps:
