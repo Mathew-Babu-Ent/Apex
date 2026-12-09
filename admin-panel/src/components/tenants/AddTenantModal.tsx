@@ -1,35 +1,91 @@
 import React, { useState } from 'react';
-import { X, ArrowRight } from 'lucide-react';
+import { X, ArrowRight, CheckCircle2, Copy } from 'lucide-react';
 import { useAdmin } from '../../context/adminContextShared';
 import { Tenant, BillingCycle } from '../../types/tenant';
 import { formatBHD } from '../../utils/formatters';
+import { ApiService, OnboardingRequestRecord } from '../../services/apiService';
 
 interface AddTenantModalProps {
   onClose: () => void;
+  initialRequest?: OnboardingRequestRecord | null;
+  onProvisioned?: () => void;
 }
 
-export const AddTenantModal: React.FC<AddTenantModalProps> = ({ onClose }) => {
-  const { plans, addTenant } = useAdmin();
+export const AddTenantModal: React.FC<AddTenantModalProps> = ({
+  onClose,
+  initialRequest = null,
+  onProvisioned,
+}) => {
+  const { plans, addTenant, apiMode, showToast, refreshHealthCheck } = useAdmin();
 
-  const [name, setName] = useState('');
+  const [name, setName] = useState(initialRequest?.companyName || '');
   const [legalName] = useState('');
-  const [crNumber, setCrNumber] = useState('');
-  const [vatNumber, setVatNumber] = useState('');
+  const [crNumber, setCrNumber] = useState(initialRequest?.crNumber || '');
+  const [vatNumber, setVatNumber] = useState(initialRequest?.vatNumber || '');
   const [businessType, setBusinessType] = useState<Tenant['businessType']>('RETAIL');
-  const [contactPerson, setContactPerson] = useState('');
-  const [email, setEmail] = useState('');
-  const [phone, setPhone] = useState('');
+  const [contactPerson, setContactPerson] = useState(initialRequest?.contactName || '');
+  const [email, setEmail] = useState(initialRequest?.email || '');
+  const [phone, setPhone] = useState(initialRequest?.phone || '');
   const [address] = useState('Al Seef District, Building 104');
   const [city] = useState('Manama');
-  const [planId, setPlanId] = useState<string>(plans[1]?.id || plans[0]?.id || 'plan_growth');
-  const [billingCycle, setBillingCycle] = useState<BillingCycle>('MONTHLY');
+  const [planId, setPlanId] = useState<string>(
+    initialRequest?.planId || plans[1]?.id || plans[0]?.id || 'plan_growth'
+  );
+  const [billingCycle, setBillingCycle] = useState<BillingCycle>(
+    initialRequest?.billingCycle || 'MONTHLY'
+  );
   const [startWithTrial, setStartWithTrial] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [provisionedInvite, setProvisionedInvite] = useState<{
+    companyName: string;
+    email: string;
+    token: string;
+    expiresAt: string;
+  } | null>(null);
+  const [copiedToken, setCopiedToken] = useState(false);
 
   const selectedPlan = plans.find((p) => p.id === planId) || plans[0];
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name || !email || !crNumber) return;
+    setSubmitError(null);
+
+    if (apiMode === 'LIVE_BACKEND') {
+      setIsSubmitting(true);
+      const normalizedPlanId =
+        planId === 'plan_starter' || planId === 'plan_enterprise' ? planId : 'plan_growth';
+      const result = await ApiService.provisionTenant({
+        companyName: name.trim(),
+        legalName: legalName || `${name.trim()} W.L.L.`,
+        crNumber: crNumber.trim(),
+        vatNumber: vatNumber.trim() || undefined,
+        address,
+        ownerEmail: email.trim().toLowerCase(),
+        planId: normalizedPlanId,
+        billingCycle,
+        status: startWithTrial ? 'TRIAL' : 'ACTIVE',
+        onboardingRequestId: initialRequest?.id,
+      });
+      setIsSubmitting(false);
+
+      if (!result.success || !result.invitation) {
+        setSubmitError(result.error || 'Failed to provision tenant on backend.');
+        return;
+      }
+
+      setProvisionedInvite({
+        companyName: result.company?.name || name.trim(),
+        email: result.invitation.email,
+        token: result.invitation.token,
+        expiresAt: result.invitation.expiresAt,
+      });
+      showToast(`Provisioned ${name.trim()} & generated activation code`, 'success');
+      onProvisioned?.();
+      await refreshHealthCheck();
+      return;
+    }
 
     const startedAt = new Date().toISOString();
     const renewsAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
@@ -64,6 +120,55 @@ export const AddTenantModal: React.FC<AddTenantModalProps> = ({ onClose }) => {
 
     onClose();
   };
+
+  if (provisionedInvite) {
+    return (
+      <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-lg w-full p-6 shadow-2xl space-y-4">
+          <div className="flex items-center space-x-3 text-emerald-400">
+            <CheckCircle2 className="w-6 h-6 shrink-0" />
+            <div>
+              <h3 className="text-base font-bold text-white">Workspace Provisioned!</h3>
+              <p className="text-xs text-slate-400">
+                Send this activation code to <strong>{provisionedInvite.email}</strong> so they can set their password in Apex (&ldquo;Accept Invite&rdquo; tab).
+              </p>
+            </div>
+          </div>
+
+          <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2">
+            <div className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
+              Single-Use Activation Code (expires in 7 days)
+            </div>
+            <div className="font-mono text-xs text-emerald-300 break-all select-all">
+              {provisionedInvite.token}
+            </div>
+          </div>
+
+          <div className="flex items-center justify-end space-x-2 pt-2">
+            <button
+              type="button"
+              onClick={() => {
+                navigator.clipboard?.writeText(provisionedInvite.token);
+                setCopiedToken(true);
+                setTimeout(() => setCopiedToken(false), 2000);
+              }}
+              className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-white flex items-center space-x-1.5"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              <span>{copiedToken ? 'Copied!' : 'Copy Activation Code'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white"
+            >
+              Done
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
@@ -240,6 +345,12 @@ export const AddTenantModal: React.FC<AddTenantModalProps> = ({ onClose }) => {
             </div>
           </div>
 
+          {submitError && (
+            <div className="p-3 rounded-xl bg-rose-950/60 border border-rose-800 text-rose-200 text-xs">
+              {submitError}
+            </div>
+          )}
+
           {/* Footer Actions */}
           <div className="pt-4 border-t border-slate-800 flex items-center justify-end space-x-3">
             <button
@@ -251,9 +362,10 @@ export const AddTenantModal: React.FC<AddTenantModalProps> = ({ onClose }) => {
             </button>
             <button
               type="submit"
-              className="px-5 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white shadow-lg shadow-indigo-600/20 flex items-center space-x-1.5"
+              disabled={isSubmitting}
+              className="px-5 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white shadow-lg shadow-indigo-600/20 flex items-center space-x-1.5"
             >
-              <span>Provision & Grant Access</span>
+              <span>{isSubmitting ? 'Provisioning...' : 'Provision & Grant Access'}</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>

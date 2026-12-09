@@ -29,7 +29,7 @@ describe('V1.0.1 POS, Expenses, Unified Invoices & Customers Tabs Live Integrati
     token = body.token;
     companyId = body.company.id;
     userId = body.user.id;
-  }, 30_000);
+  }, 60_000);
 
   afterAll(async () => {
     await app.close();

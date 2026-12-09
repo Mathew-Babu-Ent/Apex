@@ -35,3 +35,7 @@ installer/output/
 .DS_Store
 Thumbs.db
 *.log
+
+# Megalodon E2E checkpoints & forensic failure artifacts
+frontend/integration_test/.checkpoints/
+frontend/integration_test/artifacts/

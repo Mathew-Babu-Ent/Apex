@@ -95,6 +95,35 @@ class LocalDatabase {
               await db.execute('ALTER TABLE $tbl ADD COLUMN credited_amount REAL NOT NULL DEFAULT 0.0;');
             } catch (_) {}
           }
+          for (final col in ['supplier_id', 'supplier_name', 'due_date']) {
+            try {
+              await db.execute('ALTER TABLE local_expenses ADD COLUMN $col TEXT;');
+            } catch (_) {}
+          }
+          for (final col in ['paid_amount', 'balance_due']) {
+            try {
+              await db.execute('ALTER TABLE local_expenses ADD COLUMN $col REAL NOT NULL DEFAULT 0.0;');
+            } catch (_) {}
+          }
+          try {
+            await db.execute("ALTER TABLE local_expenses ADD COLUMN status TEXT NOT NULL DEFAULT 'PAID';");
+          } catch (_) {}
+          for (final col in ['payee_name', 'party_id', 'funding_source', 'funded_by_user_id', 'funded_by_party_id', 'funded_by_label', 'reimbursement_status']) {
+            try {
+              await db.execute('ALTER TABLE local_expenses ADD COLUMN $col TEXT;');
+            } catch (_) {}
+          }
+          try {
+            await db.execute('ALTER TABLE local_expenses ADD COLUMN reimbursed_amount REAL NOT NULL DEFAULT 0.0;');
+          } catch (_) {}
+          for (final col in ['party_id', 'funding_source', 'funded_by_user_id', 'funded_by_party_id', 'funded_by_label', 'reimbursement_status']) {
+            try {
+              await db.execute('ALTER TABLE local_purchases ADD COLUMN $col TEXT;');
+            } catch (_) {}
+          }
+          try {
+            await db.execute('ALTER TABLE local_purchases ADD COLUMN reimbursed_amount REAL NOT NULL DEFAULT 0.0;');
+          } catch (_) {}
           for (final stmt in [
             'ALTER TABLE local_products ADD COLUMN created_at TEXT;',
             'ALTER TABLE local_accounts ADD COLUMN created_at TEXT;',
@@ -108,6 +137,17 @@ class LocalDatabase {
               await db.execute(stmt);
             } catch (_) {}
           }
+          try {
+            await db.execute('''
+              CREATE TABLE IF NOT EXISTS local_receipt_cache (
+                movement_id TEXT PRIMARY KEY,
+                company_id TEXT NOT NULL,
+                file_name TEXT,
+                file_data TEXT NOT NULL,
+                cached_at TEXT NOT NULL
+              );
+            ''');
+          } catch (_) {}
         },
       ),
     );
@@ -277,12 +317,26 @@ class LocalDatabase {
         expense_code TEXT,
         category_id TEXT NOT NULL,
         category_name TEXT NOT NULL,
+        supplier_id TEXT,
+        supplier_name TEXT,
+        party_id TEXT,
+        payee_name TEXT,
         description TEXT NOT NULL,
         amount REAL NOT NULL,
         tax_amount REAL NOT NULL DEFAULT 0.0,
         total REAL NOT NULL,
+        paid_amount REAL NOT NULL DEFAULT 0.0,
+        balance_due REAL NOT NULL DEFAULT 0.0,
+        status TEXT NOT NULL DEFAULT 'PAID',
         payment_source TEXT NOT NULL DEFAULT 'BANK',
+        funding_source TEXT,
+        funded_by_user_id TEXT,
+        funded_by_party_id TEXT,
+        funded_by_label TEXT,
+        reimbursement_status TEXT,
+        reimbursed_amount REAL NOT NULL DEFAULT 0.0,
         expense_date TEXT NOT NULL,
+        due_date TEXT,
         created_at TEXT NOT NULL
       );
     ''');
@@ -308,7 +362,14 @@ class LocalDatabase {
         company_id TEXT NOT NULL,
         bill_number TEXT NOT NULL,
         supplier_id TEXT,
+        party_id TEXT,
         supplier_name TEXT NOT NULL,
+        funding_source TEXT,
+        funded_by_user_id TEXT,
+        funded_by_party_id TEXT,
+        funded_by_label TEXT,
+        reimbursement_status TEXT,
+        reimbursed_amount REAL NOT NULL DEFAULT 0.0,
         bill_date TEXT NOT NULL,
         due_date TEXT NOT NULL,
         subtotal REAL NOT NULL,
@@ -553,6 +614,36 @@ class LocalDatabase {
         status TEXT NOT NULL DEFAULT 'COMMITTED',
         created_ids_json TEXT NOT NULL DEFAULT '[]',
         created_at TEXT NOT NULL
+      );
+    ''');
+
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS local_receipt_cache (
+        movement_id TEXT PRIMARY KEY,
+        company_id TEXT NOT NULL,
+        file_name TEXT,
+        file_data TEXT NOT NULL,
+        cached_at TEXT NOT NULL
+      );
+    ''');
+
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS local_parties (
+        id TEXT PRIMARY KEY,
+        company_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        party_type TEXT NOT NULL,
+        json_data TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+    ''');
+
+    batch.execute('''
+      CREATE TABLE IF NOT EXISTS local_account_groups (
+        id TEXT PRIMARY KEY,
+        company_id TEXT NOT NULL,
+        json_data TEXT NOT NULL,
+        updated_at TEXT NOT NULL
       );
     ''');
 

@@ -5,6 +5,9 @@ import { BadRequestError, ConflictError, NotFoundError } from '../../core/errors
 import { BHDDecimal } from '../../core/math/decimal.util.js';
 import { assertTenantOwned, clampPagination } from '../../core/security/security.middleware.js';
 import { JournalService } from '../accounting/journal.service.js';
+import { PurchasesService } from '../purchases/purchases.service.js';
+import { PartiesService } from '../parties/parties.service.js';
+import { ensureDamagedWriteOffAccountInTx } from '../../core/constants/bahrain-accounts.constant.js';
 import { JournalLineDraft } from '../transactions/transaction.types.js';
 import {
   CreateCategoryInput,
@@ -128,8 +131,10 @@ export class InventoryService {
     sku: string;
     paymentMethod: PaymentMethod;
     breakdown: PaymentBreakdown;
+    partyId?: string;
+    partyLedgerId?: string;
   }): JournalLineDraft[] {
-    const { direction, totalCost, productName, sku, paymentMethod, breakdown } = params;
+    const { direction, totalCost, productName, sku, paymentMethod, breakdown, partyId, partyLedgerId } = params;
     if (totalCost.lte(0)) return [];
 
     const itemLabel = `${sku} (${productName})`;
@@ -154,10 +159,10 @@ export class InventoryService {
     if (direction === 'ADJUST_OUT') {
       return [
         {
-          accountCode: '5010',
+          accountCode: '5020',
           debit: totalCost,
           credit: new Decimal(0),
-          description: `Inventory write-off / adjustment: ${itemLabel}`,
+          description: `Inventory write-off / damage: ${itemLabel}`,
         },
         {
           accountCode: '1300',
@@ -212,6 +217,7 @@ export class InventoryService {
       debit: new Decimal(0),
       credit: totalCost,
       description: `${creditLabel} for ${itemLabel}`,
+      ...(creditAccount === '2010' && partyId ? { partyId, partyLedgerId } : {}),
     });
 
     return lines;
@@ -278,6 +284,7 @@ export class InventoryService {
           ...(inlineSupplier?.address ? { address: inlineSupplier.address } : {}),
         },
       });
+      await PartiesService.ensurePartyForSupplierIdInTx(tx, companyId, updated.id);
       return updated.id;
     }
 
@@ -292,6 +299,7 @@ export class InventoryService {
         address: inlineSupplier?.address || undefined,
       },
     });
+    await PartiesService.ensurePartyForSupplierIdInTx(tx, companyId, created.id);
     return created.id;
   }
 
@@ -413,11 +421,16 @@ export class InventoryService {
   /**
    * List all products with stock status, reminder date, and valuation.
    */
-  static async listProducts(companyId: string, search?: string, categoryId?: string) {
+  static async listProducts(
+    companyId: string,
+    search?: string,
+    categoryId?: string,
+    archivedOnly = false
+  ) {
     const products = await rawPrisma.product.findMany({
       where: {
         companyId,
-        isActive: true,
+        isActive: archivedOnly ? false : true,
         ...(categoryId ? { categoryId } : {}),
         ...(search
           ? {
@@ -564,9 +577,13 @@ export class InventoryService {
     });
 
     let movement = null;
+    let purchaseBill = null;
     if (initialQty.greaterThan(0)) {
       let journalEntryId: string | undefined;
       if (totalCost.gt(0)) {
+        const partyCtx = resolvedSupplierId && paymentMethod === 'CREDIT'
+          ? await PartiesService.ensurePartyForSupplierIdInTx(tx, companyId, resolvedSupplierId)
+          : null;
         const lines = this.buildStockJournalLines({
           direction: 'PURCHASE_IN',
           totalCost,
@@ -574,6 +591,8 @@ export class InventoryService {
           sku: product.sku,
           paymentMethod,
           breakdown,
+          partyId: partyCtx?.partyId,
+          partyLedgerId: partyCtx?.partyLedgerId,
         });
         const je = await JournalService.postEntry(
           {
@@ -587,6 +606,22 @@ export class InventoryService {
           tx
         );
         journalEntryId = je.id;
+
+        purchaseBill = await this.createLinkedPurchaseBillInTx(tx, {
+          companyId,
+          userId,
+          supplierId: resolvedSupplierId,
+          productId: product.id,
+          description: `${product.name} (${product.sku})`,
+          quantity: initialQty,
+          unitCost: cost,
+          totalCost,
+          paymentMethod,
+          breakdown,
+          journalEntryId,
+          referenceId: input.referenceId || 'Opening Stock',
+          note: input.note,
+        });
       }
 
       const createdMovement = await tx.stockMovement.create({
@@ -601,8 +636,8 @@ export class InventoryService {
           cashAmount: breakdown.cash.toNumber(),
           bankAmount: breakdown.bank.toNumber(),
           creditAmount: breakdown.credit.toNumber(),
-          referenceId: input.referenceId || 'Opening Stock',
-          supplierId: resolvedSupplierId ?? undefined,
+          referenceId: purchaseBill?.billNumber || input.referenceId || 'Opening Stock',
+          supplierId: resolvedSupplierId ?? purchaseBill?.supplierId ?? undefined,
           journalEntryId,
           receiptFileName: input.receiptFileName ?? undefined,
           receiptFileData: input.receiptFileData ?? undefined,
@@ -618,6 +653,7 @@ export class InventoryService {
     return {
       product: this.formatProduct(product),
       movement,
+      purchaseBill,
     };
   }
 
@@ -746,7 +782,11 @@ export class InventoryService {
     });
 
     let journalEntryId: string | undefined;
+    let purchaseBill = null;
     if (movementTotalCost.gt(0)) {
+      const partyCtx = resolvedSupplierId && paymentMethod === 'CREDIT'
+        ? await PartiesService.ensurePartyForSupplierIdInTx(tx, companyId, resolvedSupplierId)
+        : null;
       const lines = this.buildStockJournalLines({
         direction: 'PURCHASE_IN',
         totalCost: movementTotalCost,
@@ -754,6 +794,8 @@ export class InventoryService {
         sku: product.sku,
         paymentMethod,
         breakdown,
+        partyId: partyCtx?.partyId,
+        partyLedgerId: partyCtx?.partyLedgerId,
       });
       const je = await JournalService.postEntry(
         {
@@ -767,6 +809,22 @@ export class InventoryService {
         tx
       );
       journalEntryId = je.id;
+
+      purchaseBill = await this.createLinkedPurchaseBillInTx(tx, {
+        companyId,
+        userId,
+        supplierId: resolvedSupplierId,
+        productId: product.id,
+        description: `${product.name} (${product.sku})`,
+        quantity: receivedQty,
+        unitCost: purchaseCost,
+        totalCost: movementTotalCost,
+        paymentMethod,
+        breakdown,
+        journalEntryId,
+        referenceId: input.referenceId,
+        note: input.note,
+      });
     }
 
     const createdMovement = await tx.stockMovement.create({
@@ -781,8 +839,8 @@ export class InventoryService {
         cashAmount: breakdown.cash.toNumber(),
         bankAmount: breakdown.bank.toNumber(),
         creditAmount: breakdown.credit.toNumber(),
-        referenceId: input.referenceId || undefined,
-        supplierId: resolvedSupplierId ?? undefined,
+        referenceId: purchaseBill?.billNumber || input.referenceId || undefined,
+        supplierId: resolvedSupplierId ?? purchaseBill?.supplierId ?? undefined,
         journalEntryId,
         receiptFileName: input.receiptFileName ?? undefined,
         receiptFileData: input.receiptFileData ?? undefined,
@@ -801,7 +859,119 @@ export class InventoryService {
         newCostAVCO: newAVCO.toNumber(),
       },
       movement: this.formatMovement(createdMovement),
+      purchaseBill,
     };
+  }
+
+  /**
+   * Automatically creates a linked PurchaseBill for stock purchase movements so
+   * Inventory intakes appear in Purchases without double-posting the ledger.
+   */
+  private static async createLinkedPurchaseBillInTx(
+    tx: Prisma.TransactionClient,
+    params: {
+      companyId: string;
+      userId: string;
+      supplierId: string | null;
+      productId: string;
+      description: string;
+      quantity: Decimal;
+      unitCost: Decimal;
+      totalCost: Decimal;
+      paymentMethod: PaymentMethod;
+      breakdown: PaymentBreakdown;
+      journalEntryId: string;
+      referenceId?: string;
+      note?: string;
+    }
+  ) {
+    let targetSupplierId = params.supplierId;
+    if (!targetSupplierId) {
+      const existingDefault = await tx.supplier.findFirst({
+        where: { companyId: params.companyId, name: 'General Stock Supplier' },
+        select: { id: true },
+      });
+      if (existingDefault) {
+        targetSupplierId = existingDefault.id;
+      } else {
+        const createdSup = await tx.supplier.create({
+          data: {
+            companyId: params.companyId,
+            name: 'General Stock Supplier',
+            contactPerson: 'Walk-in / Direct Purchase',
+          },
+          select: { id: true },
+        });
+        targetSupplierId = createdSup.id;
+      }
+    }
+
+    const billNumber = await PurchasesService.getNextBillNumber(params.companyId, tx);
+    const paidDec = BHDDecimal.roundBHD(params.breakdown.cash.add(params.breakdown.bank));
+    const isFullyPaid = params.breakdown.credit.lte(0) && paidDec.gte(params.totalCost);
+    const billStatus = isFullyPaid ? 'PAID' : 'PENDING';
+    const paymentSource =
+      params.paymentMethod === 'CREDIT'
+        ? 'CREDIT'
+        : params.paymentMethod === 'BANK'
+          ? 'BANK'
+          : params.paymentMethod === 'CASH'
+            ? 'CASH'
+            : params.breakdown.cash.gte(params.breakdown.bank)
+              ? 'CASH'
+              : 'BANK';
+
+    const noteParts = [
+      'Auto-linked from Inventory Stock Purchase',
+      ifRef(params.referenceId),
+      params.paymentMethod === 'SPLIT'
+        ? `Split (Cash: ${params.breakdown.cash.toFixed(3)}, Bank: ${params.breakdown.bank.toFixed(3)})`
+        : null,
+      params.note?.trim() ? params.note.trim() : null,
+    ].filter(Boolean);
+
+    function ifRef(ref?: string) {
+      return ref && ref.trim().length > 0 ? `Ref: ${ref.trim()}` : null;
+    }
+
+    const now = new Date();
+    const dueDate = isFullyPaid ? now : new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+
+    return tx.purchaseBill.create({
+      data: {
+        companyId: params.companyId,
+        billNumber,
+        supplierId: targetSupplierId,
+        billDate: now,
+        dueDate,
+        subtotal: params.totalCost.toNumber(),
+        taxAmount: 0,
+        totalAmount: params.totalCost.toNumber(),
+        paidAmount: paidDec.toNumber(),
+        status: billStatus,
+        paymentSource,
+        journalEntryId: params.journalEntryId,
+        createdById: params.userId,
+        notes: noteParts.join(' • '),
+        items: {
+          create: [
+            {
+              productId: params.productId,
+              description: params.description,
+              quantity: params.quantity.toNumber(),
+              unitCost: params.unitCost.toNumber(),
+              taxRate: 0,
+              taxAmount: 0,
+              lineTotal: params.totalCost.toNumber(),
+            },
+          ],
+        },
+      },
+      include: {
+        supplier: true,
+        items: true,
+      },
+    });
   }
 
   /**
@@ -849,6 +1019,9 @@ export class InventoryService {
     let journalEntryId: string | undefined;
     if (totalCost.gt(0) && !qtyDifference.isZero()) {
       const direction = qtyDifference.gt(0) ? 'ADJUST_IN' : 'ADJUST_OUT';
+      if (direction === 'ADJUST_OUT') {
+        await ensureDamagedWriteOffAccountInTx(tx, companyId);
+      }
       const lines = this.buildStockJournalLines({
         direction,
         totalCost,
@@ -1059,6 +1232,9 @@ export class InventoryService {
             : newQty.gte(0)
               ? 'ADJUST_IN'
               : 'ADJUST_OUT';
+        if (direction === 'ADJUST_OUT') {
+          await ensureDamagedWriteOffAccountInTx(tx, companyId);
+        }
         const lines = this.buildStockJournalLines({
           direction,
           totalCost: newTotalCost,
@@ -1450,17 +1626,21 @@ export class InventoryService {
         throw new ConflictError('Supplier ID already exists.');
       }
     }
-    return rawPrisma.supplier.create({
-      data: {
-        ...(input.id ? { id: input.id } : {}),
-        companyId,
-        name: input.name,
-        contactPerson: input.contactPerson,
-        email: input.email || undefined,
-        phone: input.phone,
-        vatNumber: input.vatNumber,
-        address: input.address,
-      },
+    return rawPrisma.$transaction(async (tx) => {
+      const sup = await tx.supplier.create({
+        data: {
+          ...(input.id ? { id: input.id } : {}),
+          companyId,
+          name: input.name,
+          contactPerson: input.contactPerson,
+          email: input.email || undefined,
+          phone: input.phone,
+          vatNumber: input.vatNumber,
+          address: input.address,
+        },
+      });
+      await PartiesService.ensurePartyForSupplierIdInTx(tx, companyId, sup.id);
+      return tx.supplier.findUniqueOrThrow({ where: { id: sup.id } });
     });
   }
 
@@ -1473,16 +1653,32 @@ export class InventoryService {
       throw new NotFoundError('Supplier', supplierId);
     }
 
-    return rawPrisma.supplier.update({
-      where: { id: supplierId },
-      data: {
-        ...(input.name ? { name: input.name } : {}),
-        ...(input.contactPerson !== undefined ? { contactPerson: input.contactPerson } : {}),
-        ...(input.email !== undefined ? { email: input.email || undefined } : {}),
-        ...(input.phone !== undefined ? { phone: input.phone } : {}),
-        ...(input.vatNumber !== undefined ? { vatNumber: input.vatNumber } : {}),
-        ...(input.address !== undefined ? { address: input.address } : {}),
-      },
+    return rawPrisma.$transaction(async (tx) => {
+      const updated = await tx.supplier.update({
+        where: { id: supplierId },
+        data: {
+          ...(input.name ? { name: input.name } : {}),
+          ...(input.contactPerson !== undefined ? { contactPerson: input.contactPerson } : {}),
+          ...(input.email !== undefined ? { email: input.email || undefined } : {}),
+          ...(input.phone !== undefined ? { phone: input.phone } : {}),
+          ...(input.vatNumber !== undefined ? { vatNumber: input.vatNumber } : {}),
+          ...(input.address !== undefined ? { address: input.address } : {}),
+        },
+      });
+      if (updated.partyId) {
+        await tx.party.update({
+          where: { id: updated.partyId },
+          data: {
+            ...(input.name ? { name: input.name } : {}),
+            ...(input.email !== undefined ? { email: input.email || null } : {}),
+            ...(input.phone !== undefined ? { phone: input.phone || null } : {}),
+            ...(input.vatNumber !== undefined ? { vatNumber: input.vatNumber || null } : {}),
+            ...(input.address !== undefined ? { address: input.address || null } : {}),
+          },
+        });
+      }
+      await PartiesService.ensurePartyForSupplierIdInTx(tx, companyId, updated.id);
+      return tx.supplier.findUniqueOrThrow({ where: { id: updated.id } });
     });
   }
 

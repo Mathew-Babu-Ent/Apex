@@ -47,6 +47,7 @@ export class CreditNoteRuleV1 implements ITransactionRule<CreditNoteEventPayload
       debit: new Decimal(0),
       credit: total,
       description: `Credit Note ${ctx.referenceNumber} - Accounts Receivable credit`,
+      partyId: ctx.partyId,
     });
 
     // 4. Optional Inventory Restock & COGS Reversal

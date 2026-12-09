@@ -1,0 +1,39 @@
+services:
+  apex-e2e-postgres:
+    image: postgres:16-alpine
+    container_name: apex-e2e-postgres
+    environment:
+      POSTGRES_USER: apex_e2e
+      POSTGRES_PASSWORD: apex_e2e_local_only
+      POSTGRES_DB: apex_e2e
+    ports:
+      - "127.0.0.1:5439:5432"
+    tmpfs:
+      - /var/lib/postgresql/data:size=1024m
+    command:
+      - "postgres"
+      - "-c"
+      - "fsync=off"
+      - "-c"
+      - "synchronous_commit=off"
+      - "-c"
+      - "full_page_writes=off"
+      - "-c"
+      - "max_connections=100"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U apex_e2e -d apex_e2e"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  apex-e2e-redis:
+    image: redis:7-alpine
+    container_name: apex-e2e-redis
+    ports:
+      - "127.0.0.1:6389:6379"
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 10

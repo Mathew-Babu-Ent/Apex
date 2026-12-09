@@ -1,27 +1,109 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'sim_context.dart';
 
+const String _adminEmail = String.fromEnvironment(
+  'APEX_ADMIN_EMAIL',
+  defaultValue: 'admin@apex.local',
+);
+const String _adminPassword = String.fromEnvironment(
+  'APEX_ADMIN_PASSWORD',
+  defaultValue: 'ApexAdminPass2026!',
+);
+
+/// Provisions a new tenant via fail-closed PlatformAdmin API, redeems the owner
+/// invitation, and logs in to return `{token, user, company}`.
+Future<Map<String, dynamic>> _provisionAndLoginTenant(
+  MonthSimContext ctx, {
+  required String companyName,
+  required String ownerFullName,
+  required String ownerEmail,
+  required String ownerPassword,
+}) async {
+  final prov = await ctx.postJson(
+    '/api/v1/admin/tenants',
+    {
+      'companyName': companyName,
+      'ownerEmail': ownerEmail,
+      'status': 'ACTIVE',
+    },
+    token: ctx.adminToken,
+  );
+  final invitation = prov['invitation'] as Map<String, dynamic>?;
+  final inviteToken = invitation?['token']?.toString() ?? '';
+  if (inviteToken.isEmpty) {
+    throw TestFailure('Admin tenant provisioning did not return invitation.token: $prov');
+  }
+
+  await ctx.postJson(
+    '/api/v1/members/accept-invite',
+    {
+      'token': inviteToken,
+      'fullName': ownerFullName,
+      'password': ownerPassword,
+    },
+    token: '',
+  );
+
+  final login = await ctx.postJson(
+    '/api/v1/auth/login',
+    {
+      'email': ownerEmail,
+      'password': ownerPassword,
+    },
+    token: '',
+  );
+  return login;
+}
+
 /// Phase 1 (Day 1): Company registration, Legal Terms, Profile & Settings,
 /// JWT Refresh, Custom Roles & JIT Invites, TOTP MFA Verification,
 /// RBAC Least-Privilege & Cross-Tenant Isolation, GL Setup & Month-1 Onboarding.
 Future<void> runPhase1CompanyRbacOnboarding(MonthSimContext ctx) async {
   final ts = DateTime.now().millisecondsSinceEpoch;
 
-  // 1. Register brand-new running company ("Apex Roastery & Bistro W.L.L.")
-  final reg = await ctx.postJson('/api/v1/auth/register-company', {
-    'companyName': 'Apex Roastery & Bistro W.L.L.',
+  // 0. Negative Security Assertion: Public registration MUST be disabled (403 Forbidden)
+  await ctx.postJson(
+    '/api/v1/auth/register-company',
+    {
+      'companyName': 'Unauthorized Public Co.',
+      'ownerFullName': 'Unauth Tester',
+      'ownerEmail': 'unauth.$ts@apex.bh',
+      'ownerPassword': ctx.ownerPassword,
+    },
+    token: '',
+    expectedStatus: 403,
+  );
+
+  // 1. Authenticate PlatformAdmin and provision "Apex Roastery & Bistro W.L.L."
+  final adminLogin = await ctx.postJson(
+    '/api/v1/admin/auth/login',
+    {
+      'email': _adminEmail,
+      'password': _adminPassword,
+    },
+    token: '',
+  );
+  ctx.adminToken = adminLogin['token'] as String;
+
+  final reg = await _provisionAndLoginTenant(
+    ctx,
+    companyName: 'Apex Roastery & Bistro W.L.L.',
+    ownerFullName: 'Tariq Al-Khalifa',
+    ownerEmail: ctx.ownerEmail,
+    ownerPassword: ctx.ownerPassword,
+  );
+  ctx.ownerToken = reg['token'] as String;
+  ctx.ownerUserId = (reg['user'] as Map)['id'] as String;
+  ctx.companyId = (reg['company'] as Map)['id'] as String;
+  ctx.lastTokenRefreshUtc = DateTime.now().toUtc().toIso8601String();
+
+  // Apply CR/VAT/legal profile via authenticated company settings endpoint
+  await ctx.patchJson('/api/v1/auth/company', {
     'legalName': 'Apex Roastery & Bistro W.L.L.',
     'crNumber': 'CR-SIM-$ts',
     'vatNumber': '200098765400002',
     'address': 'Seef District, Manama, Bahrain',
-    'ownerFullName': 'Tariq Al-Khalifa',
-    'ownerEmail': ctx.ownerEmail,
-    'ownerPassword': ctx.ownerPassword,
-    'ownerPhone': '+97333998877',
   });
-  ctx.ownerToken = reg['token'] as String;
-  ctx.ownerUserId = (reg['user'] as Map)['id'] as String;
-  ctx.companyId = (reg['company'] as Map)['id'] as String;
 
   // 2. Legal Terms check & acceptance
   final terms = await ctx.getJson('/api/v1/legal/terms');
@@ -180,13 +262,14 @@ Future<void> runPhase1CompanyRbacOnboarding(MonthSimContext ctx) async {
     allowedStatuses: [400, 404],
   );
 
-  // 6. Cross-Tenant Isolation (Register Tenant B and ensure Tenant A data is unreachable)
-  final tenantB = await ctx.postJson('/api/v1/auth/register-company', {
-    'companyName': 'Isolated Rival Co.',
-    'ownerFullName': 'Rival Admin',
-    'ownerEmail': 'rival.$ts@other.bh',
-    'ownerPassword': 'RivalPass!2026',
-  }, token: '');
+  // 6. Cross-Tenant Isolation (Provision Tenant B via Admin API and ensure Tenant A data is unreachable)
+  final tenantB = await _provisionAndLoginTenant(
+    ctx,
+    companyName: 'Isolated Rival Co.',
+    ownerFullName: 'Rival Admin',
+    ownerEmail: 'rival.$ts@other.bh',
+    ownerPassword: 'RivalPass!2026',
+  );
   final rivalToken = tenantB['token'] as String;
   await ctx.request('GET', '/api/v1/accounting/accounts/$cashAccId/ledger', token: rivalToken, allowedStatuses: [403, 404]);
 

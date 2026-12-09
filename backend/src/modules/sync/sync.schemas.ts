@@ -8,6 +8,8 @@ export const syncMutationSchema = z.object({
     'EXPENSE_CATEGORY',
     'EXPENSE_UPDATE',
     'EXPENSE_DELETE',
+    'EXPENSE_SETTLEMENT',
+    'EXPENSE_PAYMENT_REVERT',
     'RECURRING_EXPENSE',
     'RECURRING_EXPENSE_UPDATE',
     'INVOICE',

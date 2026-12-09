@@ -84,6 +84,8 @@ class CompanyModel {
   final String phone;
   final String address;
   final String skuPrefix;
+  final int fiscalYearStartMonth;
+  final int fiscalYearStartDay;
   final Map<String, dynamic> invoiceSettings;
 
   CompanyModel({
@@ -97,6 +99,8 @@ class CompanyModel {
     required this.phone,
     required this.address,
     this.skuPrefix = 'PR',
+    this.fiscalYearStartMonth = 1,
+    this.fiscalYearStartDay = 1,
     this.invoiceSettings = const {},
   });
 
@@ -120,6 +124,8 @@ class CompanyModel {
         skuPrefix: (json['skuPrefix']?.toString().trim().isNotEmpty == true)
             ? json['skuPrefix']!.toString().trim().toUpperCase()
             : 'PR',
+        fiscalYearStartMonth: _toInt(json['fiscalYearStartMonth'], 1).clamp(1, 12),
+        fiscalYearStartDay: _toInt(json['fiscalYearStartDay'], 1).clamp(1, 31),
         invoiceSettings: json['invoiceSettings'] is Map<String, dynamic>
             ? Map<String, dynamic>.from(json['invoiceSettings'] as Map)
             : const {},
@@ -136,6 +142,8 @@ class CompanyModel {
         'phone': phone,
         'address': address,
         'skuPrefix': skuPrefix,
+        'fiscalYearStartMonth': fiscalYearStartMonth,
+        'fiscalYearStartDay': fiscalYearStartDay,
         'invoiceSettings': invoiceSettings,
       };
 }
@@ -280,7 +288,7 @@ class MemberModel {
     }
 
     return MemberModel(
-      id: json['id']?.toString() ?? '',
+      id: (json['membershipId'] ?? json['id'] ?? '').toString(),
       userId: (json['userId'] ?? user['id'] ?? json['id'] ?? '').toString(),
       name: fullName,
       email: (json['email'] ?? user['email'] ?? '').toString(),
@@ -319,6 +327,9 @@ class ProductModel {
   String unit;
   double taxRate;
   DateTime? remindAt;
+  bool? _isActive;
+  bool get isActive => _isActive ?? true;
+  set isActive(bool value) => _isActive = value;
   final DateTime createdAt;
 
   ProductModel({
@@ -336,8 +347,11 @@ class ProductModel {
     this.unit = 'pcs',
     this.taxRate = 10.0,
     this.remindAt,
+    bool isActive = true,
     DateTime? createdAt,
-  }) : createdAt = createdAt ?? DateTime.now();
+    // ignore: prefer_initializing_formals
+  })  : _isActive = isActive,
+        createdAt = createdAt ?? DateTime.now();
 
   bool get isLowStock => stockQuantity <= reorderThreshold;
   bool get isReminderDue {
@@ -364,6 +378,7 @@ class ProductModel {
         unit: json['unit']?.toString() ?? 'pcs',
         taxRate: _toDouble(json['taxRate'], 10.0),
         remindAt: json['remindAt'] != null ? DateTime.tryParse(json['remindAt'].toString()) : null,
+        isActive: json['isActive'] != false,
         createdAt: _toDate(json['createdAt']),
       );
 
@@ -382,6 +397,7 @@ class ProductModel {
         'unit': unit,
         'taxRate': taxRate,
         if (remindAt != null) 'remindAt': remindAt!.toIso8601String(),
+        'isActive': isActive,
         'createdAt': createdAt.toIso8601String(),
       };
 }
@@ -459,6 +475,8 @@ class AccountModel {
   String name;
   String category;
   final String? parentCode;
+  final String? groupId;
+  final String? groupName;
   String normalBalance;
   double currentBalance;
   final bool isActive;
@@ -471,6 +489,8 @@ class AccountModel {
     required this.name,
     required this.category,
     this.parentCode,
+    this.groupId,
+    this.groupName,
     required this.normalBalance,
     required this.currentBalance,
     this.isActive = true,
@@ -483,12 +503,15 @@ class AccountModel {
     final rawType = (json['type'] ?? json['category'] ?? 'ASSET').toString();
     final categoryLabel = rawType[0].toUpperCase() + rawType.substring(1).toLowerCase();
     final nbRaw = (json['normalBalance'] ?? 'DEBIT').toString().toUpperCase();
+    final grp = json['group'] is Map ? json['group'] as Map<String, dynamic> : null;
     return AccountModel(
       id: json['id']?.toString() ?? 'ACC-${json['code']}',
       code: json['code']?.toString() ?? '',
       name: json['name']?.toString() ?? '',
       category: categoryLabel,
       parentCode: json['parentCode']?.toString(),
+      groupId: json['groupId']?.toString() ?? grp?['id']?.toString(),
+      groupName: grp?['name']?.toString(),
       normalBalance: nbRaw == 'CREDIT' ? 'Credit' : 'Debit',
       currentBalance: _toDouble(json['balance'] ?? json['currentBalance']),
       isActive: json['isActive'] != false,
@@ -505,6 +528,10 @@ class JournalLineModel {
   final double debit;
   final double credit;
   final String description;
+  final String? partyId;
+  final String? partyName;
+  final String? partyLedgerId;
+  final String? partyLedgerCode;
 
   JournalLineModel({
     this.accountId = '',
@@ -513,10 +540,16 @@ class JournalLineModel {
     required this.debit,
     required this.credit,
     this.description = '',
+    this.partyId,
+    this.partyName,
+    this.partyLedgerId,
+    this.partyLedgerCode,
   });
 
   factory JournalLineModel.fromJson(Map<String, dynamic> json) {
     final acc = json['account'] is Map ? json['account'] as Map<String, dynamic> : const <String, dynamic>{};
+    final party = json['party'] is Map ? json['party'] as Map<String, dynamic> : null;
+    final pl = json['partyLedger'] is Map ? json['partyLedger'] as Map<String, dynamic> : null;
     return JournalLineModel(
       accountId: json['accountId']?.toString() ?? acc['id']?.toString() ?? '',
       accountCode: (json['accountCode'] ?? acc['code'] ?? '').toString(),
@@ -524,6 +557,10 @@ class JournalLineModel {
       debit: _toDouble(json['debit']),
       credit: _toDouble(json['credit']),
       description: json['description']?.toString() ?? '',
+      partyId: json['partyId']?.toString() ?? party?['id']?.toString(),
+      partyName: json['partyName']?.toString() ?? party?['name']?.toString(),
+      partyLedgerId: json['partyLedgerId']?.toString() ?? pl?['id']?.toString(),
+      partyLedgerCode: pl?['code']?.toString(),
     );
   }
 }
@@ -610,8 +647,11 @@ class ActivityLogModel {
   final String memberName;
   final String action;
   final String category;
+  final String entityType;
   final String relatedRecord;
   final String result;
+  final Map<String, dynamic>? previousState;
+  final Map<String, dynamic>? newState;
 
   ActivityLogModel({
     required this.id,
@@ -619,20 +659,104 @@ class ActivityLogModel {
     required this.memberName,
     required this.action,
     required this.category,
+    this.entityType = '',
     required this.relatedRecord,
     required this.result,
+    this.previousState,
+    this.newState,
   });
+
+  static String _mapCategory(String rawEntityType, String rawAction) {
+    final et = rawEntityType.toLowerCase();
+    final act = rawAction.toLowerCase();
+    if (et.contains('product') || et.contains('stock') || et.contains('category') || act.contains('stock') || act.contains('product')) {
+      return 'Inventory';
+    }
+    if (et.contains('invoice') || et.contains('sale') || et.contains('estimate') || et.contains('creditnote') || et.contains('delivery') || et.contains('customer') || act.contains('sale') || act.contains('invoice')) {
+      return 'Sales';
+    }
+    if (et.contains('journal') || et.contains('account') || et.contains('purchase') || et.contains('bill') || et.contains('expense') || et.contains('vendor') || et.contains('reconcil') || et.contains('voucher') || act.contains('journal') || act.contains('bill') || act.contains('expense')) {
+      return 'Accounting';
+    }
+    if (et.contains('user') || et.contains('role') || et.contains('member') || et.contains('company') || et.contains('auth') || act.contains('login') || act.contains('role') || act.contains('member') || act.contains('mfa')) {
+      return 'Administration';
+    }
+    return rawEntityType.isNotEmpty ? rawEntityType : 'System';
+  }
+
+  static String _buildReadableRecord(
+    String fallbackId,
+    Map<String, dynamic>? prev,
+    Map<String, dynamic>? next,
+  ) {
+    final parts = <String>[];
+    String? pick(String key) =>
+        next?[key]?.toString().trim().isNotEmpty == true
+            ? next![key].toString().trim()
+            : (prev?[key]?.toString().trim().isNotEmpty == true ? prev![key].toString().trim() : null);
+
+    final docRef = pick('invoiceNumber') ??
+        pick('receiptNumber') ??
+        pick('creditNoteNumber') ??
+        pick('vendorCreditNumber') ??
+        pick('billNumber') ??
+        pick('estimateNumber') ??
+        pick('entryNumber') ??
+        pick('reversalEntryNumber') ??
+        pick('sku') ??
+        pick('name') ??
+        pick('email');
+    if (docRef != null) parts.add(docRef);
+
+    final qty = prev?['quantity'] ?? next?['quantity'];
+    if (qty != null) parts.add('Qty: $qty');
+
+    final restored = next?['restoredStock'];
+    if (restored != null) parts.add('Stock -> $restored');
+
+    final amt = next?['totalAmount'] ?? next?['total'] ?? next?['amount'] ?? prev?['totalCost'];
+    if (amt != null) {
+      final parsed = double.tryParse(amt.toString());
+      if (parsed != null) parts.add('BHD ${parsed.toStringAsFixed(3)}');
+    }
+
+    final reason = pick('reason');
+    if (reason != null && reason.isNotEmpty) parts.add('Reason: $reason');
+
+    if (parts.isNotEmpty) return parts.join(' • ');
+    if (fallbackId.length > 12 && fallbackId.contains('-')) {
+      return '#${fallbackId.substring(0, 8)}';
+    }
+    return fallbackId.isNotEmpty ? fallbackId : '—';
+  }
 
   factory ActivityLogModel.fromJson(Map<String, dynamic> json) {
     final user = json['user'] is Map ? json['user'] as Map<String, dynamic> : null;
+    final prev = json['previousState'] is Map ? Map<String, dynamic>.from(json['previousState'] as Map) : null;
+    final next = json['newState'] is Map ? Map<String, dynamic>.from(json['newState'] as Map) : null;
+    final rawAction = json['action']?.toString() ?? '';
+    final rawEntityType = json['entityType']?.toString() ?? json['category']?.toString() ?? '';
+    final rawEntityId = json['entityId']?.toString() ?? '';
+    final explicitRecord = json['relatedRecord']?.toString();
+    final upperAct = rawAction.toUpperCase();
+    final computedResult = json['result']?.toString() ??
+        ((upperAct.contains('FAILED') || upperAct.contains('INVALID') || upperAct.contains('DENIED'))
+            ? 'Failed'
+            : 'Success');
+
     return ActivityLogModel(
       id: json['id']?.toString() ?? '',
       timestamp: _toDate(json['createdAt'] ?? json['timestamp']),
       memberName: user?['fullName']?.toString() ?? json['memberName']?.toString() ?? 'System',
-      action: json['action']?.toString() ?? '',
-      category: json['entityType']?.toString() ?? json['category']?.toString() ?? 'System',
-      relatedRecord: json['entityId']?.toString() ?? json['relatedRecord']?.toString() ?? '-',
-      result: 'Success',
+      action: rawAction,
+      category: _mapCategory(rawEntityType, rawAction),
+      entityType: rawEntityType,
+      relatedRecord: (explicitRecord != null && explicitRecord.isNotEmpty && !explicitRecord.contains('-'))
+          ? explicitRecord
+          : _buildReadableRecord(rawEntityId, prev, next),
+      result: computedResult,
+      previousState: prev,
+      newState: next,
     );
   }
 
@@ -641,9 +765,12 @@ class ActivityLogModel {
         'createdAt': timestamp.toIso8601String(),
         'memberName': memberName,
         'action': action,
-        'entityType': category,
-        'entityId': relatedRecord,
+        'category': category,
+        'entityType': entityType.isNotEmpty ? entityType : category,
+        'relatedRecord': relatedRecord,
         'result': result,
+        if (previousState != null) 'previousState': previousState,
+        if (newState != null) 'newState': newState,
       };
 }
 
@@ -1081,6 +1208,8 @@ class PurchaseBillModel {
   final String id;
   final String billNumber;
   final String? supplierId;
+  final String? partyId;
+  final String? journalEntryId;
   String vendorName;
   String vendorCompany;
   String vendorPhone;
@@ -1094,6 +1223,12 @@ class PurchaseBillModel {
   double creditedAmount;
   String status;
   String paymentSource;
+  String fundingSource;
+  String? fundedByUserId;
+  String? fundedByPartyId;
+  String? fundedByLabel;
+  String? reimbursementStatus;
+  double reimbursedAmount;
   String category;
   List<PurchaseBillItemModel> items;
   String notes;
@@ -1103,6 +1238,8 @@ class PurchaseBillModel {
     required this.id,
     required this.billNumber,
     this.supplierId,
+    this.partyId,
+    this.journalEntryId,
     required this.vendorName,
     required this.vendorCompany,
     required this.vendorPhone,
@@ -1116,6 +1253,12 @@ class PurchaseBillModel {
     this.creditedAmount = 0.0,
     required this.status,
     required this.paymentSource,
+    this.fundingSource = 'CREDIT',
+    this.fundedByUserId,
+    this.fundedByPartyId,
+    this.fundedByLabel,
+    this.reimbursementStatus,
+    this.reimbursedAmount = 0.0,
     required this.category,
     required this.items,
     this.notes = '',
@@ -1141,6 +1284,8 @@ class PurchaseBillModel {
       id: json['id']?.toString() ?? '',
       billNumber: json['billNumber']?.toString() ?? '',
       supplierId: json['supplierId']?.toString() ?? sup?['id']?.toString(),
+      partyId: json['partyId']?.toString() ?? sup?['partyId']?.toString(),
+      journalEntryId: json['journalEntryId']?.toString(),
       vendorName: sup?['contactPerson']?.toString() ?? sup?['name']?.toString() ?? json['vendorName']?.toString() ?? 'Supplier',
       vendorCompany: sup?['name']?.toString() ?? 'Supplier',
       vendorPhone: sup?['phone']?.toString() ?? '—',
@@ -1154,6 +1299,12 @@ class PurchaseBillModel {
       creditedAmount: _toDouble(json['creditedAmount']),
       status: displayStatus,
       paymentSource: json['paymentSource']?.toString() ?? 'Bank',
+      fundingSource: json['fundingSource']?.toString() ?? json['paymentSource']?.toString() ?? 'CREDIT',
+      fundedByUserId: json['fundedByUserId']?.toString(),
+      fundedByPartyId: json['fundedByPartyId']?.toString(),
+      fundedByLabel: json['fundedByLabel']?.toString(),
+      reimbursementStatus: json['reimbursementStatus']?.toString(),
+      reimbursedAmount: _toDouble(json['reimbursedAmount']),
       category: 'Inventory & Operating',
       items: itemsRaw,
       notes: json['notes']?.toString() ?? '',
@@ -1166,19 +1317,34 @@ class ExpenseCategoryModel {
   final String id;
   final String name;
   final String? defaultAccountId;
+  final String? defaultAccountCode;
+  final String? defaultAccountName;
 
-  ExpenseCategoryModel({required this.id, required this.name, this.defaultAccountId});
+  ExpenseCategoryModel({
+    required this.id,
+    required this.name,
+    this.defaultAccountId,
+    this.defaultAccountCode,
+    this.defaultAccountName,
+  });
 
-  factory ExpenseCategoryModel.fromJson(Map<String, dynamic> json) => ExpenseCategoryModel(
-        id: json['id']?.toString() ?? '',
-        name: json['name']?.toString() ?? '',
-        defaultAccountId: json['defaultAccountId']?.toString(),
-      );
+  factory ExpenseCategoryModel.fromJson(Map<String, dynamic> json) {
+    final acc = json['defaultAccount'] is Map ? json['defaultAccount'] as Map<String, dynamic> : null;
+    return ExpenseCategoryModel(
+      id: json['id']?.toString() ?? '',
+      name: json['name']?.toString() ?? '',
+      defaultAccountId: json['defaultAccountId']?.toString() ?? acc?['id']?.toString(),
+      defaultAccountCode: json['defaultAccountCode']?.toString() ?? acc?['code']?.toString(),
+      defaultAccountName: json['defaultAccountName']?.toString() ?? acc?['name']?.toString(),
+    );
+  }
 
   Map<String, dynamic> toJson() => {
         'id': id,
         'name': name,
         if (defaultAccountId != null) 'defaultAccountId': defaultAccountId,
+        if (defaultAccountCode != null) 'defaultAccountCode': defaultAccountCode,
+        if (defaultAccountName != null) 'defaultAccountName': defaultAccountName,
       };
 }
 
@@ -1187,45 +1353,98 @@ class ExpenseModel {
   final String expenseCode;
   String category;
   final String? categoryId;
+  final String? supplierId;
+  final String? supplierName;
+  final String? partyId;
+  final String? payeeName;
   String description;
   double amount;
   double taxAmount;
   String paymentSource;
+  String fundingSource;
+  String? fundedByUserId;
+  String? fundedByPartyId;
+  String? fundedByLabel;
+  String? reimbursementStatus;
+  double reimbursedAmount;
   DateTime date;
+  DateTime? dueDate;
+  double paidAmount;
+  double balanceDue;
+  String status; // PAID | PARTIALLY_PAID | PENDING | CANCELLED (legacy UNPAID/PARTIAL supported)
   final String loggedBy;
   final String? receiptRef;
   final bool hasReceipt;
   final String? journalEntryNumber;
   final DateTime createdAt;
 
+  bool get isCredit => paymentSource.toLowerCase() == 'credit' || fundingSource.toUpperCase() == 'CREDIT';
+  bool get isUnpaid =>
+      (isCredit || status.toUpperCase() == 'PENDING' || status.toUpperCase() == 'PARTIALLY_PAID' || status.toUpperCase() == 'UNPAID' || status.toUpperCase() == 'PARTIAL') &&
+      balanceDue > 0.0005 &&
+      status.toUpperCase() != 'PAID' &&
+      status.toUpperCase() != 'CANCELLED';
+
   ExpenseModel({
     required this.id,
     required this.expenseCode,
     required this.category,
     this.categoryId,
+    this.supplierId,
+    this.supplierName,
+    this.partyId,
+    this.payeeName,
     required this.description,
     required this.amount,
     this.taxAmount = 0.0,
     required this.paymentSource,
+    this.fundingSource = 'BANK_TRANSFER',
+    this.fundedByUserId,
+    this.fundedByPartyId,
+    this.fundedByLabel,
+    this.reimbursementStatus,
+    this.reimbursedAmount = 0.0,
     required this.date,
+    this.dueDate,
+    double? paidAmount,
+    double? balanceDue,
+    String? status,
     required this.loggedBy,
     this.receiptRef,
     this.hasReceipt = false,
     this.journalEntryNumber,
     DateTime? createdAt,
-  }) : createdAt = createdAt ?? date;
+  })  : createdAt = createdAt ?? date,
+        paidAmount = paidAmount ?? (paymentSource.toLowerCase() == 'credit' ? 0.0 : amount + taxAmount),
+        balanceDue = balanceDue ?? (paymentSource.toLowerCase() == 'credit' ? amount + taxAmount : 0.0),
+        status = status ?? (paymentSource.toLowerCase() == 'credit' ? 'PENDING' : 'PAID');
 
   factory ExpenseModel.fromJson(Map<String, dynamic> json) {
     final cat = json['category'] is Map ? json['category'] as Map<String, dynamic> : null;
     final sup = json['supplier'] is Map ? json['supplier'] as Map<String, dynamic> : null;
     final je = json['journalEntry'] is Map ? json['journalEntry'] as Map<String, dynamic> : null;
-    final methodRaw = (json['paymentMethod'] ?? 'BANK_TRANSFER').toString().toUpperCase();
-    final payLabel = methodRaw == 'CASH'
-        ? 'Cash'
-        : methodRaw == 'PETTY_CASH'
-            ? 'Petty Cash'
-            : 'Bank';
+    final methodRaw = (json['fundingSource'] ?? json['paymentMethod'] ?? 'BANK_TRANSFER').toString().toUpperCase();
+    final payLabel = switch (methodRaw) {
+      'CREDIT' => 'Credit',
+      'CASH' => 'Cash',
+      'PETTY_CASH' => 'Petty Cash',
+      'EMPLOYEE_REIMBURSABLE' => 'Employee',
+      'SHAREHOLDER_LOAN' => 'Shareholder',
+      'OWNER_CAPITAL' => 'Owner Capital',
+      _ => 'Bank',
+    };
     final recName = json['receiptFileName']?.toString() ?? json['receiptUrl']?.toString();
+    final totalVal = _toDouble(json['total'] ?? json['amount']);
+    final isCredit = methodRaw == 'CREDIT';
+    final paidVal = json['paidAmount'] != null ? _toDouble(json['paidAmount']) : (isCredit ? 0.0 : totalVal);
+    final balanceVal = json['balanceDue'] != null
+        ? _toDouble(json['balanceDue'])
+        : (isCredit ? (totalVal - paidVal).clamp(0.0, double.infinity) : 0.0);
+    final rawStatus = json['status']?.toString().toUpperCase();
+    final resolvedStatus = (rawStatus != null && rawStatus.isNotEmpty)
+        ? rawStatus
+        : (isCredit ? (balanceVal <= 0.0005 ? 'PAID' : (paidVal > 0.0005 ? 'PARTIALLY_PAID' : 'PENDING')) : 'PAID');
+
     return ExpenseModel(
       id: json['id']?.toString() ?? '',
       expenseCode: json['expenseNumber']?.toString() ??
@@ -1233,12 +1452,26 @@ class ExpenseModel {
           'EXP-${(json['id']?.toString() ?? '').padRight(6).substring(0, 6).trim().toUpperCase()}',
       category: cat?['name']?.toString() ?? json['categoryName']?.toString() ?? 'Other',
       categoryId: json['categoryId']?.toString() ?? cat?['id']?.toString(),
+      supplierId: json['supplierId']?.toString() ?? sup?['id']?.toString(),
+      supplierName: sup?['name']?.toString() ?? json['supplierName']?.toString(),
+      partyId: json['partyId']?.toString(),
+      payeeName: json['payeeName']?.toString(),
       description: json['description']?.toString() ?? '',
-      amount: _toDouble(json['total'] ?? json['amount']),
+      amount: _toDouble(json['amount'] ?? json['total']),
       taxAmount: _toDouble(json['taxAmount']),
       paymentSource: payLabel,
+      fundingSource: methodRaw,
+      fundedByUserId: json['fundedByUserId']?.toString(),
+      fundedByPartyId: json['fundedByPartyId']?.toString(),
+      fundedByLabel: json['fundedByLabel']?.toString(),
+      reimbursementStatus: json['reimbursementStatus']?.toString(),
+      reimbursedAmount: _toDouble(json['reimbursedAmount']),
       date: _toDate(json['expenseDate'] ?? json['date'] ?? json['createdAt']),
-      loggedBy: sup?['name']?.toString() ?? json['vendorName']?.toString() ?? 'Staff',
+      dueDate: json['dueDate'] != null ? DateTime.tryParse(json['dueDate'].toString()) : null,
+      paidAmount: paidVal,
+      balanceDue: balanceVal,
+      status: resolvedStatus,
+      loggedBy: json['fundedByLabel']?.toString() ?? sup?['name']?.toString() ?? json['payeeName']?.toString() ?? json['vendorName']?.toString() ?? 'Staff',
       receiptRef: recName,
       hasReceipt: json['hasReceipt'] == true || (recName != null && recName.isNotEmpty),
       journalEntryNumber: je?['entryNumber']?.toString(),
@@ -2739,4 +2972,580 @@ class ImportBatchModel {
         'createdIds': createdIds,
         'createdAt': createdAt.toIso8601String(),
       };
+}
+
+class PartyLedgerModel {
+  final String id;
+  final String partyId;
+  final String ledgerType; // CUSTOMER | SUPPLIER
+  final String controlAccountId;
+  final String? groupId;
+  final String code;
+  final String name;
+  final double balance;
+  final bool isActive;
+
+  PartyLedgerModel({
+    required this.id,
+    required this.partyId,
+    required this.ledgerType,
+    required this.controlAccountId,
+    this.groupId,
+    required this.code,
+    required this.name,
+    this.balance = 0.0,
+    this.isActive = true,
+  });
+
+  factory PartyLedgerModel.fromJson(Map<String, dynamic> json) => PartyLedgerModel(
+        id: json['id']?.toString() ?? '',
+        partyId: json['partyId']?.toString() ?? '',
+        ledgerType: (json['ledgerType'] ?? 'CUSTOMER').toString().toUpperCase(),
+        controlAccountId: json['controlAccountId']?.toString() ?? '',
+        groupId: json['groupId']?.toString(),
+        code: json['code']?.toString() ?? '',
+        name: json['name']?.toString() ?? '',
+        balance: _toDouble(json['balance']),
+        isActive: json['isActive'] != false,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'partyId': partyId,
+        'ledgerType': ledgerType,
+        'controlAccountId': controlAccountId,
+        'groupId': groupId,
+        'code': code,
+        'name': name,
+        'balance': balance,
+        'isActive': isActive,
+      };
+}
+
+class CustomerProfileModel {
+  final double creditLimit;
+  final String paymentTerms;
+  final bool allowCredit;
+  final bool allowTab;
+  final bool isActive;
+
+  CustomerProfileModel({
+    this.creditLimit = 0.0,
+    this.paymentTerms = 'Net 30',
+    this.allowCredit = true,
+    this.allowTab = false,
+    this.isActive = true,
+  });
+
+  factory CustomerProfileModel.fromJson(Map<String, dynamic> json) => CustomerProfileModel(
+        creditLimit: _toDouble(json['creditLimit']),
+        paymentTerms: json['paymentTerms']?.toString() ?? 'Net 30',
+        allowCredit: json['allowCredit'] != false,
+        allowTab: json['allowTab'] == true,
+        isActive: json['isActive'] != false,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'creditLimit': creditLimit,
+        'paymentTerms': paymentTerms,
+        'allowCredit': allowCredit,
+        'allowTab': allowTab,
+        'isActive': isActive,
+      };
+}
+
+class SupplierProfileModel {
+  final String paymentTerms;
+  final bool isActive;
+
+  SupplierProfileModel({
+    this.paymentTerms = 'Net 30',
+    this.isActive = true,
+  });
+
+  factory SupplierProfileModel.fromJson(Map<String, dynamic> json) => SupplierProfileModel(
+        paymentTerms: json['paymentTerms']?.toString() ?? 'Net 30',
+        isActive: json['isActive'] != false,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'paymentTerms': paymentTerms,
+        'isActive': isActive,
+      };
+}
+
+class PartyModel {
+  final String id;
+  final String companyId;
+  final String name;
+  final String partyType; // INDIVIDUAL | COMPANY
+  final String? email;
+  final String? phone;
+  final String? crNumber;
+  final String? vatNumber;
+  final String? address;
+  final String? notes;
+  final bool isActive;
+  final bool isCustomer;
+  final bool isSupplier;
+  final CustomerProfileModel? customerProfile;
+  final SupplierProfileModel? supplierProfile;
+  final String? customerId;
+  final String? supplierId;
+  final PartyLedgerModel? customerLedger;
+  final PartyLedgerModel? supplierLedger;
+  final double receivableBalance;
+  final double payableBalance;
+  final int openInvoiceCount;
+  final double overdueReceivableAmount;
+  final int openBillCount;
+  final double overduePayableAmount;
+  final DateTime createdAt;
+
+  PartyModel({
+    required this.id,
+    this.companyId = '',
+    required this.name,
+    this.partyType = 'COMPANY',
+    this.email,
+    this.phone,
+    this.crNumber,
+    this.vatNumber,
+    this.address,
+    this.notes,
+    this.isActive = true,
+    this.isCustomer = false,
+    this.isSupplier = false,
+    this.customerProfile,
+    this.supplierProfile,
+    this.customerId,
+    this.supplierId,
+    this.customerLedger,
+    this.supplierLedger,
+    this.receivableBalance = 0.0,
+    this.payableBalance = 0.0,
+    this.openInvoiceCount = 0,
+    this.overdueReceivableAmount = 0.0,
+    this.openBillCount = 0,
+    this.overduePayableAmount = 0.0,
+    DateTime? createdAt,
+  }) : createdAt = createdAt ?? DateTime.now();
+
+  factory PartyModel.fromJson(Map<String, dynamic> json) => PartyModel(
+        id: json['id']?.toString() ?? '',
+        companyId: json['companyId']?.toString() ?? '',
+        name: json['name']?.toString() ?? '',
+        partyType: (json['partyType'] ?? 'COMPANY').toString().toUpperCase(),
+        email: json['email']?.toString(),
+        phone: json['phone']?.toString(),
+        crNumber: json['crNumber']?.toString(),
+        vatNumber: json['vatNumber']?.toString(),
+        address: json['address']?.toString(),
+        notes: json['notes']?.toString(),
+        isActive: json['isActive'] != false,
+        isCustomer: json['isCustomer'] == true || json['customerProfile'] != null,
+        isSupplier: json['isSupplier'] == true || json['supplierProfile'] != null,
+        customerProfile: json['customerProfile'] is Map<String, dynamic>
+            ? CustomerProfileModel.fromJson(json['customerProfile'] as Map<String, dynamic>)
+            : null,
+        supplierProfile: json['supplierProfile'] is Map<String, dynamic>
+            ? SupplierProfileModel.fromJson(json['supplierProfile'] as Map<String, dynamic>)
+            : null,
+        customerId: json['customerId']?.toString(),
+        supplierId: json['supplierId']?.toString(),
+        customerLedger: json['customerLedger'] is Map<String, dynamic>
+            ? PartyLedgerModel.fromJson(json['customerLedger'] as Map<String, dynamic>)
+            : null,
+        supplierLedger: json['supplierLedger'] is Map<String, dynamic>
+            ? PartyLedgerModel.fromJson(json['supplierLedger'] as Map<String, dynamic>)
+            : null,
+        receivableBalance: _toDouble(json['receivableBalance']),
+        payableBalance: _toDouble(json['payableBalance']),
+        openInvoiceCount: (json['openInvoiceCount'] as num?)?.toInt() ?? 0,
+        overdueReceivableAmount: _toDouble(json['overdueReceivableAmount']),
+        openBillCount: (json['openBillCount'] as num?)?.toInt() ?? 0,
+        overduePayableAmount: _toDouble(json['overduePayableAmount']),
+        createdAt: _toDate(json['createdAt']),
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'companyId': companyId,
+        'name': name,
+        'partyType': partyType,
+        'email': email,
+        'phone': phone,
+        'crNumber': crNumber,
+        'vatNumber': vatNumber,
+        'address': address,
+        'notes': notes,
+        'isActive': isActive,
+        'isCustomer': isCustomer,
+        'isSupplier': isSupplier,
+        if (customerProfile != null) 'customerProfile': customerProfile!.toJson(),
+        if (supplierProfile != null) 'supplierProfile': supplierProfile!.toJson(),
+        'customerId': customerId,
+        'supplierId': supplierId,
+        if (customerLedger != null) 'customerLedger': customerLedger!.toJson(),
+        if (supplierLedger != null) 'supplierLedger': supplierLedger!.toJson(),
+        'receivableBalance': receivableBalance,
+        'payableBalance': payableBalance,
+        'openInvoiceCount': openInvoiceCount,
+        'overdueReceivableAmount': overdueReceivableAmount,
+        'openBillCount': openBillCount,
+        'overduePayableAmount': overduePayableAmount,
+        'createdAt': createdAt.toIso8601String(),
+      };
+}
+
+class PartyDuplicateMatchModel {
+  final String id;
+  final String name;
+  final String partyType;
+  final String? phone;
+  final String? email;
+  final String? crNumber;
+  final String? vatNumber;
+  final String? address;
+  final bool isCustomer;
+  final bool isSupplier;
+  final List<String> matchReasons;
+  final int score;
+
+  PartyDuplicateMatchModel({
+    required this.id,
+    required this.name,
+    required this.partyType,
+    this.phone,
+    this.email,
+    this.crNumber,
+    this.vatNumber,
+    this.address,
+    this.isCustomer = false,
+    this.isSupplier = false,
+    this.matchReasons = const [],
+    this.score = 0,
+  });
+
+  factory PartyDuplicateMatchModel.fromJson(Map<String, dynamic> json) => PartyDuplicateMatchModel(
+        id: json['id']?.toString() ?? '',
+        name: json['name']?.toString() ?? '',
+        partyType: (json['partyType'] ?? 'COMPANY').toString(),
+        phone: json['phone']?.toString(),
+        email: json['email']?.toString(),
+        crNumber: json['crNumber']?.toString(),
+        vatNumber: json['vatNumber']?.toString(),
+        address: json['address']?.toString(),
+        isCustomer: json['isCustomer'] == true,
+        isSupplier: json['isSupplier'] == true,
+        matchReasons: (json['matchReasons'] as List?)?.map((e) => e.toString()).toList() ?? const [],
+        score: (json['score'] as num?)?.toInt() ?? 0,
+      );
+}
+
+class AccountGroupNodeModel {
+  final String id;
+  final String name;
+  final String? code;
+  final String rootType;
+  final String normalBalance;
+  final String reportType;
+  final String? parentGroupId;
+  final int sortOrder;
+  final bool isSystem;
+  final bool isActive;
+  final double balance;
+  final List<AccountGroupNodeModel> children;
+  final List<AccountModel> accounts;
+  final List<PartyLedgerModel> partyLedgers;
+
+  AccountGroupNodeModel({
+    required this.id,
+    required this.name,
+    this.code,
+    required this.rootType,
+    required this.normalBalance,
+    required this.reportType,
+    this.parentGroupId,
+    this.sortOrder = 100,
+    this.isSystem = false,
+    this.isActive = true,
+    this.balance = 0.0,
+    this.children = const [],
+    this.accounts = const [],
+    this.partyLedgers = const [],
+  });
+
+  factory AccountGroupNodeModel.fromJson(Map<String, dynamic> json) => AccountGroupNodeModel(
+        id: json['id']?.toString() ?? '',
+        name: json['name']?.toString() ?? '',
+        code: json['code']?.toString(),
+        rootType: json['rootType']?.toString() ?? 'ASSET',
+        normalBalance: json['normalBalance']?.toString() ?? 'DEBIT',
+        reportType: json['reportType']?.toString() ?? 'BALANCE_SHEET',
+        parentGroupId: json['parentGroupId']?.toString(),
+        sortOrder: (json['sortOrder'] as num?)?.toInt() ?? 100,
+        isSystem: json['isSystem'] == true,
+        isActive: json['isActive'] != false,
+        balance: _toDouble(json['balance']),
+        children: (json['children'] as List?)
+                ?.whereType<Map<String, dynamic>>()
+                .map(AccountGroupNodeModel.fromJson)
+                .toList() ??
+            const [],
+        accounts: (json['accounts'] as List?)
+                ?.whereType<Map<String, dynamic>>()
+                .map(AccountModel.fromJson)
+                .toList() ??
+            const [],
+        partyLedgers: (json['partyLedgers'] as List?)
+                ?.whereType<Map<String, dynamic>>()
+                .map(PartyLedgerModel.fromJson)
+                .toList() ??
+            const [],
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'code': code,
+        'rootType': rootType,
+        'normalBalance': normalBalance,
+        'reportType': reportType,
+        'parentGroupId': parentGroupId,
+        'sortOrder': sortOrder,
+        'isSystem': isSystem,
+        'isActive': isActive,
+        'balance': balance,
+        'children': children.map((c) => c.toJson()).toList(),
+        'accounts': accounts.map((a) => {
+              'id': a.id,
+              'code': a.code,
+              'name': a.name,
+              'category': a.category.toUpperCase(),
+              'normalBalance': a.normalBalance.toUpperCase(),
+              'balance': a.currentBalance,
+              'isActive': a.isActive,
+              'isSystem': a.isSystem,
+              'groupId': a.groupId,
+            }).toList(),
+        'partyLedgers': partyLedgers.map((l) => l.toJson()).toList(),
+      };
+}
+
+class AccountHierarchyTreeModel {
+  final List<AccountGroupNodeModel> groups;
+  final Map<String, dynamic> reconciliation;
+
+  AccountHierarchyTreeModel({
+    this.groups = const [],
+    this.reconciliation = const {},
+  });
+
+  factory AccountHierarchyTreeModel.fromJson(Map<String, dynamic> json) => AccountHierarchyTreeModel(
+        groups: (json['groups'] as List?)
+                ?.whereType<Map<String, dynamic>>()
+                .map(AccountGroupNodeModel.fromJson)
+                .toList() ??
+            const [],
+        reconciliation: json['reconciliation'] is Map<String, dynamic>
+            ? json['reconciliation'] as Map<String, dynamic>
+            : const {},
+      );
+
+  Map<String, dynamic> toJson() => {
+        'groups': groups.map((g) => g.toJson()).toList(),
+        'reconciliation': reconciliation,
+      };
+}
+
+class AgingBucketsModel {
+  final double current;
+  final double days1To30;
+  final double days31To60;
+  final double days61To90;
+  final double days91Plus;
+
+  const AgingBucketsModel({
+    this.current = 0.0,
+    this.days1To30 = 0.0,
+    this.days31To60 = 0.0,
+    this.days61To90 = 0.0,
+    this.days91Plus = 0.0,
+  });
+
+  factory AgingBucketsModel.fromJson(Map<String, dynamic> json) => AgingBucketsModel(
+        current: _toDouble(json['current']),
+        days1To30: _toDouble(json['days1To30']),
+        days31To60: _toDouble(json['days31To60']),
+        days61To90: _toDouble(json['days61To90']),
+        days91Plus: _toDouble(json['days91Plus']),
+      );
+}
+
+class AgingDocumentModel {
+  final String id;
+  final String documentType; // INVOICE | PURCHASE_BILL
+  final String documentNumber;
+  final DateTime issueDate;
+  final DateTime? dueDate;
+  final String? paymentTerms;
+  final bool missingDueDate;
+  final double totalAmount;
+  final double settledAsOf;
+  final double outstandingAmount;
+  final int daysPastDue;
+  final String bucket;
+  final String status;
+
+  AgingDocumentModel({
+    required this.id,
+    required this.documentType,
+    required this.documentNumber,
+    required this.issueDate,
+    this.dueDate,
+    this.paymentTerms,
+    this.missingDueDate = false,
+    this.totalAmount = 0.0,
+    this.settledAsOf = 0.0,
+    this.outstandingAmount = 0.0,
+    this.daysPastDue = 0,
+    this.bucket = 'current',
+    this.status = 'ISSUED',
+  });
+
+  factory AgingDocumentModel.fromJson(Map<String, dynamic> json) => AgingDocumentModel(
+        id: json['id']?.toString() ?? '',
+        documentType: json['documentType']?.toString() ?? 'INVOICE',
+        documentNumber: json['documentNumber']?.toString() ?? '',
+        issueDate: _toDate(json['issueDate'] ?? json['billDate']),
+        dueDate: json['dueDate'] != null ? _toDate(json['dueDate']) : null,
+        paymentTerms: json['paymentTerms']?.toString(),
+        missingDueDate: json['missingDueDate'] == true,
+        totalAmount: _toDouble(json['totalAmount']),
+        settledAsOf: _toDouble(json['settledAsOf']),
+        outstandingAmount: _toDouble(json['outstandingAmount']),
+        daysPastDue: (json['daysPastDue'] as num?)?.toInt() ?? 0,
+        bucket: json['bucket']?.toString() ?? 'current',
+        status: json['status']?.toString() ?? '',
+      );
+}
+
+class AgingPartyRowModel {
+  final String partyId;
+  final String partyName;
+  final String partyType;
+  final String? ledgerCode;
+  final AgingBucketsModel buckets;
+  final double totalOutstanding;
+  final double unappliedAmount;
+  final double netPosition;
+  final double ledgerBalance;
+  final int missingDueDateCount;
+  final List<AgingDocumentModel> documents;
+  final List<Map<String, dynamic>> unappliedItems;
+
+  AgingPartyRowModel({
+    required this.partyId,
+    required this.partyName,
+    required this.partyType,
+    this.ledgerCode,
+    required this.buckets,
+    this.totalOutstanding = 0.0,
+    this.unappliedAmount = 0.0,
+    this.netPosition = 0.0,
+    this.ledgerBalance = 0.0,
+    this.missingDueDateCount = 0,
+    this.documents = const [],
+    this.unappliedItems = const [],
+  });
+
+  factory AgingPartyRowModel.fromJson(Map<String, dynamic> json) => AgingPartyRowModel(
+        partyId: json['partyId']?.toString() ?? '',
+        partyName: json['partyName']?.toString() ?? '',
+        partyType: json['partyType']?.toString() ?? 'COMPANY',
+        ledgerCode: json['ledgerCode']?.toString(),
+        buckets: AgingBucketsModel.fromJson(
+          json['buckets'] is Map<String, dynamic> ? json['buckets'] as Map<String, dynamic> : const {},
+        ),
+        totalOutstanding: _toDouble(json['totalOutstanding']),
+        unappliedAmount: _toDouble(json['unappliedCredits'] ?? json['unappliedAdvances']),
+        netPosition: _toDouble(json['netReceivablePosition'] ?? json['netPayablePosition']),
+        ledgerBalance: _toDouble(json['ledgerBalance']),
+        missingDueDateCount: (json['missingDueDateCount'] as num?)?.toInt() ?? 0,
+        documents: (json['documents'] as List?)
+                ?.whereType<Map<String, dynamic>>()
+                .map(AgingDocumentModel.fromJson)
+                .toList() ??
+            const [],
+        unappliedItems: (json['unappliedItems'] as List?)
+                ?.whereType<Map<String, dynamic>>()
+                .toList() ??
+            const [],
+      );
+}
+
+class AgingReportModel {
+  final String reportType;
+  final String asOfDate;
+  final AgingBucketsModel summaryBuckets;
+  final double totalOutstanding;
+  final double totalUnapplied;
+  final double netPosition;
+  final int missingDueDateCount;
+  final String glControlCode;
+  final double glControlBalance;
+  final double subledgerBalance;
+  final double agingNetBalance;
+  final double glVsSubledgerDifference;
+  final double glVsAgingDifference;
+  final List<AgingPartyRowModel> parties;
+
+  AgingReportModel({
+    required this.reportType,
+    required this.asOfDate,
+    required this.summaryBuckets,
+    this.totalOutstanding = 0.0,
+    this.totalUnapplied = 0.0,
+    this.netPosition = 0.0,
+    this.missingDueDateCount = 0,
+    this.glControlCode = '1200',
+    this.glControlBalance = 0.0,
+    this.subledgerBalance = 0.0,
+    this.agingNetBalance = 0.0,
+    this.glVsSubledgerDifference = 0.0,
+    this.glVsAgingDifference = 0.0,
+    this.parties = const [],
+  });
+
+  factory AgingReportModel.fromJson(Map<String, dynamic> json) {
+    final summary = json['summary'] is Map<String, dynamic>
+        ? json['summary'] as Map<String, dynamic>
+        : const <String, dynamic>{};
+    final rec = json['reconciliation'] is Map<String, dynamic>
+        ? json['reconciliation'] as Map<String, dynamic>
+        : const <String, dynamic>{};
+    return AgingReportModel(
+      reportType: json['reportType']?.toString() ?? 'RECEIVABLES_AGING',
+      asOfDate: json['asOfDate']?.toString() ?? '',
+      summaryBuckets: AgingBucketsModel.fromJson(
+        summary['buckets'] is Map<String, dynamic> ? summary['buckets'] as Map<String, dynamic> : const {},
+      ),
+      totalOutstanding: _toDouble(summary['totalOutstanding']),
+      totalUnapplied: _toDouble(summary['totalUnappliedCredits'] ?? summary['totalUnappliedAdvances']),
+      netPosition: _toDouble(summary['netReceivablePosition'] ?? summary['netPayablePosition']),
+      missingDueDateCount: (summary['missingDueDateCount'] as num?)?.toInt() ?? 0,
+      glControlCode: rec['glControlCode']?.toString() ?? '1200',
+      glControlBalance: _toDouble(rec['glControlBalance']),
+      subledgerBalance: _toDouble(rec['subledgerBalance']),
+      agingNetBalance: _toDouble(rec['agingNetBalance']),
+      glVsSubledgerDifference: _toDouble(rec['glVsSubledgerDifference']),
+      glVsAgingDifference: _toDouble(rec['glVsAgingDifference']),
+      parties: (json['parties'] as List?)
+              ?.whereType<Map<String, dynamic>>()
+              .map(AgingPartyRowModel.fromJson)
+              .toList() ??
+          const [],
+    );
+  }
 }

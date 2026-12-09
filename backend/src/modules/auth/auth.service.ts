@@ -1,5 +1,8 @@
 import bcrypt from 'bcrypt';
+import { Prisma } from '@prisma/client';
 import { authenticator } from 'otplib';
+// Allow +/- 1 TOTP step (30s) for clock skew and 30s boundary crossings.
+authenticator.options = { window: 1 };
 import qrcode from 'qrcode';
 import { rawPrisma } from '../../core/database/prisma.client.js';
 import { AppError, BadRequestError, ConflictError, ForbiddenError, UnauthorizedError } from '../../core/errors/app.error.js';
@@ -7,7 +10,174 @@ import { RegisterCompanyInput, LoginInput } from './auth.schemas.js';
 import {
   STANDARD_BAHRAIN_ACCOUNTS,
   SYSTEM_PERMISSIONS,
+  ensureAccountGroupsAndMapAccountsInTx,
 } from '../../core/constants/bahrain-accounts.constant.js';
+
+export interface BootstrapCompanyInput {
+  companyName: string;
+  legalName?: string;
+  crNumber?: string;
+  vatNumber?: string;
+  address?: string;
+  planId?: string;
+  billingCycle?: string;
+  status?: string;
+}
+
+/**
+ * Shared transactional helper that creates a Company with standard Bahrain COA,
+ * account groups, default expense categories, system roles, and document sequences.
+ */
+export async function bootstrapCompanyWorkspaceInTx(
+  tx: Prisma.TransactionClient,
+  input: BootstrapCompanyInput
+) {
+  const currentYear = new Date().getFullYear();
+
+  const company = await tx.company.create({
+    data: {
+      name: input.companyName,
+      legalName: input.legalName || input.companyName,
+      crNumber: input.crNumber,
+      vatNumber: input.vatNumber,
+      address: input.address,
+      planId: input.planId || 'plan_growth',
+      billingCycle: input.billingCycle || 'MONTHLY',
+      status: input.status || 'ACTIVE',
+      currency: 'BHD',
+      currencyDecimals: 3,
+      country: 'BHR',
+      timezone: 'Asia/Bahrain',
+      hasInventory: true,
+    },
+  });
+
+  // Batch-create Standard Chart of Accounts (single round-trip for cross-region Neon latency)
+  await tx.account.createMany({
+    data: STANDARD_BAHRAIN_ACCOUNTS.map((acc) => ({
+      companyId: company.id,
+      code: acc.code,
+      name: acc.name,
+      category: acc.category,
+      normalBalance: acc.normalBalance,
+      isSystem: acc.isSystem,
+    })),
+  });
+
+  // Seed standard 5-root Account Group hierarchy and map standard GL accounts
+  await ensureAccountGroupsAndMapAccountsInTx(tx, company.id);
+
+  const createdAccounts = await tx.account.findMany({
+    where: { companyId: company.id, code: { in: ['6010', '6020', '6030', '6040', '6050', '6060', '6090'] } },
+    select: { id: true, code: true },
+  });
+  const accIdByCode = new Map(createdAccounts.map((a) => [a.code, a.id]));
+  const defaultExpenseCats = [
+    { name: 'Rent & Lease', code: '6010' },
+    { name: 'Salaries & Wages', code: '6020' },
+    { name: 'Electricity & Water (EWA)', code: '6030' },
+    { name: 'Internet & Telecom', code: '6040' },
+    { name: 'Marketing & Advertising', code: '6050' },
+    { name: 'Office Supplies', code: '6060' },
+    { name: 'Other', code: '6090' },
+  ];
+  await tx.expenseCategory.createMany({
+    data: defaultExpenseCats.map((c) => ({
+      companyId: company.id,
+      name: c.name,
+      defaultAccountId: accIdByCode.get(c.code),
+    })),
+    skipDuplicates: true,
+  });
+
+  // Ensure System Permissions exist on fresh databases and create Owner, Cashier, Accountant roles
+  let permissions = await tx.permission.findMany();
+  if (permissions.length < SYSTEM_PERMISSIONS.length) {
+    await tx.permission.createMany({
+      data: [...SYSTEM_PERMISSIONS],
+      skipDuplicates: true,
+    });
+    permissions = await tx.permission.findMany();
+  }
+
+  const ownerRole = await tx.role.create({
+    data: {
+      companyId: company.id,
+      name: 'Owner',
+      description: 'Full administrative ownership and company management',
+      priority: 0,
+      colorHex: 4937059, // Indigo
+      isSystem: true,
+      permissions: {
+        create: permissions.map((p) => ({ permissionId: p.id })),
+      },
+    },
+  });
+
+  const cashierPerms = permissions.filter((p) =>
+    ['sales.view', 'sales.create', 'sales.discount', 'invoicing.view', 'invoicing.create', 'inventory.view'].includes(p.key)
+  );
+  await tx.role.create({
+    data: {
+      companyId: company.id,
+      name: 'Cashier',
+      description: 'Frontline sales and customer checkout',
+      priority: 50,
+      colorHex: 1096065, // Green
+      isSystem: true,
+      permissions: {
+        create: cashierPerms.map((p) => ({ permissionId: p.id })),
+      },
+    },
+  });
+
+  const accountantPerms = permissions.filter(
+    (p) =>
+      p.category === 'Accounting' ||
+      p.category === 'Invoicing' ||
+      p.category === 'Purchases' ||
+      p.category === 'Expenses' ||
+      p.key.startsWith('analytics.')
+  );
+  await tx.role.create({
+    data: {
+      companyId: company.id,
+      name: 'Accountant',
+      description: 'Accounting ledger, purchases, expenses, and financial reports',
+      priority: 30,
+      colorHex: 3900150, // Blue
+      isSystem: true,
+      permissions: {
+        create: accountantPerms.map((p) => ({ permissionId: p.id })),
+      },
+    },
+  });
+
+  // Batch-initialize Document Sequences
+  await tx.documentSequence.createMany({
+    data: [
+      'INVOICE',
+      'RECEIPT',
+      'JOURNAL_ENTRY',
+      'PURCHASE_BILL',
+      'CREDIT_NOTE',
+      'VENDOR_CREDIT',
+      'ESTIMATE',
+      'PURCHASE_ORDER',
+      'RECEIPT_VOUCHER',
+      'PAYMENT_VOUCHER',
+      'DELIVERY_NOTE',
+      'BANK_RECONCILIATION',
+    ].map((docType) => ({
+      companyId: company.id,
+      docType,
+      year: currentYear,
+      currentValue: 0,
+    })),
+  });
+
+  return { company, ownerRole, permissions };
+}
 
 export class AuthService {
   /**
@@ -23,26 +193,16 @@ export class AuthService {
     }
 
     const passwordHash = await bcrypt.hash(input.ownerPassword, 10);
-    const currentYear = new Date().getFullYear();
 
     return rawPrisma.$transaction(async (tx) => {
-      // 1. Create Company
-      const company = await tx.company.create({
-        data: {
-          name: input.companyName,
-          legalName: input.legalName || input.companyName,
-          crNumber: input.crNumber,
-          vatNumber: input.vatNumber,
-          address: input.address,
-          currency: 'BHD',
-          currencyDecimals: 3,
-          country: 'BHR',
-          timezone: 'Asia/Bahrain',
-          hasInventory: true,
-        },
+      const { company, ownerRole, permissions } = await bootstrapCompanyWorkspaceInTx(tx, {
+        companyName: input.companyName,
+        legalName: input.legalName,
+        crNumber: input.crNumber,
+        vatNumber: input.vatNumber,
+        address: input.address,
       });
 
-      // 2. Create Owner User
       const user = await tx.user.create({
         data: {
           email: input.ownerEmail.toLowerCase(),
@@ -53,7 +213,6 @@ export class AuthService {
         },
       });
 
-      // 3. Create Company Membership
       const membership = await tx.companyMembership.create({
         data: {
           companyId: company.id,
@@ -62,106 +221,6 @@ export class AuthService {
         },
       });
 
-      // 4. Batch-create Standard Chart of Accounts (single round-trip for cross-region Neon latency)
-      await tx.account.createMany({
-        data: STANDARD_BAHRAIN_ACCOUNTS.map((acc) => ({
-          companyId: company.id,
-          code: acc.code,
-          name: acc.name,
-          category: acc.category,
-          normalBalance: acc.normalBalance,
-          isSystem: acc.isSystem,
-        })),
-      });
-
-      const createdAccounts = await tx.account.findMany({
-        where: { companyId: company.id, code: { in: ['6010', '6020', '6030', '6040', '6050', '6060', '6090'] } },
-        select: { id: true, code: true },
-      });
-      const accIdByCode = new Map(createdAccounts.map((a) => [a.code, a.id]));
-      const defaultExpenseCats = [
-        { name: 'Rent & Lease', code: '6010' },
-        { name: 'Salaries & Wages', code: '6020' },
-        { name: 'Electricity & Water (EWA)', code: '6030' },
-        { name: 'Internet & Telecom', code: '6040' },
-        { name: 'Marketing & Advertising', code: '6050' },
-        { name: 'Office Supplies', code: '6060' },
-        { name: 'Other', code: '6090' },
-      ];
-      await tx.expenseCategory.createMany({
-        data: defaultExpenseCats.map((c) => ({
-          companyId: company.id,
-          name: c.name,
-          defaultAccountId: accIdByCode.get(c.code),
-        })),
-        skipDuplicates: true,
-      });
-
-      // 5. Ensure System Permissions exist on fresh databases and create Owner Role
-      let permissions = await tx.permission.findMany();
-      if (permissions.length < SYSTEM_PERMISSIONS.length) {
-        await tx.permission.createMany({
-          data: [...SYSTEM_PERMISSIONS],
-          skipDuplicates: true,
-        });
-        permissions = await tx.permission.findMany();
-      }
-
-      const ownerRole = await tx.role.create({
-        data: {
-          companyId: company.id,
-          name: 'Owner',
-          description: 'Full administrative ownership and company management',
-          priority: 0,
-          colorHex: 4937059, // Indigo
-          isSystem: true,
-          permissions: {
-            create: permissions.map((p) => ({ permissionId: p.id })),
-          },
-        },
-      });
-
-      // Also create default template roles (Cashier, Accountant, Manager)
-      const cashierPerms = permissions.filter((p) =>
-        ['sales.view', 'sales.create', 'sales.discount', 'invoicing.view', 'invoicing.create', 'inventory.view'].includes(p.key)
-      );
-      await tx.role.create({
-        data: {
-          companyId: company.id,
-          name: 'Cashier',
-          description: 'Frontline sales and customer checkout',
-          priority: 50,
-          colorHex: 1096065, // Green
-          isSystem: true,
-          permissions: {
-            create: cashierPerms.map((p) => ({ permissionId: p.id })),
-          },
-        },
-      });
-
-      const accountantPerms = permissions.filter(
-        (p) =>
-          p.category === 'Accounting' ||
-          p.category === 'Invoicing' ||
-          p.category === 'Purchases' ||
-          p.category === 'Expenses' ||
-          p.key.startsWith('analytics.')
-      );
-      await tx.role.create({
-        data: {
-          companyId: company.id,
-          name: 'Accountant',
-          description: 'Accounting ledger, purchases, expenses, and financial reports',
-          priority: 30,
-          colorHex: 3900150, // Blue
-          isSystem: true,
-          permissions: {
-            create: accountantPerms.map((p) => ({ permissionId: p.id })),
-          },
-        },
-      });
-
-      // 6. Assign Owner Role to membership
       await tx.membershipRole.create({
         data: {
           membershipId: membership.id,
@@ -169,30 +228,6 @@ export class AuthService {
         },
       });
 
-      // 7. Batch-initialize Document Sequences
-      await tx.documentSequence.createMany({
-        data: [
-          'INVOICE',
-          'RECEIPT',
-          'JOURNAL_ENTRY',
-          'PURCHASE_BILL',
-          'CREDIT_NOTE',
-          'VENDOR_CREDIT',
-          'ESTIMATE',
-          'PURCHASE_ORDER',
-          'RECEIPT_VOUCHER',
-          'PAYMENT_VOUCHER',
-          'DELIVERY_NOTE',
-          'BANK_RECONCILIATION',
-        ].map((docType) => ({
-          companyId: company.id,
-          docType,
-          year: currentYear,
-          currentValue: 0,
-        })),
-      });
-
-      // 8. Audit Log
       await tx.auditLog.create({
         data: {
           companyId: company.id,
@@ -210,6 +245,8 @@ export class AuthService {
           name: company.name,
           currency: company.currency,
           vatNumber: company.vatNumber,
+          fiscalYearStartMonth: company.fiscalYearStartMonth ?? 1,
+          fiscalYearStartDay: company.fiscalYearStartDay ?? 1,
         },
         user: {
           id: user.id,
@@ -363,6 +400,8 @@ export class AuthService {
         currencyDecimals: targetMembership.company.currencyDecimals,
         vatNumber: targetMembership.company.vatNumber,
         skuPrefix: targetMembership.company.skuPrefix || 'PR',
+        fiscalYearStartMonth: targetMembership.company.fiscalYearStartMonth ?? 1,
+        fiscalYearStartDay: targetMembership.company.fiscalYearStartDay ?? 1,
       },
       roles,
       permissions: Array.from(permissions),
@@ -462,6 +501,8 @@ export class AuthService {
         currencyDecimals: true,
         country: true,
         timezone: true,
+        fiscalYearStartMonth: true,
+        fiscalYearStartDay: true,
         address: true,
         skuPrefix: true,
         invoiceSettings: true,
@@ -489,10 +530,22 @@ export class AuthService {
       vatNumber?: string;
       address?: string;
       timezone?: string;
+      fiscalYearStartMonth?: number;
+      fiscalYearStartDay?: number;
       skuPrefix?: string;
       invoiceSettings?: any;
     }
   ) {
+    // Clamp fiscalYearStartDay to a valid calendar day for the configured start month
+    let resolvedFiscalDay = input.fiscalYearStartDay;
+    if (resolvedFiscalDay !== undefined) {
+      const monthForValidation = input.fiscalYearStartMonth ?? 1;
+      const maxDays = new Date(2025, monthForValidation, 0).getDate();
+      if (resolvedFiscalDay > maxDays) {
+        resolvedFiscalDay = maxDays;
+      }
+    }
+
     const company = await rawPrisma.company.update({
       where: { id: companyId },
       data: {
@@ -502,6 +555,8 @@ export class AuthService {
         ...(input.vatNumber !== undefined ? { vatNumber: input.vatNumber } : {}),
         ...(input.address !== undefined ? { address: input.address } : {}),
         ...(input.timezone ? { timezone: input.timezone } : {}),
+        ...(input.fiscalYearStartMonth !== undefined ? { fiscalYearStartMonth: input.fiscalYearStartMonth } : {}),
+        ...(resolvedFiscalDay !== undefined ? { fiscalYearStartDay: resolvedFiscalDay } : {}),
         ...(input.skuPrefix ? { skuPrefix: input.skuPrefix.trim().toUpperCase() } : {}),
         ...(input.invoiceSettings !== undefined ? { invoiceSettings: input.invoiceSettings } : {}),
       },

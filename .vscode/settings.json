@@ -1,0 +1,6 @@
+{
+  "dart.debugExceptions": "never",
+  "dart.hotReloadOnSave": "always",
+  "dart.flutterHotReloadOnSave": "always",
+  "dart.openDevTools": "never"
+}

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import bcrypt from 'bcrypt';
 import { rawPrisma } from '../../core/database/prisma.client.js';
+import { RbacService } from '../rbac/rbac.service.js';
 import {
   BadRequestError,
   ConflictError,
@@ -148,12 +149,15 @@ export class MembersService {
         },
       });
 
-      // Link Role
-      await tx.membershipRole.create({
-        data: {
+      // Link invited Role + mandatory Members default role
+      const membersRole = await RbacService.ensureMembersDefaultRole(invitation.companyId, tx);
+      const roleIdsToAssign = Array.from(new Set([invitation.roleId, membersRole.id]));
+      await tx.membershipRole.createMany({
+        data: roleIdsToAssign.map((roleId) => ({
           membershipId: membership.id,
-          roleId: invitation.roleId,
-        },
+          roleId,
+        })),
+        skipDuplicates: true,
       });
 
       // Mark invitation as redeemed
@@ -258,6 +262,7 @@ export class MembersService {
    * List all members of a company with roles and JIT expiry dates.
    */
   static async listMembers(companyId: string) {
+    await RbacService.ensureMembersDefaultRole(companyId);
     const memberships = await rawPrisma.companyMembership.findMany({
       where: { companyId },
       include: {
@@ -310,17 +315,24 @@ export class MembersService {
       throw new NotFoundError('Member', membershipId);
     }
 
-    // Deduplicate and verify all assigned roles belong to this company (prevents cross-tenant privilege injection).
-    const uniqueRoleIds = Array.from(new Set(input.roleIds));
-    const validRoles = await rawPrisma.role.findMany({
-      where: { id: { in: uniqueRoleIds }, companyId },
-      select: { id: true },
-    });
-    const validRoleSet = new Set(validRoles.map((r) => r.id));
-    const missingRoleId = uniqueRoleIds.find((id) => !validRoleSet.has(id));
-    if (missingRoleId) {
-      throw new NotFoundError('Role', missingRoleId);
+    // Verify every explicitly requested role belongs to this company BEFORE mutating/ensuring defaults
+    // (prevents cross-tenant privilege injection cleanly and avoids extra queries on invalid payloads).
+    const requestedRoleIds = Array.from(new Set(input.roleIds));
+    if (requestedRoleIds.length > 0) {
+      const validRoles = await rawPrisma.role.findMany({
+        where: { id: { in: requestedRoleIds }, companyId },
+        select: { id: true },
+      });
+      const validRoleSet = new Set(validRoles.map((r) => r.id));
+      const missingRoleId = requestedRoleIds.find((id) => !validRoleSet.has(id));
+      if (missingRoleId) {
+        throw new NotFoundError('Role', missingRoleId);
+      }
     }
+
+    // Always preserve the mandatory `Members` default role (`@all` / `@everyone`) alongside selected roles.
+    const membersRole = await RbacService.ensureMembersDefaultRole(companyId);
+    const uniqueRoleIds = Array.from(new Set([...requestedRoleIds, membersRole.id]));
 
     return rawPrisma.$transaction(async (tx) => {
       // Clear existing roles

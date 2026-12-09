@@ -36,6 +36,10 @@ class ClientUpdateRequiredException extends ApiException {
 /// Shared HTTP transport for all Apex repositories and authentication flows.
 /// Injects bearer JWTs, client SemVer, and platform metadata on every request.
 class ApiClient {
+  /// Global count of in-flight HTTP requests so the UI can show a subtle
+  /// bottom-right activity pill whenever Apex is talking to the server.
+  static final ValueNotifier<int> activeRequestsCount = ValueNotifier<int>(0);
+
   String _baseUrl;
   String? _token;
   String _appVersion;
@@ -185,8 +189,9 @@ class ApiClient {
   }
 
   Future<http.Response> _send(Future<http.Response> Function() requestFn) async {
+    Future.microtask(() => activeRequestsCount.value++);
     try {
-      return await requestFn().timeout(const Duration(seconds: 15));
+      return await requestFn().timeout(const Duration(seconds: 60));
     } catch (e) {
       if (e is ApiException) rethrow;
       throw ApiException(
@@ -194,6 +199,10 @@ class ApiClient {
         code: 'NETWORK_ERROR',
         message: 'Unable to reach Apex server at $_baseUrl. Check your server URL or connection.',
       );
+    } finally {
+      Future.microtask(() {
+        activeRequestsCount.value = (activeRequestsCount.value - 1).clamp(0, 999999);
+      });
     }
   }
 

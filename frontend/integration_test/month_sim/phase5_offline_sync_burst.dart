@@ -20,13 +20,16 @@ Future<void> runPhase5OfflineSyncBurst(
   MonthSimContext ctx, {
   required TokenStore tokenStore,
   required ApiClient apiClient,
+  Key? forensicBoundaryKey,
 }) async {
-  await tester.pumpWidget(
-    ApexApp(
-      tokenStore: tokenStore,
-      apiClient: apiClient,
-    ),
+  Widget app = ApexApp(
+    tokenStore: tokenStore,
+    apiClient: apiClient,
   );
+  if (forensicBoundaryKey != null) {
+    app = RepaintBoundary(key: forensicBoundaryKey, child: app);
+  }
+  await tester.pumpWidget(app);
 
   // Sign in as the freshly created 1-month company Owner through real AuthScreen UI!
   await pumpUntilFound(tester, find.text('Sign In to Apex Workspace'));

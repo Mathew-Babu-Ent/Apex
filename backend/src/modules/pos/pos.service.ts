@@ -9,7 +9,10 @@ import {
 import { BHDDecimal } from '../../core/math/decimal.util.js';
 import { assertTenantOwned, clampPagination } from '../../core/security/security.middleware.js';
 import { TransactionEngine } from '../transactions/transaction.engine.js';
-import { OpenSessionInput, CloseSessionInput, CheckoutInput } from './pos.schemas.js';
+import { JournalService } from '../accounting/journal.service.js';
+import { PartiesService } from '../parties/parties.service.js';
+import { ensureDamagedWriteOffAccountInTx } from '../../core/constants/bahrain-accounts.constant.js';
+import { OpenSessionInput, CloseSessionInput, CheckoutInput, RefundSaleInput } from './pos.schemas.js';
 
 export class PosService {
   /**
@@ -351,6 +354,10 @@ export class PosService {
         });
       }
 
+      const posPartyCtx = input.customerId
+        ? await PartiesService.ensurePartyForCustomerIdInTx(tx, companyId, input.customerId)
+        : null;
+
       // 9. Route through Central Transaction Engine to post balanced double-entry Journal Entry
       const paymentAccountCode =
         primaryPaymentMethod === 'CASH'
@@ -362,6 +369,7 @@ export class PosService {
         accountCode:
           p.method === 'CASH' ? '1010' : p.method === 'CREDIT' ? '1200' : '1020',
         amount: new Decimal(p.amount),
+        ...(p.method === 'CREDIT' && posPartyCtx ? { partyId: posPartyCtx.partyId } : {}),
       }));
 
       const journalEntry = await TransactionEngine.executeTransaction(
@@ -378,6 +386,7 @@ export class PosService {
           costOfGoodsSold: runningCogsTotal,
           paymentAccountCode,
           paymentLines,
+          partyId: posPartyCtx?.partyId,
         },
         1,
         tx
@@ -526,5 +535,263 @@ export class PosService {
     }
 
     return sale;
+  }
+
+  /**
+   * Process a full or partial POS return/refund:
+   * - Validates tenant ownership & return quantities against sold lines
+   * - Optionally restocks returned items (`StockMovement` type `RETURN`)
+   * - Posts a balanced reversing Journal Entry (`Dr 4010 Sales Returns`, `Dr 2100 VAT`, `Cr 1010/1020/1200`, plus optional `Dr 1300 / Cr 5010`)
+   * - Updates Sale & linked Invoice status (`PARTIALLY_REFUNDED` or `REFUNDED` / `CANCELLED`)
+   */
+  static async refundSale(
+    companyId: string,
+    userId: string,
+    saleId: string,
+    input: RefundSaleInput
+  ) {
+    return rawPrisma.$transaction(async (tx) => {
+      const sale = await assertTenantOwned(
+        tx.sale.findFirst({
+          where: { id: saleId, companyId },
+          include: {
+            lines: { include: { product: true } },
+            payments: true,
+            invoice: true,
+          },
+        }),
+        'Sale',
+        saleId
+      );
+
+      if (sale.status === 'VOIDED' || sale.status === 'REFUNDED') {
+        throw new BadRequestError(`Receipt ${sale.receiptNumber} is already ${sale.status.toLowerCase()}.`);
+      }
+
+      let refundSubtotal = new Decimal(0);
+      let refundTax = new Decimal(0);
+      let refundCogs = new Decimal(0);
+      let totalSoldQty = new Decimal(0);
+      let totalReturnedQty = new Decimal(0);
+
+      for (const l of sale.lines) {
+        totalSoldQty = totalSoldQty.add(new Decimal(l.quantity.toString()));
+      }
+
+      const linesByProduct = new Map<string, (typeof sale.lines)[number]>();
+      for (const l of sale.lines) {
+        linesByProduct.set(l.productId, l);
+      }
+
+      const restockMovements: Array<{
+        productId: string;
+        qty: number;
+        costPerUnit: number;
+        totalCost: number;
+      }> = [];
+
+      for (const reqItem of input.items) {
+        const soldLine = linesByProduct.get(reqItem.productId);
+        if (!soldLine) {
+          throw new BadRequestError(`Product ${reqItem.productId} was not part of receipt ${sale.receiptNumber}.`);
+        }
+        const reqQty = new Decimal(reqItem.quantity);
+        const soldQty = new Decimal(soldLine.quantity.toString());
+        if (reqQty.gt(soldQty)) {
+          throw new BadRequestError(
+            `Cannot return ${reqQty.toNumber()} of ${soldLine.product.name}; only ${soldQty.toNumber()} sold.`
+          );
+        }
+
+        const unitPrice = new Decimal(soldLine.unitPrice.toString());
+        const taxRate = new Decimal(soldLine.taxRate.toString());
+        const unitCost = new Decimal(soldLine.costPrice.toString());
+
+        const lineSub = BHDDecimal.roundBHD(reqQty.mul(unitPrice));
+        const lineTax = BHDDecimal.roundBHD(lineSub.mul(taxRate));
+        const lineCogs = BHDDecimal.roundBHD(reqQty.mul(unitCost));
+
+        refundSubtotal = refundSubtotal.add(lineSub);
+        refundTax = refundTax.add(lineTax);
+        refundCogs = refundCogs.add(lineCogs);
+        totalReturnedQty = totalReturnedQty.add(reqQty);
+
+        if (input.restockItems) {
+          await tx.product.update({
+            where: { id: soldLine.productId },
+            data: { stockQuantity: { increment: reqQty.toNumber() } },
+          });
+        }
+        restockMovements.push({
+          productId: soldLine.productId,
+          qty: input.restockItems ? reqQty.toNumber() : 0,
+          costPerUnit: unitCost.toNumber(),
+          totalCost: lineCogs.toNumber(),
+        });
+      }
+
+      const refundTotal = BHDDecimal.roundBHD(refundSubtotal.add(refundTax));
+      if (refundTotal.lte(0)) {
+        throw new BadRequestError('Refund total must be greater than zero.');
+      }
+
+      const refundAccountCode =
+        input.refundMethod === 'CASH'
+          ? '1010'
+          : input.refundMethod === 'CREDIT'
+            ? '1200'
+            : '1020';
+
+      const jeLines: Array<{
+        accountCode: string;
+        debit: Decimal;
+        credit: Decimal;
+        description: string;
+        partyId?: string;
+        partyLedgerId?: string;
+      }> = [
+        {
+          accountCode: '4010',
+          debit: refundSubtotal,
+          credit: new Decimal(0),
+          description: `POS Sales Return (${sale.receiptNumber})`,
+        },
+      ];
+
+      if (refundTax.gt(0)) {
+        jeLines.push({
+          accountCode: '2100',
+          debit: refundTax,
+          credit: new Decimal(0),
+          description: `VAT Output Reversal (${sale.receiptNumber})`,
+        });
+      }
+
+      const refundPartyCtx = sale.customerId && input.refundMethod === 'CREDIT'
+        ? await PartiesService.ensurePartyForCustomerIdInTx(tx, companyId, sale.customerId)
+        : null;
+
+      jeLines.push({
+        accountCode: refundAccountCode,
+        debit: new Decimal(0),
+        credit: refundTotal,
+        description: `POS Refund (${input.refundMethod}) for ${sale.receiptNumber}`,
+        ...(refundPartyCtx ? { partyId: refundPartyCtx.partyId, partyLedgerId: refundPartyCtx.partyLedgerId } : {}),
+      });
+
+      if (input.restockItems && refundCogs.gt(0)) {
+        jeLines.push(
+          {
+            accountCode: '1300',
+            debit: refundCogs,
+            credit: new Decimal(0),
+            description: `POS Return Inventory Restock (${sale.receiptNumber})`,
+          },
+          {
+            accountCode: '5010',
+            debit: new Decimal(0),
+            credit: refundCogs,
+            description: `POS Return COGS Reversal (${sale.receiptNumber})`,
+          }
+        );
+      } else if (!input.restockItems && refundCogs.gt(0)) {
+        await ensureDamagedWriteOffAccountInTx(tx, companyId);
+        jeLines.push(
+          {
+            accountCode: '5020',
+            debit: refundCogs,
+            credit: new Decimal(0),
+            description: `Damaged Return Write-Off (${sale.receiptNumber})`,
+          },
+          {
+            accountCode: '5010',
+            debit: new Decimal(0),
+            credit: refundCogs,
+            description: `Reclassify Damaged Return from COGS (${sale.receiptNumber})`,
+          }
+        );
+      }
+
+      const je = await JournalService.postEntry(
+        {
+          companyId,
+          userId,
+          referenceType: 'POS_REFUND',
+          referenceId: sale.id,
+          description: input.reason
+            ? `POS Refund ${sale.receiptNumber} — ${input.reason}`
+            : `POS Refund ${sale.receiptNumber}`,
+          lines: jeLines,
+        },
+        tx
+      );
+
+      for (const mov of restockMovements) {
+        await tx.stockMovement.create({
+          data: {
+            companyId,
+            productId: mov.productId,
+            movementType: input.restockItems ? 'SALE_RETURN' : 'DAMAGE_LOSS',
+            quantity: mov.qty,
+            costPerUnit: mov.costPerUnit,
+            totalCost: mov.totalCost,
+            referenceId: sale.receiptNumber,
+            journalEntryId: je.id,
+            note: input.restockItems
+              ? (input.reason ? `POS Return (${sale.receiptNumber}): ${input.reason}` : `POS Return (${sale.receiptNumber})`)
+              : (input.reason
+                  ? `Damaged POS Return — Not Restocked (${sale.receiptNumber}): ${input.reason}`
+                  : `Damaged POS Return — Not Restocked (${sale.receiptNumber})`),
+            createdById: userId,
+          },
+        });
+      }
+
+      const isFullRefund = totalReturnedQty.gte(totalSoldQty) || refundTotal.gte(new Decimal(sale.total.toString()));
+      const nextStatus = isFullRefund ? 'REFUNDED' : 'PARTIALLY_REFUNDED';
+
+      const updatedSale = await tx.sale.update({
+        where: { id: sale.id },
+        data: { status: nextStatus },
+      });
+
+      if (sale.invoice) {
+        const invPaid = new Decimal(sale.invoice.amountPaid.toString());
+        const nextPaid = Decimal.max(new Decimal(0), invPaid.sub(refundTotal));
+        await tx.invoice.update({
+          where: { id: sale.invoice.id },
+          data: {
+            amountPaid: nextPaid.toNumber(),
+            status: isFullRefund ? 'CANCELLED' : sale.invoice.status,
+            notes: `${sale.invoice.notes ? `${sale.invoice.notes} | ` : ''}Refunded ${refundTotal.toFixed(3)} BHD (${je.entryNumber})`,
+          },
+        });
+      }
+
+      await tx.auditLog.create({
+        data: {
+          companyId,
+          userId,
+          action: 'POS_SALE_REFUNDED',
+          entityType: 'Sale',
+          entityId: sale.id,
+          newState: {
+            receiptNumber: sale.receiptNumber,
+            refundTotal: refundTotal.toNumber(),
+            refundMethod: input.refundMethod,
+            restockItems: input.restockItems,
+            journalEntryNumber: je.entryNumber,
+            status: nextStatus,
+          },
+        },
+      });
+
+      return {
+        sale: updatedSale,
+        refundTotal: refundTotal.toNumber(),
+        journalEntryNumber: je.entryNumber,
+        status: nextStatus,
+      };
+    });
   }
 }

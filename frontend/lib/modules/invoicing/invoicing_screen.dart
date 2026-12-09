@@ -15,8 +15,10 @@ import '../../core/widgets/date_range_filter_button.dart';
 import '../../core/widgets/status_badge.dart';
 import '../../core/sync/data_refresh_notifier.dart';
 import '../../widgets/clickable_entity_link.dart';
+import '../../widgets/edit_journal_entry_modal.dart';
 import 'credit_notes_widgets.dart';
 import 'estimates_widgets.dart';
+import '../pos/pos_screen.dart' show PosReceiptsReturnModal;
 import 'delivery_voucher_widgets.dart';
 
 /// Unified Invoices & Billing Hub across all 3 invoice streams:
@@ -496,7 +498,7 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
         invoice: invoice,
         onInvoiceUpdated: (updatedData) async {
           final res = await store.updateInvoice(invoice.id, updatedData);
-          if (!mounted) return;
+          if (!mounted) return res.success;
           if (res.success) {
             SystemSound.play(SystemSoundType.click);
             dataRefreshNotifier.notify(RefreshDomain.invoices);
@@ -510,6 +512,7 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
               behavior: SnackBarBehavior.floating,
             ),
           );
+          return res.success;
         },
       ),
     );
@@ -717,13 +720,39 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
                   PopupMenuButton<String>(
                     tooltip: 'More actions',
                     icon: const Icon(Icons.more_vert, size: 18),
-                    onSelected: (val) {
+                    onSelected: (val) async {
                       if (val == 'delivery_note') {
                         _openCreateDeliveryNoteDialog(sourceInvoice: invoice);
                       } else if (val == 'receipt_voucher') {
                         _openCreateReceiptVoucherDialog(initialInvoice: invoice);
                       } else if (val == 'cancel') {
                         _openCancelInvoiceDialog(invoice);
+                      } else if (val == 'edit_journal') {
+                        final store = ApexScope.of(context).apexStore;
+                        String? billJeId;
+                        if (invoice.invoiceNumber.startsWith('BILL-')) {
+                          if (store.purchaseBills.isEmpty) {
+                            await store.loadPurchases();
+                          }
+                          billJeId = store.purchaseBills
+                              .where((b) => b.billNumber == invoice.invoiceNumber)
+                              .firstOrNull
+                              ?.journalEntryId;
+                        }
+                        final je = await store.fetchLinkedJournalEntry(
+                          journalEntryId: billJeId,
+                          searchQuery: invoice.invoiceNumber,
+                        );
+                        if (!mounted) return;
+                        if (je == null) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('No linked Journal Entry found for this invoice yet.')),
+                          );
+                          return;
+                        }
+                        EditJournalEntryModal.show(context, entry: je);
+                      } else if (val == 'pos_refund') {
+                        PosReceiptsReturnModal.show(context, initialReceiptNumber: invoice.invoiceNumber);
                       } else if (val == 'copy') {
                         Clipboard.setData(ClipboardData(text: invoice.invoiceNumber));
                         ScaffoldMessenger.of(context).showSnackBar(
@@ -737,6 +766,11 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
                         if (invoice.balanceDue > 0.001)
                           const PopupMenuItem(value: 'receipt_voucher', child: Text('Issue Receipt Voucher (RV)')),
                       ],
+                      if (invoice.isReadOnlyEntry &&
+                          invoice.invoiceNumber.startsWith('REC-') &&
+                          invoice.status != 'Cancelled')
+                        const PopupMenuItem(value: 'pos_refund', child: Text('Return / Refund POS Receipt')),
+                      const PopupMenuItem(value: 'edit_journal', child: Text('Edit Linked Journal Entry')),
                       const PopupMenuItem(value: 'copy', child: Text('Copy Invoice #')),
                       if (!invoice.isReadOnlyEntry && invoice.status != 'Cancelled')
                         const PopupMenuItem(value: 'cancel', child: Text('Cancel Invoice', style: TextStyle(color: AppColors.danger))),
@@ -1593,6 +1627,49 @@ class _InvoicingScreenState extends State<InvoicingScreen> {
 
   Widget _buildView(BuildContext context) {
     final store = ApexScope.of(context).apexStore;
+
+    final pendingInvNo = store.pendingInvoiceNumber;
+    if (pendingInvNo != null && pendingInvNo.isNotEmpty) {
+      final upperTarget = pendingInvNo.trim().toUpperCase();
+      final invMatch = store.invoices
+          .where((i) => i.invoiceNumber.toUpperCase() == upperTarget)
+          .firstOrNull;
+      final cnMatch = invMatch == null && upperTarget.startsWith('CN-')
+          ? store.creditNotes
+              .where((c) => c.creditNoteNumber.toUpperCase() == upperTarget)
+              .firstOrNull
+          : null;
+      if (invMatch != null) {
+        store.pendingInvoiceNumber = null;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            setState(() {
+              _selectedCreditNote = null;
+              _selectedEstimate = null;
+              _selectedInvoice = invMatch;
+            });
+          }
+        });
+      } else if (cnMatch != null) {
+        store.pendingInvoiceNumber = null;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            setState(() {
+              _selectedInvoice = null;
+              _selectedEstimate = null;
+              _selectedSmartView = 'Credit Notes';
+              _selectedCreditNote = cnMatch;
+            });
+          }
+        });
+      } else if (store.invoices.isEmpty) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) store.loadInvoicingAndCustomers();
+        });
+      } else {
+        store.pendingInvoiceNumber = null;
+      }
+    }
 
     if (_selectedEstimate != null) {
       final liveEst = store.estimates.where((e) => e.id == _selectedEstimate!.id).firstOrNull ?? _selectedEstimate!;
@@ -3026,7 +3103,11 @@ class _CreateInvoiceModalState extends State<_CreateInvoiceModal> {
                               isSpecsExpanded: (prod.description ?? '').trim().isNotEmpty,
                             ));
                           },
-                          itemBuilder: (ctx) => ApexScope.of(context).apexStore.products.map((p) {
+                          itemBuilder: (ctx) => ApexScope.of(context)
+                              .apexStore
+                              .products
+                              .where((p) => p.isActive)
+                              .map((p) {
                             return PopupMenuItem<ProductModel>(
                               value: p,
                               child: Row(
@@ -3215,7 +3296,7 @@ class _CreateInvoiceModalState extends State<_CreateInvoiceModal> {
                                   style: AppTypography.metadata.copyWith(color: AppColors.primaryText),
                                   decoration: InputDecoration(
                                     isDense: true,
-                                    hintText: 'Technical specifications (e.g. AMD Ryzen 5 7535HS | 16GB DDR5 | 512GB NVMe SSD | RTX 2050 4GB | 15.6" FHD 144Hz)',
+                                    hintText: 'Technical specifications (e.g. AMD Ryzen 5 7535HS | 16GB DDR5 )',
                                     prefixIcon: const Icon(Icons.settings_outlined, size: 14, color: AppColors.secondaryText),
                                     fillColor: AppColors.surfaceSubtle,
                                     filled: true,
@@ -3506,7 +3587,7 @@ class _CreateInvoiceModalState extends State<_CreateInvoiceModal> {
 
 class _EditInvoiceModal extends StatefulWidget {
   final InvoiceModel invoice;
-  final void Function(Map<String, dynamic> updatedData) onInvoiceUpdated;
+  final Future<bool> Function(Map<String, dynamic> updatedData) onInvoiceUpdated;
 
   const _EditInvoiceModal({
     required this.invoice,
@@ -3531,6 +3612,7 @@ class _EditInvoiceModalState extends State<_EditInvoiceModal> {
   late bool _reversePayments;
   bool _includeBankDetails = true;
   bool _hydratedBank = false;
+  bool _isSaving = false;
   String? _invoiceWireLine;
   final TextEditingController _bankNameCtrl = TextEditingController();
   final TextEditingController _accountHolderCtrl = TextEditingController();
@@ -3639,7 +3721,8 @@ class _EditInvoiceModalState extends State<_EditInvoiceModal> {
   double get _vatTotal => _lines.fold(0.0, (sum, l) => sum + l.vatAmount);
   double get _totalAmount => _subtotal + _vatTotal;
 
-  void _save() {
+  Future<void> _save() async {
+    if (_isSaving) return;
     final validLines = _lines
         .where((l) => l.descriptionCtrl.text.trim().isNotEmpty && l.unitPrice > 0)
         .toList();
@@ -3662,7 +3745,8 @@ class _EditInvoiceModalState extends State<_EditInvoiceModal> {
         : '';
     final String fullNotes = _WireDetailsHelper.mergeNotes(_notesCtrl.text.trim(), wireLine);
 
-    widget.onInvoiceUpdated({
+    setState(() => _isSaving = true);
+    final ok = await widget.onInvoiceUpdated({
       'customerId': _selectedCustomerMode == '__WALKIN__' ? null : _selectedCustomerMode,
       'dueDate': _includeDueDate ? _dueDate.toUtc().toIso8601String() : null,
       'notes': fullNotes,
@@ -3684,7 +3768,12 @@ class _EditInvoiceModalState extends State<_EditInvoiceModal> {
               })
           .toList(),
     });
-    Navigator.pop(context);
+    if (!mounted) return;
+    if (ok) {
+      Navigator.pop(context);
+    } else {
+      setState(() => _isSaving = false);
+    }
   }
 
   @override
@@ -3961,7 +4050,11 @@ class _EditInvoiceModalState extends State<_EditInvoiceModal> {
                               isSpecsExpanded: (prod.description ?? '').trim().isNotEmpty,
                             ));
                           },
-                          itemBuilder: (ctx) => ApexScope.of(context).apexStore.products.map((p) {
+                          itemBuilder: (ctx) => ApexScope.of(context)
+                              .apexStore
+                              .products
+                              .where((p) => p.isActive)
+                              .map((p) {
                             return PopupMenuItem<ProductModel>(
                               value: p,
                               child: Row(
@@ -4337,14 +4430,20 @@ class _EditInvoiceModalState extends State<_EditInvoiceModal> {
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [
                   OutlinedButton(
-                    onPressed: () => Navigator.pop(context),
+                    onPressed: _isSaving ? null : () => Navigator.pop(context),
                     child: const Text('Cancel'),
                   ),
                   const SizedBox(width: 12),
                   ElevatedButton.icon(
-                    onPressed: _save,
-                    icon: const Icon(Icons.save_outlined, size: 16),
-                    label: const Text('Save Changes & Re-Balance'),
+                    onPressed: _isSaving ? null : _save,
+                    icon: _isSaving
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                          )
+                        : const Icon(Icons.save_outlined, size: 16),
+                    label: Text(_isSaving ? 'Saving...' : 'Save Changes & Re-Balance'),
                   ),
                 ],
               ),

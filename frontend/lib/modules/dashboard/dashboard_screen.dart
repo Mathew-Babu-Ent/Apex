@@ -98,7 +98,30 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     OutlinedButton.icon(
                       onPressed: () => Month1OnboardingDialog.open(context),
                       icon: const Icon(Icons.upload_file_outlined, size: 17),
-                      label: const Text('Import Month-1 Books'),
+                      label: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Text('Import Month-1 Books'),
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: AppColors.warning.withValues(alpha: 0.16),
+                              borderRadius: BorderRadius.circular(4),
+                              border: Border.all(color: AppColors.warning.withValues(alpha: 0.5)),
+                            ),
+                            child: const Text(
+                              'BETA',
+                              style: TextStyle(
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.w800,
+                                color: AppColors.warning,
+                                letterSpacing: 0.5,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                     IconButton(
                       tooltip: 'Refresh Live Metrics',
@@ -338,90 +361,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ],
           ),
 
-          const SizedBox(height: 24),
-
-          // Lower Grid: Top-Selling Products & Recent Activity
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Top-Selling Products Table
-              Expanded(
-                child: AppCard(
-                  title: 'Top-Selling Products',
-                  subtitle: 'Ranked by revenue generation in current fiscal cycle across POS & Invoices',
-                  child: summary.topSellingProducts.isEmpty
-                      ? Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 32),
-                          child: Center(
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Icon(Icons.inventory_2_outlined, size: 36, color: AppColors.secondaryText),
-                                const SizedBox(height: 8),
-                                Text('No product sales recorded in this timeframe.', style: AppTypography.bodySecondary),
-                              ],
-                            ),
-                          ),
-                        )
-                      : Table(
-                          columnWidths: const {
-                            0: FlexColumnWidth(3),
-                            1: FlexColumnWidth(1.2),
-                            2: FlexColumnWidth(1.5),
-                            3: FlexColumnWidth(1.2),
-                          },
-                          children: [
-                            TableRow(
-                              decoration: const BoxDecoration(
-                                border: Border(bottom: BorderSide(color: AppColors.border, width: 1)),
-                              ),
-                              children: [
-                                Padding(padding: const EdgeInsets.only(bottom: 10), child: Text('Product', style: AppTypography.tableHeader)),
-                                Padding(padding: const EdgeInsets.only(bottom: 10), child: Text('Units Sold', style: AppTypography.tableHeader)),
-                                Padding(padding: const EdgeInsets.only(bottom: 10), child: Text('Revenue', style: AppTypography.tableHeader)),
-                                Padding(padding: const EdgeInsets.only(bottom: 10), child: Text('% Share', style: AppTypography.tableHeader)),
-                              ],
-                            ),
-                            ...summary.topSellingProducts.map((row) {
-                              final rev = (row['totalRevenue'] as num?)?.toDouble() ?? 0.0;
-                              final qty = (row['quantitySold'] as num?)?.toInt() ?? 0;
-                              final share = summary.grossSales > 0 ? (rev / summary.grossSales) * 100 : 0.0;
-                              return TableRow(
-                                decoration: const BoxDecoration(
-                                  border: Border(bottom: BorderSide(color: AppColors.borderSubtle, width: 1)),
-                                ),
-                                children: [
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(vertical: 12),
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Text(row['name']?.toString() ?? 'Item', style: AppTypography.bodyMedium),
-                                        Text(row['sku']?.toString() ?? '', style: AppTypography.metadata),
-                                      ],
-                                    ),
-                                  ),
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(vertical: 12),
-                                    child: Text('$qty pcs', style: AppTypography.tableCell),
-                                  ),
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(vertical: 12),
-                                    child: Text(CurrencyFormatter.formatBHD(rev), style: AppTypography.financialTableAmount),
-                                  ),
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(vertical: 12),
-                                    child: Text('${share.toStringAsFixed(1)}%', style: AppTypography.tableCell),
-                                  ),
-                                ],
-                              );
-                            }),
-                          ],
-                        ),
-                ),
-              ),
-            ],
-          ),
         ],
       ),
     );
@@ -480,37 +419,150 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final rev = summary.grossRevenue as double;
     final cogs = summary.costOfGoodsSold as double;
     final exp = summary.operatingExpenses as double;
-    final net = (summary.netProfit as double) > 0 ? (summary.netProfit as double) : 0.0;
+    final rawNet = summary.netProfit as double;
+    final net = rawNet > 0 ? rawNet : 0.0;
+    final maxVal = [rev, cogs, exp, net, 10.0].reduce((a, b) => a > b ? a : b);
+    final chartMaxY = (maxVal * 1.18).ceilToDouble();
 
-    return BarChart(
-      BarChartData(
-        barGroups: [
-          BarChartGroupData(x: 0, barRods: [BarChartRodData(toY: rev, color: AppColors.primaryAccent, width: 24, borderRadius: BorderRadius.circular(4))]),
-          BarChartGroupData(x: 1, barRods: [BarChartRodData(toY: cogs, color: AppColors.warning, width: 24, borderRadius: BorderRadius.circular(4))]),
-          BarChartGroupData(x: 2, barRods: [BarChartRodData(toY: exp, color: AppColors.danger, width: 24, borderRadius: BorderRadius.circular(4))]),
-          BarChartGroupData(x: 3, barRods: [BarChartRodData(toY: net, color: AppColors.success, width: 24, borderRadius: BorderRadius.circular(4))]),
-        ],
-        gridData: const FlGridData(show: true, drawVerticalLine: false),
-        borderData: FlBorderData(show: false),
-        titlesData: FlTitlesData(
-          leftTitles: AxisTitles(sideTitles: SideTitles(showTitles: true, reservedSize: 48, getTitlesWidget: (v, m) => Text(v.toStringAsFixed(0), style: AppTypography.metadata))),
-          bottomTitles: AxisTitles(
-            sideTitles: SideTitles(
-              showTitles: true,
-              getTitlesWidget: (v, m) {
-                const labels = ['Revenue', 'COGS', 'Expenses', 'Net Profit'];
-                final idx = v.toInt();
-                if (idx >= 0 && idx < labels.length) {
-                  return Padding(padding: const EdgeInsets.only(top: 6), child: Text(labels[idx], style: AppTypography.metadata));
-                }
-                return const SizedBox.shrink();
-              },
+    final items = [
+      (label: 'Revenue', value: rev, color: AppColors.primaryAccent),
+      (label: 'COGS', value: cogs, color: AppColors.warning),
+      (label: 'Expenses', value: exp, color: AppColors.danger),
+      (label: rawNet < 0 ? 'Net Loss' : 'Net Profit', value: rawNet, color: rawNet < 0 ? AppColors.danger : AppColors.success),
+    ];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Wrap(
+          spacing: 16,
+          runSpacing: 6,
+          children: items
+              .map(
+                (it) => Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 10,
+                      height: 10,
+                      decoration: BoxDecoration(color: it.color, borderRadius: BorderRadius.circular(3)),
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      '${it.label}: ${CurrencyFormatter.formatBHD(it.value)}',
+                      style: AppTypography.metadata.copyWith(
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.primaryText,
+                      ),
+                    ),
+                  ],
+                ),
+              )
+              .toList(),
+        ),
+        const SizedBox(height: 14),
+        Expanded(
+          child: BarChart(
+            BarChartData(
+              maxY: chartMaxY,
+              alignment: BarChartAlignment.spaceAround,
+              barTouchData: BarTouchData(
+                enabled: true,
+                touchTooltipData: BarTouchTooltipData(
+                  getTooltipColor: (_) => const Color(0xFF0F172A),
+                  tooltipPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  tooltipMargin: 8,
+                  getTooltipItem: (group, groupIndex, rod, rodIndex) {
+                    final item = items[group.x];
+                    return BarTooltipItem(
+                      '${item.label}\n${CurrencyFormatter.formatBHD(item.value)}',
+                      const TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 12,
+                      ),
+                    );
+                  },
+                ),
+              ),
+              barGroups: [
+                for (int i = 0; i < items.length; i++)
+                  BarChartGroupData(
+                    x: i,
+                    barRods: [
+                      BarChartRodData(
+                        toY: items[i].value > 0 ? items[i].value : 0.0,
+                        color: items[i].color,
+                        width: 36,
+                        borderRadius: const BorderRadius.vertical(top: Radius.circular(6)),
+                        backDrawRodData: BackgroundBarChartRodData(
+                          show: true,
+                          toY: chartMaxY,
+                          color: AppColors.surfaceSubtle,
+                        ),
+                      ),
+                    ],
+                  ),
+              ],
+              gridData: FlGridData(
+                show: true,
+                drawVerticalLine: false,
+                getDrawingHorizontalLine: (_) => const FlLine(
+                  color: AppColors.borderSubtle,
+                  strokeWidth: 1,
+                  dashArray: [4, 4],
+                ),
+              ),
+              borderData: FlBorderData(
+                show: true,
+                border: const Border(
+                  bottom: BorderSide(color: AppColors.border, width: 1),
+                ),
+              ),
+              titlesData: FlTitlesData(
+                leftTitles: AxisTitles(
+                  sideTitles: SideTitles(
+                    showTitles: true,
+                    reservedSize: 54,
+                    getTitlesWidget: (v, m) {
+                      if (v == m.max) return const SizedBox.shrink();
+                      return Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: Text(
+                          v >= 1000 ? '${(v / 1000).toStringAsFixed(1)}k' : v.toStringAsFixed(0),
+                          style: AppTypography.metadata,
+                          textAlign: TextAlign.right,
+                        ),
+                      );
+                    },
+                  ),
+                ),
+                bottomTitles: AxisTitles(
+                  sideTitles: SideTitles(
+                    showTitles: true,
+                    reservedSize: 28,
+                    getTitlesWidget: (v, m) {
+                      final idx = v.toInt();
+                      if (idx >= 0 && idx < items.length) {
+                        return Padding(
+                          padding: const EdgeInsets.only(top: 8),
+                          child: Text(
+                            items[idx].label,
+                            style: AppTypography.metadata.copyWith(fontWeight: FontWeight.w600),
+                          ),
+                        );
+                      }
+                      return const SizedBox.shrink();
+                    },
+                  ),
+                ),
+                rightTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+                topTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+              ),
             ),
           ),
-          rightTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
-          topTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
         ),
-      ),
+      ],
     );
   }
 

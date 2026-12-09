@@ -8,7 +8,6 @@ import '../../core/theme/app_typography.dart';
 import '../../core/utils/currency_formatter.dart';
 import '../../core/utils/esc_pos_helper.dart';
 import '../../core/utils/receipt_pdf_helper.dart';
-import '../../core/widgets/date_range_filter_button.dart';
 import '../../core/widgets/status_badge.dart';
 import '../auth/offline_pin_dialog.dart';
 import '../settings/virtual_hardware_simulator.dart';
@@ -31,7 +30,8 @@ class PosScreen extends StatefulWidget {
 class _PosScreenState extends State<PosScreen> {
   String _selectedCategory = 'All';
   String _searchQuery = '';
-  DateTimeRange? _dateRange;
+  // When null, all existing categories are shown. Once customized, only pinned tags appear in user-defined order.
+  List<String>? _pinnedCategoryTags;
   final List<CartItemModel> _cart = [];
   double _overallDiscount = 0.0;
 
@@ -115,7 +115,7 @@ class _PosScreenState extends State<PosScreen> {
   void _processScannedBarcode(String code) {
     final store = ApexScope.of(context).apexStore;
     final matched = store.products.firstWhere(
-      (p) => p.barcode == code || p.sku.toLowerCase() == code.toLowerCase() || p.id == code,
+      (p) => p.isActive && (p.barcode == code || p.sku.toLowerCase() == code.toLowerCase() || p.id == code),
       orElse: () => ProductModel(
         id: '',
         name: '',
@@ -154,7 +154,10 @@ class _PosScreenState extends State<PosScreen> {
     }
   }
 
-  double get subtotal => _cart.fold(0.0, (sum, item) => sum + item.lineSubtotal) - _overallDiscount;
+  bool get _hasStockError => _cart.any(
+        (item) => item.product.stockQuantity <= 0 || item.quantity > item.product.stockQuantity,
+      );
+  double get subtotal => _hasStockError ? 0.0 : _cart.fold(0.0, (sum, item) => sum + item.lineSubtotal) - _overallDiscount;
   double get vatAmount => subtotal * 0.10; // 10% Standard VAT
   double get totalAmount => subtotal + vatAmount;
 
@@ -196,18 +199,24 @@ class _PosScreenState extends State<PosScreen> {
     });
   }
 
-  void _updateQuantity(int index, int delta) {
-    final item = _cart[index];
-    final available = item.product.stockQuantity;
-    if (delta > 0 && item.quantity >= available) {
-      SystemSound.play(SystemSoundType.alert);
-      ScaffoldMessenger.of(context).showSnackBar(
+  void _showStockLimitWarning(int available, String productName) {
+    SystemSound.play(SystemSoundType.alert);
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(
         SnackBar(
-          content: Text('Stock limit reached. Only $available pcs available for ${item.product.name}.'),
+          content: Text('Stock limit reached. Only $available pcs available for $productName.'),
           backgroundColor: AppColors.warning,
           duration: const Duration(seconds: 2),
         ),
       );
+  }
+
+  void _updateQuantity(int index, int delta) {
+    final item = _cart[index];
+    final available = item.product.stockQuantity;
+    if (delta > 0 && item.quantity >= available) {
+      _showStockLimitWarning(available, item.product.name);
       return;
     }
     setState(() {
@@ -215,6 +224,19 @@ class _PosScreenState extends State<PosScreen> {
       if (_cart[index].quantity <= 0) {
         _cart.removeAt(index);
       }
+    });
+  }
+
+  void _setQuantity(int index, int newQty) {
+    if (index < 0 || index >= _cart.length) return;
+    if (newQty <= 0) return;
+    final item = _cart[index];
+    final available = item.product.stockQuantity;
+    if (available > 0 && newQty > available) {
+      _showStockLimitWarning(available, item.product.name);
+    }
+    setState(() {
+      _cart[index].quantity = newQty;
     });
   }
 
@@ -247,28 +269,32 @@ class _PosScreenState extends State<PosScreen> {
       );
       if (catalogItem.stockQuantity <= 0) {
         SystemSound.play(SystemSoundType.alert);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Cannot checkout. "${item.product.name}" is completely out of stock.',
+        ScaffoldMessenger.of(context)
+          ..clearSnackBars()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(
+                'Cannot checkout. "${item.product.name}" is completely out of stock.',
+              ),
+              backgroundColor: AppColors.danger,
+              duration: const Duration(seconds: 3),
             ),
-            backgroundColor: AppColors.danger,
-            duration: const Duration(seconds: 3),
-          ),
-        );
+          );
         return;
       }
       if (item.quantity > catalogItem.stockQuantity) {
         SystemSound.play(SystemSoundType.alert);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Cannot checkout. Cart has ${item.quantity} pcs of "${item.product.name}", but only ${catalogItem.stockQuantity} pcs are in stock.',
+        ScaffoldMessenger.of(context)
+          ..clearSnackBars()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(
+                'Cannot checkout. Cart has ${item.quantity} pcs of "${item.product.name}", but only ${catalogItem.stockQuantity} pcs are in stock.',
+              ),
+              backgroundColor: AppColors.danger,
+              duration: const Duration(seconds: 3),
             ),
-            backgroundColor: AppColors.danger,
-            duration: const Duration(seconds: 3),
-          ),
-        );
+          );
         return;
       }
     }
@@ -539,6 +565,10 @@ class _PosScreenState extends State<PosScreen> {
     );
   }
 
+  Future<void> _openReceiptsAndReturnsDialog() async {
+    await PosReceiptsReturnModal.show(context);
+  }
+
   void _lockRegister() async {
     final scope = ApexScope.of(context);
     final savedPin = await scope.authService.tokenStore.readOfflinePin() ?? '1234';
@@ -595,28 +625,33 @@ class _PosScreenState extends State<PosScreen> {
             children: [
               // Header
               Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: AppColors.successLight,
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: const Icon(Icons.check, size: 20, color: AppColors.success),
-                      ),
-                      const SizedBox(width: 12),
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text('Tax Invoice & Receipt', style: AppTypography.sectionHeading),
-                          Text('$saleRef • Paid via $paymentMethod', style: AppTypography.metadata),
-                        ],
-                      ),
-                    ],
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: AppColors.successLight,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: const Icon(Icons.check, size: 20, color: AppColors.success),
                   ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Tax Invoice & Receipt', style: AppTypography.sectionHeading),
+                        const SizedBox(height: 2),
+                        Text(
+                          '$saleRef • Paid via $paymentMethod',
+                          style: AppTypography.metadata,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
                   IconButton(icon: const Icon(Icons.close, size: 18), onPressed: () => Navigator.pop(ctx)),
                 ],
               ),
@@ -868,6 +903,209 @@ class _PosScreenState extends State<PosScreen> {
     );
   }
 
+  void _openCustomizeCategoryTagsDialog(List<String> allAvailableCategories) {
+    final initialTags = List<String>.from(_pinnedCategoryTags ?? allAvailableCategories);
+    final tagSearchCtrl = TextEditingController();
+    final tagFocusNode = FocusNode();
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) {
+          return AlertDialog(
+            title: const Row(
+              children: [
+                Icon(Icons.tune_rounded, color: AppColors.primaryAccent, size: 22),
+                SizedBox(width: 8),
+                Text('Customize Category Filter Tags'),
+              ],
+            ),
+            content: SizedBox(
+              width: 440,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Choose which categories appear in your POS filter bar and arrange their order. Removing a tag only hides it from this bar.',
+                      style: AppTypography.bodySecondary,
+                    ),
+                    const SizedBox(height: 16),
+                    Text('ADD CATEGORY TAG', style: AppTypography.tableHeader),
+                    const SizedBox(height: 8),
+                    RawAutocomplete<String>(
+                      textEditingController: tagSearchCtrl,
+                      focusNode: tagFocusNode,
+                      optionsBuilder: (TextEditingValue textEditingValue) {
+                        final q = textEditingValue.text.trim().toLowerCase();
+                        if (q.isEmpty) return const Iterable<String>.empty();
+                        return allAvailableCategories
+                            .where((c) => !initialTags.contains(c) && c.toLowerCase().contains(q))
+                            .take(7);
+                      },
+                      onSelected: (String selection) {
+                        tagSearchCtrl.clear();
+                        setModalState(() {
+                          if (!initialTags.contains(selection)) {
+                            initialTags.add(selection);
+                          }
+                        });
+                      },
+                      fieldViewBuilder: (context, controller, focusNode, onFieldSubmitted) {
+                        return TextField(
+                          controller: controller,
+                          focusNode: focusNode,
+                          onChanged: (_) => setModalState(() {}),
+                          decoration: InputDecoration(
+                            hintText: 'Search category to add...',
+                            prefixIcon: const Icon(Icons.search, size: 18),
+                            suffixIcon: controller.text.isNotEmpty
+                                ? IconButton(
+                                    icon: const Icon(Icons.clear, size: 16),
+                                    onPressed: () {
+                                      controller.clear();
+                                      setModalState(() {});
+                                    },
+                                  )
+                                : null,
+                          ),
+                        );
+                      },
+                      optionsViewBuilder: (context, onSelected, options) {
+                        return Align(
+                          alignment: Alignment.topLeft,
+                          child: Material(
+                            elevation: 6,
+                            borderRadius: BorderRadius.circular(8),
+                            color: AppColors.surface,
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(maxHeight: 280, maxWidth: 440),
+                              child: ListView.separated(
+                                padding: const EdgeInsets.symmetric(vertical: 4),
+                                shrinkWrap: true,
+                                itemCount: options.length,
+                                separatorBuilder: (_, _) => const Divider(height: 1, color: AppColors.borderSubtle),
+                                itemBuilder: (context, index) {
+                                  final cat = options.elementAt(index);
+                                  return ListTile(
+                                    dense: true,
+                                    leading: const Icon(Icons.label_outline, size: 16, color: AppColors.secondaryText),
+                                    title: Text(cat, style: AppTypography.bodyMedium),
+                                    trailing: const Icon(Icons.add_circle_outline, size: 18, color: AppColors.primaryAccent),
+                                    onTap: () => onSelected(cat),
+                                  );
+                                },
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                    const SizedBox(height: 16),
+                    Text('ACTIVE FILTER TAGS (ORDERED)', style: AppTypography.tableHeader),
+                    const SizedBox(height: 8),
+                    // 'All' is always pinned first and cannot be removed or reordered
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      margin: const EdgeInsets.only(bottom: 6),
+                      decoration: BoxDecoration(
+                        color: AppColors.surfaceSubtle,
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: AppColors.border),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.push_pin_outlined, size: 15, color: AppColors.primaryAccent),
+                          const SizedBox(width: 8),
+                          Expanded(child: Text('All', style: AppTypography.bodyMedium)),
+                          Text('Pinned', style: AppTypography.metadata),
+                        ],
+                      ),
+                    ),
+                    if (initialTags.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        child: Text(
+                          'No category tags pinned yet. Search above to add.',
+                          style: AppTypography.bodySecondary,
+                        ),
+                      )
+                    else
+                      ...List.generate(initialTags.length, (idx) {
+                        final tag = initialTags[idx];
+                        return Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                          margin: const EdgeInsets.only(bottom: 6),
+                          decoration: BoxDecoration(
+                            color: AppColors.surface,
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: AppColors.border),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(child: Text(tag, style: AppTypography.bodyMedium)),
+                              IconButton(
+                                icon: const Icon(Icons.arrow_upward, size: 16),
+                                tooltip: 'Move Up',
+                                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                padding: EdgeInsets.zero,
+                                onPressed: idx == 0
+                                    ? null
+                                    : () => setModalState(() {
+                                          final item = initialTags.removeAt(idx);
+                                          initialTags.insert(idx - 1, item);
+                                        }),
+                              ),
+                              IconButton(
+                                icon: const Icon(Icons.arrow_downward, size: 16),
+                                tooltip: 'Move Down',
+                                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                padding: EdgeInsets.zero,
+                                onPressed: idx == initialTags.length - 1
+                                    ? null
+                                    : () => setModalState(() {
+                                          final item = initialTags.removeAt(idx);
+                                          initialTags.insert(idx + 1, item);
+                                        }),
+                              ),
+                              IconButton(
+                                icon: const Icon(Icons.delete_outline, size: 17, color: AppColors.danger),
+                                tooltip: 'Remove Tag',
+                                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                padding: EdgeInsets.zero,
+                                onPressed: () => setModalState(() => initialTags.removeAt(idx)),
+                              ),
+                            ],
+                          ),
+                        );
+                      }),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              OutlinedButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                onPressed: () {
+                  setState(() => _pinnedCategoryTags = initialTags);
+                  Navigator.pop(ctx);
+                },
+                child: const Text('Save Filter Tags'),
+              ),
+            ],
+          );
+        },
+      ),
+    ).then((_) {
+      tagSearchCtrl.dispose();
+      tagFocusNode.dispose();
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final scope = ApexScope.of(context);
@@ -876,19 +1114,26 @@ class _PosScreenState extends State<PosScreen> {
     return ListenableBuilder(
       listenable: store,
       builder: (context, _) {
-        final dynamicCats = store.products.map((p) => p.category).where((c) => c.isNotEmpty).toSet().toList()..sort();
-        final categories = ['All', ...dynamicCats];
+        final activeProducts = store.products.where((p) => p.isActive).toList();
+        final allAvailableCats = <String>{
+          ...store.productCategories.map((c) => c.name).where((c) => c.isNotEmpty),
+          ...activeProducts.map((p) => p.category).where((c) => c.isNotEmpty),
+        }.toList()
+          ..sort();
+        final activeTags = _pinnedCategoryTags == null
+            ? allAvailableCats
+            : _pinnedCategoryTags!.where((t) => allAvailableCats.contains(t)).toList();
+        final categories = ['All', ...activeTags];
         if (!categories.contains(_selectedCategory)) {
           _selectedCategory = 'All';
         }
 
-        final filteredProducts = store.products.where((p) {
+        final filteredProducts = activeProducts.where((p) {
           final matchesCategory = _selectedCategory == 'All' || p.category == _selectedCategory;
           final matchesSearch = p.name.toLowerCase().contains(_searchQuery.toLowerCase()) ||
               p.sku.toLowerCase().contains(_searchQuery.toLowerCase()) ||
               p.barcode.contains(_searchQuery);
-          final matchesDate = matchesDateRange(p.createdAt, _dateRange);
-          return matchesCategory && matchesSearch && matchesDate;
+          return matchesCategory && matchesSearch;
         }).toList();
 
         return LayoutBuilder(
@@ -912,97 +1157,122 @@ class _PosScreenState extends State<PosScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    // Top Search Bar with Register Shift & 3 View Mode Toggles (responsive Wrap prevents desktop pane overflow)
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        SizedBox(
-                          width: 260,
-                          child: TextField(
-                            onChanged: (val) => setState(() => _searchQuery = val),
-                            decoration: const InputDecoration(
-                              hintText: 'Search products by name, SKU or scan barcode...',
-                              prefixIcon: Icon(Icons.search, size: 20, color: AppColors.secondaryText),
-                            ),
+                    // Top Search Bar with Register Shift & 3 View Mode Toggles
+                    // Stretches search bar on wide panes and pins action buttons to the right; wraps safely on narrow panes.
+                    LayoutBuilder(
+                      builder: (context, barConstraints) {
+                        final searchField = TextField(
+                          onChanged: (val) => setState(() => _searchQuery = val),
+                          decoration: const InputDecoration(
+                            hintText: 'Search products by name, SKU or scan barcode...',
+                            prefixIcon: Icon(Icons.search, size: 20, color: AppColors.secondaryText),
                           ),
-                        ),
-                        DateRangeFilterButton(
-                          selectedRange: _dateRange,
-                          onChanged: (range) => setState(() => _dateRange = range),
-                        ),
-                        if (store.activePosSessionId == null)
-                          Tooltip(
-                            message:
-                                'Start a cashier register shift with your opening cash drawer float so Close Shift can reconcile cash sales vs physical drawer count.',
-                            child: OutlinedButton.icon(
-                              onPressed: _openShiftDialog,
-                              icon: const Icon(Icons.point_of_sale, size: 16),
-                              label: const Text('Open Shift'),
-                            ),
-                          )
-                        else
-                          Tooltip(
-                            message:
-                                'Shift active (Float ${CurrencyFormatter.formatBHD(store.activePosOpeningFloat)}). Click to count cash & reconcile drawer.',
-                            child: OutlinedButton.icon(
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: AppColors.success,
-                                side: const BorderSide(color: AppColors.success),
+                        );
+
+                        final actionButtons = <Widget>[
+                          if (store.activePosSessionId == null)
+                            Tooltip(
+                              message:
+                                  'Start a cashier register shift with your opening cash drawer float so Close Shift can reconcile cash sales vs physical drawer count.',
+                              child: OutlinedButton.icon(
+                                onPressed: _openShiftDialog,
+                                icon: const Icon(Icons.point_of_sale, size: 16),
+                                label: const Text('Open Shift'),
                               ),
-                              onPressed: _closeShiftDialog,
-                              icon: const Icon(Icons.lock_clock_outlined, size: 16),
-                              label: const Text('Close Shift'),
+                            )
+                          else
+                            Tooltip(
+                              message:
+                                  'Shift active (Float ${CurrencyFormatter.formatBHD(store.activePosOpeningFloat)}). Click to count cash & reconcile drawer.',
+                              child: OutlinedButton.icon(
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: AppColors.success,
+                                  side: const BorderSide(color: AppColors.success),
+                                ),
+                                onPressed: _closeShiftDialog,
+                                icon: const Icon(Icons.lock_clock_outlined, size: 16),
+                                label: const Text('Close Shift'),
+                              ),
+                            ),
+                          Tooltip(
+                            message: 'View recent POS receipts and process full or partial customer returns & refunds.',
+                            child: OutlinedButton.icon(
+                              onPressed: _openReceiptsAndReturnsDialog,
+                              icon: const Icon(Icons.assignment_return_outlined, size: 16),
+                              label: const Text('Returns'),
                             ),
                           ),
-                        Tooltip(
-                          message: 'Lock Register: Requires 4-digit Cashier PIN to resume selling.',
-                          child: OutlinedButton.icon(
-                            onPressed: _lockRegister,
-                            icon: const Icon(Icons.lock_outline, size: 16),
-                            label: const Text('Lock'),
-                          ),
-                        ),
-                        Tooltip(
-                          message: 'POS Hardware & Virtual Device Simulator: Test Epson TM-T20 thermal printer, cash drawer kick, and barcode scanner.',
-                          child: OutlinedButton.icon(
-                            onPressed: () => VirtualHardwareSimulator.show(
-                              context,
-                              onBarcodeScanned: (prod) => _addToCart(prod),
+                          Tooltip(
+                            message: 'Lock Register: Requires 4-digit Cashier PIN to resume selling.',
+                            child: OutlinedButton.icon(
+                              onPressed: _lockRegister,
+                              icon: const Icon(Icons.lock_outline, size: 16),
+                              label: const Text('Lock'),
                             ),
-                            icon: const Icon(Icons.devices, size: 16),
-                            label: const Text('Hardware'),
                           ),
-                        ),
-                        Container(
-                          decoration: BoxDecoration(
-                            color: AppColors.surface,
-                            borderRadius: BorderRadius.circular(6),
-                            border: Border.all(color: AppColors.border),
+                          Tooltip(
+                            message: 'POS Hardware & Virtual Device Simulator: Test Epson TM-T20 thermal printer, cash drawer kick, and barcode scanner.',
+                            child: OutlinedButton.icon(
+                              onPressed: () => VirtualHardwareSimulator.show(
+                                context,
+                                onBarcodeScanned: (prod) => _addToCart(prod),
+                              ),
+                              icon: const Icon(Icons.devices, size: 16),
+                              label: const Text('Hardware'),
+                            ),
                           ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
+                          Container(
+                            decoration: BoxDecoration(
+                              color: AppColors.surface,
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(color: AppColors.border),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  icon: Icon(Icons.grid_view_rounded, size: 18, color: _viewMode == 0 ? AppColors.primaryAccent : AppColors.secondaryText),
+                                  tooltip: 'Boxes (Grid View)',
+                                  onPressed: () => setState(() => _viewMode = 0),
+                                ),
+                                IconButton(
+                                  icon: Icon(Icons.view_list_rounded, size: 20, color: _viewMode == 1 ? AppColors.primaryAccent : AppColors.secondaryText),
+                                  tooltip: 'Compact List View',
+                                  onPressed: () => setState(() => _viewMode = 1),
+                                ),
+                                IconButton(
+                                  icon: Icon(Icons.apps_rounded, size: 19, color: _viewMode == 2 ? AppColors.primaryAccent : AppColors.secondaryText),
+                                  tooltip: 'Adaptive 5x5 Compact Grid View',
+                                  onPressed: () => setState(() => _viewMode = 2),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ];
+
+                        if (barConstraints.maxWidth >= 680) {
+                          return Row(
                             children: [
-                              IconButton(
-                                icon: Icon(Icons.grid_view_rounded, size: 18, color: _viewMode == 0 ? AppColors.primaryAccent : AppColors.secondaryText),
-                                tooltip: 'Boxes (Grid View)',
-                                onPressed: () => setState(() => _viewMode = 0),
-                              ),
-                              IconButton(
-                                icon: Icon(Icons.view_list_rounded, size: 20, color: _viewMode == 1 ? AppColors.primaryAccent : AppColors.secondaryText),
-                                tooltip: 'Compact List View',
-                                onPressed: () => setState(() => _viewMode = 1),
-                              ),
-                              IconButton(
-                                icon: Icon(Icons.apps_rounded, size: 19, color: _viewMode == 2 ? AppColors.primaryAccent : AppColors.secondaryText),
-                                tooltip: 'Adaptive 5x5 Compact Grid View',
-                                onPressed: () => setState(() => _viewMode = 2),
-                              ),
+                              Expanded(child: searchField),
+                              const SizedBox(width: 12),
+                              for (int i = 0; i < actionButtons.length; i++) ...[
+                                if (i > 0) const SizedBox(width: 8),
+                                actionButtons[i],
+                              ],
                             ],
-                          ),
-                        ),
-                      ],
+                          );
+                        }
+
+                        return Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            SizedBox(width: 260, child: searchField),
+                            ...actionButtons,
+                          ],
+                        );
+                      },
                     ),
 
                     const SizedBox(height: 14),
@@ -1065,6 +1335,23 @@ class _PosScreenState extends State<PosScreen> {
                               border: Border.all(color: AppColors.border),
                             ),
                             child: const Icon(Icons.chevron_right, size: 18, color: AppColors.secondaryText),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Tooltip(
+                          message: 'Customize Filter Tags',
+                          child: InkWell(
+                            onTap: () => _openCustomizeCategoryTagsDialog(allAvailableCats),
+                            borderRadius: BorderRadius.circular(6),
+                            child: Container(
+                              padding: const EdgeInsets.all(7),
+                              decoration: BoxDecoration(
+                                color: AppColors.surface,
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(color: AppColors.border),
+                              ),
+                              child: const Icon(Icons.tune_rounded, size: 18, color: AppColors.primaryAccent),
+                            ),
                           ),
                         ),
                       ],
@@ -1171,6 +1458,7 @@ class _PosScreenState extends State<PosScreen> {
                               separatorBuilder: (_, _) => const Divider(height: 16, color: AppColors.borderSubtle),
                               itemBuilder: (context, idx) {
                                 final item = _cart[idx];
+                                final exceedsStock = item.product.stockQuantity <= 0 || item.quantity > item.product.stockQuantity;
                                 return Row(
                                   crossAxisAlignment: CrossAxisAlignment.center,
                                   children: [
@@ -1180,15 +1468,22 @@ class _PosScreenState extends State<PosScreen> {
                                         children: [
                                           Text(item.product.name, style: AppTypography.bodyMedium, maxLines: 1, overflow: TextOverflow.ellipsis),
                                           const SizedBox(height: 2),
-                                          Text('${CurrencyFormatter.formatBHD(item.product.sellingPrice)} each', style: AppTypography.metadata),
+                                          Text(
+                                            exceedsStock
+                                                ? 'Only ${item.product.stockQuantity} in stock'
+                                                : '${CurrencyFormatter.formatBHD(item.product.sellingPrice)} each',
+                                            style: exceedsStock
+                                                ? AppTypography.metadata.copyWith(color: AppColors.danger, fontWeight: FontWeight.w600)
+                                                : AppTypography.metadata,
+                                          ),
                                         ],
                                       ),
                                     ),
                                     const SizedBox(width: 6),
-                                    // Quantity Controls
+                                    // Quantity Controls (editable numeric input > 0, plus - / + buttons)
                                     Container(
                                       decoration: BoxDecoration(
-                                        border: Border.all(color: AppColors.border),
+                                        border: Border.all(color: exceedsStock ? AppColors.danger : AppColors.border),
                                         borderRadius: BorderRadius.circular(6),
                                       ),
                                       child: Row(
@@ -1200,7 +1495,11 @@ class _PosScreenState extends State<PosScreen> {
                                             constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
                                             padding: EdgeInsets.zero,
                                           ),
-                                          Text('${item.quantity}', style: AppTypography.bodyMedium.copyWith(fontSize: 12.5)),
+                                          _CartQuantityField(
+                                            key: ValueKey('cart-qty-${item.product.id}'),
+                                            quantity: item.quantity,
+                                            onSubmittedQty: (qty) => _setQuantity(idx, qty),
+                                          ),
                                           IconButton(
                                             icon: const Icon(Icons.add, size: 13),
                                             onPressed: (item.product.stockQuantity > 0 && item.quantity >= item.product.stockQuantity)
@@ -1213,14 +1512,18 @@ class _PosScreenState extends State<PosScreen> {
                                       ),
                                     ),
                                     const SizedBox(width: 8),
-                                    Flexible(
+                                    SizedBox(
+                                      width: 84,
                                       child: FittedBox(
                                         fit: BoxFit.scaleDown,
                                         alignment: Alignment.centerRight,
                                         child: Text(
-                                          CurrencyFormatter.formatBHD(item.lineSubtotal),
+                                          exceedsStock ? '—' : CurrencyFormatter.formatBHD(item.lineSubtotal),
                                           textAlign: TextAlign.right,
-                                          style: AppTypography.financialTableAmount.copyWith(fontSize: 12),
+                                          style: AppTypography.financialTableAmount.copyWith(
+                                            fontSize: 12,
+                                            color: exceedsStock ? AppColors.danger : null,
+                                          ),
                                         ),
                                       ),
                                     ),
@@ -1241,7 +1544,10 @@ class _PosScreenState extends State<PosScreen> {
                           children: [
                             Flexible(child: Text('Subtotal', style: AppTypography.bodySecondary, overflow: TextOverflow.ellipsis)),
                             const SizedBox(width: 8),
-                            Text(CurrencyFormatter.formatBHD(subtotal), style: AppTypography.financialTableAmount),
+                            Text(
+                              _hasStockError ? '—' : CurrencyFormatter.formatBHD(subtotal),
+                              style: AppTypography.financialTableAmount,
+                            ),
                           ],
                         ),
                         const SizedBox(height: 6),
@@ -1250,7 +1556,10 @@ class _PosScreenState extends State<PosScreen> {
                           children: [
                             Flexible(child: Text('VAT (10% Standard)', style: AppTypography.bodySecondary, overflow: TextOverflow.ellipsis)),
                             const SizedBox(width: 8),
-                            Text(CurrencyFormatter.formatBHD(vatAmount), style: AppTypography.financialTableAmount),
+                            Text(
+                              _hasStockError ? '—' : CurrencyFormatter.formatBHD(vatAmount),
+                              style: AppTypography.financialTableAmount,
+                            ),
                           ],
                         ),
                         const SizedBox(height: 10),
@@ -1266,8 +1575,11 @@ class _PosScreenState extends State<PosScreen> {
                                 fit: BoxFit.scaleDown,
                                 alignment: Alignment.centerRight,
                                 child: Text(
-                                  CurrencyFormatter.formatBHD(totalAmount),
-                                  style: AppTypography.financialMetricLarge.copyWith(color: AppColors.primaryAccent, fontSize: 22),
+                                  _hasStockError ? '—' : CurrencyFormatter.formatBHD(totalAmount),
+                                  style: AppTypography.financialMetricLarge.copyWith(
+                                    color: _hasStockError ? AppColors.danger : AppColors.primaryAccent,
+                                    fontSize: 22,
+                                  ),
                                 ),
                               ),
                             ),
@@ -1289,7 +1601,9 @@ class _PosScreenState extends State<PosScreen> {
                           const SizedBox(width: 8),
                           Flexible(
                             child: Text(
-                              'Proceed to Payment (${CurrencyFormatter.formatBHD(totalAmount)})',
+                              _hasStockError
+                                  ? 'Proceed to Payment'
+                                  : 'Proceed to Payment (${CurrencyFormatter.formatBHD(totalAmount)})',
                               style: AppTypography.buttonText.copyWith(color: Colors.white, fontSize: 13),
                               overflow: TextOverflow.ellipsis,
                               maxLines: 1,
@@ -2051,6 +2365,489 @@ class _CheckoutModalState extends State<_CheckoutModal> {
                   ),
                 ],
               ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Inline numeric quantity editor for POS cart items (enforces quantity > 0).
+class _CartQuantityField extends StatefulWidget {
+  final int quantity;
+  final ValueChanged<int> onSubmittedQty;
+
+  const _CartQuantityField({
+    super.key,
+    required this.quantity,
+    required this.onSubmittedQty,
+  });
+
+  @override
+  State<_CartQuantityField> createState() => _CartQuantityFieldState();
+}
+
+class _CartQuantityFieldState extends State<_CartQuantityField> {
+  late final TextEditingController _ctrl;
+  late final FocusNode _focusNode;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = TextEditingController(text: '${widget.quantity}');
+    _focusNode = FocusNode()..addListener(_handleFocusChange);
+  }
+
+  @override
+  void didUpdateWidget(covariant _CartQuantityField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.quantity != oldWidget.quantity && !_focusNode.hasFocus) {
+      _ctrl.text = '${widget.quantity}';
+    } else if (widget.quantity != oldWidget.quantity && _focusNode.hasFocus) {
+      final currentParsed = int.tryParse(_ctrl.text.trim());
+      if (currentParsed != null && currentParsed > widget.quantity) {
+        // Clamped by stock limit — reflect clamped value
+        _ctrl.text = '${widget.quantity}';
+        _ctrl.selection = TextSelection.collapsed(offset: _ctrl.text.length);
+      }
+    }
+  }
+
+  void _handleFocusChange() {
+    if (!_focusNode.hasFocus) {
+      _commitOrRestore();
+    }
+  }
+
+  void _commitOrRestore() {
+    final parsed = int.tryParse(_ctrl.text.trim());
+    if (parsed == null || parsed <= 0) {
+      _ctrl.text = '${widget.quantity}';
+      return;
+    }
+    if (parsed != widget.quantity) {
+      widget.onSubmittedQty(parsed);
+    }
+  }
+
+  @override
+  void dispose() {
+    _focusNode.removeListener(_handleFocusChange);
+    _focusNode.dispose();
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 36,
+      height: 24,
+      child: TextField(
+        controller: _ctrl,
+        focusNode: _focusNode,
+        textAlign: TextAlign.center,
+        textAlignVertical: TextAlignVertical.center,
+        keyboardType: TextInputType.number,
+        inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+        style: AppTypography.bodyMedium.copyWith(fontSize: 12.5),
+        decoration: const InputDecoration(
+          filled: false,
+          border: InputBorder.none,
+          enabledBorder: InputBorder.none,
+          focusedBorder: InputBorder.none,
+          isDense: true,
+          contentPadding: EdgeInsets.symmetric(vertical: 5, horizontal: 2),
+        ),
+        onChanged: (val) {
+          final parsed = int.tryParse(val.trim());
+          if (parsed != null && parsed > 0) {
+            widget.onSubmittedQty(parsed);
+          }
+        },
+        onSubmitted: (_) => _commitOrRestore(),
+      ),
+    );
+  }
+}
+
+/// Shared POS Receipts & Returns modal used from both POS top bar and Invoices (REC-*).
+class PosReceiptsReturnModal {
+  static Future<void> show(BuildContext context, {String? initialReceiptNumber}) async {
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => _PosReceiptsReturnDialog(initialReceiptNumber: initialReceiptNumber),
+    );
+  }
+}
+
+class _PosReceiptsReturnDialog extends StatefulWidget {
+  final String? initialReceiptNumber;
+
+  const _PosReceiptsReturnDialog({this.initialReceiptNumber});
+
+  @override
+  State<_PosReceiptsReturnDialog> createState() => _PosReceiptsReturnDialogState();
+}
+
+class _PosReceiptsReturnDialogState extends State<_PosReceiptsReturnDialog> {
+  bool _loading = true;
+  bool _didLoad = false;
+  String _search = '';
+  List<Map<String, dynamic>> _sales = [];
+  Map<String, dynamic>? _selectedSale;
+
+  final Map<String, double> _returnQtys = {};
+  String _refundMethod = 'CASH';
+  bool _restockItems = true;
+  final TextEditingController _reasonCtrl = TextEditingController();
+  bool _submitting = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_didLoad) {
+      _didLoad = true;
+      _loadSales();
+    }
+  }
+
+  @override
+  void dispose() {
+    _reasonCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadSales() async {
+    setState(() => _loading = true);
+    final store = ApexScope.of(context).apexStore;
+    final rows = await store.fetchPosSales(limit: 50);
+    if (!mounted) return;
+    Map<String, dynamic>? autoPick;
+    if (widget.initialReceiptNumber != null) {
+      autoPick = rows.where((s) => s['receiptNumber']?.toString() == widget.initialReceiptNumber).firstOrNull;
+    }
+    setState(() {
+      _sales = rows;
+      _loading = false;
+      if (autoPick != null) _selectSale(autoPick);
+    });
+  }
+
+  String _receiptLabel(Map<String, dynamic> sale) {
+    final raw = sale['receiptNumber'] ?? sale['saleNumber'];
+    final s = raw?.toString().trim() ?? '';
+    return s.isEmpty || s == 'null' ? 'POS Receipt' : s;
+  }
+
+  List<Map<String, dynamic>> _extractLines(Map<String, dynamic> sale) {
+    final raw = (sale['lines'] as List?) ?? (sale['items'] as List?) ?? const [];
+    return raw.whereType<Map<String, dynamic>>().toList();
+  }
+
+  void _selectSale(Map<String, dynamic> sale) {
+    _returnQtys.clear();
+    for (final l in _extractLines(sale)) {
+      final pid = l['productId']?.toString() ?? '';
+      if (pid.isNotEmpty) {
+        _returnQtys[pid] = 0.0;
+      }
+    }
+    _refundMethod = 'CASH';
+    _restockItems = true;
+    _reasonCtrl.clear();
+    _selectedSale = sale;
+  }
+
+  double get _estimatedRefundTotal {
+    if (_selectedSale == null) return 0.0;
+    double sum = 0.0;
+    for (final l in _extractLines(_selectedSale!)) {
+      final pid = l['productId']?.toString() ?? '';
+      final qty = _returnQtys[pid] ?? 0.0;
+      if (qty <= 0) continue;
+      final unitPrice = double.tryParse(l['unitPrice']?.toString() ?? '0') ?? 0.0;
+      final taxRate = double.tryParse(l['taxRate']?.toString() ?? '0.10') ?? 0.10;
+      final sub = qty * unitPrice;
+      sum += sub + (sub * taxRate);
+    }
+    return sum;
+  }
+
+  Future<void> _submitRefund() async {
+    if (_selectedSale == null || _submitting) return;
+    final items = _returnQtys.entries
+        .where((e) => e.value > 0)
+        .map((e) => {'productId': e.key, 'quantity': e.value})
+        .toList();
+    if (items.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Select at least one item quantity to return.'), backgroundColor: AppColors.danger),
+      );
+      return;
+    }
+
+    setState(() => _submitting = true);
+    final store = ApexScope.of(context).apexStore;
+    final res = await store.refundPosSale(_selectedSale!['id'].toString(), {
+      'items': items,
+      'refundMethod': _refundMethod,
+      'restockItems': _restockItems,
+      if (_reasonCtrl.text.trim().isNotEmpty) 'reason': _reasonCtrl.text.trim(),
+    });
+    if (!mounted) return;
+    setState(() => _submitting = false);
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(res.message),
+        backgroundColor: res.success ? AppColors.success : AppColors.danger,
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+    if (res.success) {
+      Navigator.pop(context);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final filtered = _sales.where((s) {
+      if (_search.trim().isEmpty) return true;
+      final q = _search.toLowerCase();
+      final rec = _receiptLabel(s).toLowerCase();
+      final cust = (s['customer'] is Map ? (s['customer']['name'] ?? '') : 'Walk-in').toString().toLowerCase();
+      return rec.contains(q) || cust.contains(q);
+    }).toList();
+
+    return Dialog(
+      child: SizedBox(
+        width: 720,
+        height: 580,
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Row(
+                    children: [
+                      if (_selectedSale != null) ...[
+                        IconButton(
+                          icon: const Icon(Icons.arrow_back, size: 18),
+                          onPressed: _submitting ? null : () => setState(() => _selectedSale = null),
+                          tooltip: 'Back to receipts',
+                        ),
+                        const SizedBox(width: 4),
+                      ],
+                      Text(
+                        _selectedSale == null
+                            ? 'POS Receipts & Returns'
+                            : 'Return / Refund ${_receiptLabel(_selectedSale!)}',
+                        style: AppTypography.sectionHeading,
+                      ),
+                    ],
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close, size: 18),
+                    onPressed: _submitting ? null : () => Navigator.pop(context),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              if (_loading)
+                const Expanded(child: Center(child: CircularProgressIndicator()))
+              else if (_selectedSale == null) ...[
+                TextField(
+                  decoration: const InputDecoration(
+                    hintText: 'Search receipt # (e.g. REC-2026-0001) or customer...',
+                    prefixIcon: Icon(Icons.search, size: 18),
+                    isDense: true,
+                  ),
+                  onChanged: (v) => setState(() => _search = v),
+                ),
+                const SizedBox(height: 12),
+                Expanded(
+                  child: filtered.isEmpty
+                      ? const Center(child: Text('No POS receipts found.'))
+                      : ListView.separated(
+                          itemCount: filtered.length,
+                          separatorBuilder: (_, _) => const Divider(height: 1),
+                          itemBuilder: (_, idx) {
+                            final sale = filtered[idx];
+                            final status = (sale['status'] ?? 'COMPLETED').toString();
+                            final total = double.tryParse((sale['total'] ?? 0).toString()) ?? 0.0;
+                            final canRefund = status != 'REFUNDED' && status != 'VOIDED';
+                            final custName = sale['customer'] is Map
+                                ? (sale['customer']['name'] ?? 'Walk-in').toString()
+                                : 'Walk-in Customer';
+                            return ListTile(
+                              dense: true,
+                              title: Text(
+                                '${_receiptLabel(sale)}  •  $custName',
+                                style: const TextStyle(fontWeight: FontWeight.w600),
+                              ),
+                              subtitle: Text('Status: $status  •  Total: ${CurrencyFormatter.formatBHD(total)}'),
+                              trailing: canRefund
+                                  ? OutlinedButton.icon(
+                                      onPressed: () => setState(() => _selectSale(sale)),
+                                      icon: const Icon(Icons.assignment_return_outlined, size: 15),
+                                      label: const Text('Return / Refund'),
+                                    )
+                                  : Chip(
+                                      label: Text(status, style: const TextStyle(fontSize: 11)),
+                                    ),
+                            );
+                          },
+                        ),
+                ),
+              ] else ...[
+                Expanded(
+                  child: SingleChildScrollView(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('Select items & quantities to return:', style: TextStyle(fontWeight: FontWeight.w600)),
+                        const SizedBox(height: 8),
+                        ..._extractLines(_selectedSale!).map((line) {
+                          final pid = line['productId']?.toString() ?? '';
+                          final prodName =
+                              (line['product'] is Map ? line['product']['name'] : line['name'])?.toString() ?? 'Item';
+                          final soldQty = double.tryParse((line['quantity'] ?? 0).toString()) ?? 0.0;
+                          final unitPrice = double.tryParse((line['unitPrice'] ?? 0).toString()) ?? 0.0;
+                          final curRet = _returnQtys[pid] ?? 0.0;
+                          return Container(
+                            margin: const EdgeInsets.only(bottom: 8),
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                            decoration: BoxDecoration(
+                              border: Border.all(color: AppColors.border),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(prodName, style: const TextStyle(fontWeight: FontWeight.w600)),
+                                      Text(
+                                        'Sold: ${soldQty.toStringAsFixed(0)} × ${CurrencyFormatter.formatBHD(unitPrice)}',
+                                        style: AppTypography.body.copyWith(fontSize: 12, color: AppColors.secondaryText),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                IconButton(
+                                  icon: const Icon(Icons.remove_circle_outline, size: 18),
+                                  onPressed: curRet > 0
+                                      ? () => setState(() => _returnQtys[pid] = (curRet - 1).clamp(0.0, soldQty))
+                                      : null,
+                                ),
+                                SizedBox(
+                                  width: 36,
+                                  child: Text(
+                                    curRet.toStringAsFixed(0),
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(fontWeight: FontWeight.w700),
+                                  ),
+                                ),
+                                IconButton(
+                                  icon: const Icon(Icons.add_circle_outline, size: 18),
+                                  onPressed: curRet < soldQty
+                                      ? () => setState(() => _returnQtys[pid] = (curRet + 1).clamp(0.0, soldQty))
+                                      : null,
+                                ),
+                                TextButton(
+                                  onPressed: () => setState(() => _returnQtys[pid] = soldQty),
+                                  child: const Text('All'),
+                                ),
+                              ],
+                            ),
+                          );
+                        }),
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: DropdownButtonFormField<String>(
+                                value: _refundMethod,
+                                decoration: const InputDecoration(labelText: 'Refund Method', isDense: true),
+                                items: const [
+                                  DropdownMenuItem(value: 'CASH', child: Text('Cash (1010)')),
+                                  DropdownMenuItem(value: 'CARD', child: Text('Card / Bank (1020)')),
+                                  DropdownMenuItem(value: 'BENEFIT_PAY', child: Text('BenefitPay (1020)')),
+                                  DropdownMenuItem(value: 'CREDIT', child: Text('Customer Tab / AR (1200)')),
+                                ],
+                                onChanged: (v) {
+                                  if (v != null) setState(() => _refundMethod = v);
+                                },
+                              ),
+                            ),
+                            const SizedBox(width: 16),
+                            Expanded(
+                              child: CheckboxListTile(
+                                contentPadding: EdgeInsets.zero,
+                                value: _restockItems,
+                                onChanged: (v) => setState(() => _restockItems = v ?? true),
+                                title: const Text('Restock returned items', style: TextStyle(fontSize: 13)),
+                                subtitle: Text(
+                                  _restockItems
+                                      ? 'Adds qty back to sellable stock'
+                                      : 'Damaged: logs to 5020 Write-Off & Damage',
+                                  style: AppTypography.body.copyWith(fontSize: 11, color: AppColors.secondaryText),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        TextField(
+                          controller: _reasonCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'Return Reason (optional)',
+                            hintText: 'e.g., Damaged packaging / customer changed mind',
+                            isDense: true,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'Refund Total (incl. VAT): ${CurrencyFormatter.formatBHD(_estimatedRefundTotal)}',
+                      style: AppTypography.cardHeading.copyWith(color: AppColors.danger),
+                    ),
+                    Row(
+                      children: [
+                        OutlinedButton(
+                          onPressed: _submitting ? null : () => setState(() => _selectedSale = null),
+                          child: const Text('Back'),
+                        ),
+                        const SizedBox(width: 8),
+                        ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(backgroundColor: AppColors.danger),
+                          onPressed: _submitting ? null : _submitRefund,
+                          icon: _submitting
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                                )
+                              : const Icon(Icons.assignment_return_outlined, size: 16),
+                          label: Text(_submitting ? 'Processing...' : 'Confirm Refund'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ],
             ],
           ),
         ),

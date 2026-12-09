@@ -135,6 +135,11 @@ class _FinancialOverviewScreenState extends State<FinancialOverviewScreen> {
                         label: Text(loadingReports ? 'Refreshing...' : 'Refresh Reports'),
                       ),
                       OutlinedButton.icon(
+                        onPressed: () => widget.onNavigate?.call('reports'),
+                        icon: const Icon(Icons.assessment_outlined, size: 16),
+                        label: const Text('Open Full Reports'),
+                      ),
+                      OutlinedButton.icon(
                         onPressed: () => widget.onNavigate?.call('chart_of_accounts'),
                         icon: const Icon(Icons.account_tree_outlined, size: 16),
                         label: const Text('Chart of Accounts'),

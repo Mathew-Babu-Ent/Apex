@@ -5,6 +5,14 @@ export const voucherPaymentMethodSchema = z.enum(['CASH', 'BANK', 'SPLIT']);
 export const createReceiptVoucherSchema = z.object({
   customerId: z.string().uuid().optional().nullable(),
   invoiceId: z.string().uuid().optional().nullable(),
+  allocations: z
+    .array(
+      z.object({
+        invoiceId: z.string().uuid(),
+        amount: z.number().positive('Allocation amount must be positive'),
+      })
+    )
+    .optional(),
   issueDate: z.string().refine((v) => !isNaN(Date.parse(v)), 'Invalid date').optional(),
   paymentMethod: voucherPaymentMethodSchema.default('BANK'),
   amount: z.number().positive('Receipt voucher amount must be greater than zero'),
@@ -20,6 +28,23 @@ export type CreateReceiptVoucherInput = z.infer<typeof createReceiptVoucherSchem
 export const createPaymentVoucherSchema = z.object({
   supplierId: z.string().uuid().optional().nullable(),
   billId: z.string().uuid().optional().nullable(),
+  expenseId: z.string().uuid().optional().nullable(),
+  allocations: z
+    .array(
+      z.object({
+        billId: z.string().uuid(),
+        amount: z.number().positive('Allocation amount must be positive'),
+      })
+    )
+    .optional(),
+  expenseAllocations: z
+    .array(
+      z.object({
+        expenseId: z.string().uuid(),
+        amount: z.number().positive('Allocation amount must be positive'),
+      })
+    )
+    .optional(),
   expenseAccountId: z.string().uuid().optional().nullable(),
   issueDate: z.string().refine((v) => !isNaN(Date.parse(v)), 'Invalid date').optional(),
   paymentMethod: voucherPaymentMethodSchema.default('BANK'),

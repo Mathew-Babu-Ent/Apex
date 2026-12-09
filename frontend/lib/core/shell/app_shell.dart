@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../network/api_client.dart';
 import '../services/apex_scope.dart';
 import '../sync/sync_engine.dart';
 import '../theme/app_colors.dart';
@@ -10,14 +11,15 @@ import '../../modules/invoicing/invoicing_screen.dart';
 import '../../modules/purchases/purchases_screen.dart';
 import '../../modules/expenses/expenses_screen.dart';
 import '../../modules/inventory/inventory_screen.dart';
-import '../../modules/management/customers/customers_screen.dart';
+import '../../modules/management/parties/receivables_screen.dart';
+import '../../modules/management/parties/payables_screen.dart';
 import '../../modules/finance/financial_overview_screen.dart';
+import '../../modules/finance/reports/reports_screen.dart';
 import '../../modules/finance/chart_of_accounts_screen.dart';
 import '../../modules/finance/journal_entries_screen.dart';
 import '../../modules/finance/accounts_screen.dart';
 import '../../modules/finance/banking_screen.dart';
 import '../../modules/management/members/members_screen.dart';
-import '../../modules/management/roles_permissions/roles_permissions_screen.dart';
 import '../../modules/activity_logs/activity_logs_screen.dart';
 import '../../modules/settings/user_settings_screen.dart';
 
@@ -47,8 +49,11 @@ class _AppShellState extends State<AppShell> {
     'purchases',
     'expenses',
     'inventory',
+    'receivables',
+    'payables',
     'customers',
     'financial_overview',
+    'reports',
     'chart_of_accounts',
     'journal_entries',
     'accounts',
@@ -270,11 +275,16 @@ class _AppShellState extends State<AppShell> {
       case 'expenses':
         return ExpensesScreen();
       case 'inventory':
-        return InventoryScreen();
+        return InventoryScreen(onNavigate: _navigateTo);
+      case 'receivables':
       case 'customers':
-        return CustomersScreen();
+        return ReceivablesScreen(onNavigate: _navigateTo);
+      case 'payables':
+        return PayablesScreen(onNavigate: _navigateTo);
       case 'financial_overview':
         return FinancialOverviewScreen(onNavigate: _navigateTo);
+      case 'reports':
+        return ReportsScreen(onNavigate: _navigateTo);
       case 'chart_of_accounts':
         return ChartOfAccountsScreen(onNavigate: _navigateTo);
       case 'journal_entries':
@@ -286,7 +296,7 @@ class _AppShellState extends State<AppShell> {
       case 'members':
         return MembersScreen(onNavigate: _navigateTo);
       case 'roles':
-        return RolesPermissionsScreen();
+        return MembersScreen(onNavigate: _navigateTo, initialTab: 1);
       case 'logs':
         return ActivityLogsScreen();
       case 'settings':
@@ -335,7 +345,9 @@ class _AppShellState extends State<AppShell> {
 
     return Scaffold(
       backgroundColor: AppColors.primaryBackground,
-      body: Row(
+      body: Stack(
+        children: [
+          Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               // Fixed Collapsible Left Sidebar (No top bar; bottom dock)
@@ -375,7 +387,9 @@ class _AppShellState extends State<AppShell> {
                       if (auth.hasAnyPermission(['inventory.view', 'inventory.create']))
                         _buildNavItem(key: 'inventory', label: 'Inventory', icon: Icons.inventory_2_outlined),
                       if (auth.hasAnyPermission(['invoicing.view', 'sales.view']))
-                        _buildNavItem(key: 'customers', label: 'Customers', icon: Icons.apartment_outlined),
+                        _buildNavItem(key: 'receivables', label: 'Receivables', icon: Icons.account_balance_wallet_outlined),
+                      if (auth.hasAnyPermission(['purchases.view', 'accounting.accounts.view']))
+                        _buildNavItem(key: 'payables', label: 'Payables', icon: Icons.request_quote_outlined),
 
                       const SizedBox(height: 12),
                       if (auth.hasAnyPermission([
@@ -386,6 +400,8 @@ class _AppShellState extends State<AppShell> {
                       ])) ...[
                         _buildNavCategory('FINANCE'),
                         _buildNavItem(key: 'financial_overview', label: 'Financial Overview', icon: Icons.analytics_outlined),
+                        if (auth.hasPermission('accounting.reports.view'))
+                          _buildNavItem(key: 'reports', label: 'Reports', icon: Icons.assessment_outlined),
                         _buildNavItem(key: 'chart_of_accounts', label: 'Chart of Accounts', icon: Icons.account_tree_outlined),
                         _buildNavItem(key: 'journal_entries', label: 'Journal Entries', icon: Icons.edit_note_outlined),
                         _buildNavItem(key: 'accounts', label: 'Accounts & Ledgers', icon: Icons.menu_book_outlined),
@@ -393,10 +409,8 @@ class _AppShellState extends State<AppShell> {
                         const SizedBox(height: 12),
                       ],
                       _buildNavCategory('MANAGEMENT'),
-                      if (auth.hasPermission('company.members'))
-                        _buildNavItem(key: 'members', label: 'Members', icon: Icons.groups_outlined),
-                      if (auth.hasPermission('company.roles'))
-                        _buildNavItem(key: 'roles', label: 'Roles & Perms', icon: Icons.shield_outlined),
+                      if (auth.hasAnyPermission(['company.members', 'company.roles']))
+                        _buildNavItem(key: 'members', label: 'Members & Roles', icon: Icons.groups_outlined),
                       if (auth.hasPermission('accounting.audit.view'))
                         _buildNavItem(key: 'logs', label: 'Activity Logs', icon: Icons.history_outlined),
                     ],
@@ -427,6 +441,56 @@ class _AppShellState extends State<AppShell> {
                   ),
                 ),
               ],
+            ),
+          ),
+        ],
+      ),
+          Positioned(
+            right: 20,
+            bottom: 20,
+            child: IgnorePointer(
+              child: ValueListenableBuilder<int>(
+                valueListenable: ApiClient.activeRequestsCount,
+                builder: (context, count, _) {
+                  final active = count > 0;
+                  if (!active) return const SizedBox.shrink();
+                  return Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: AppColors.primaryText,
+                      borderRadius: BorderRadius.circular(24),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.18),
+                          blurRadius: 12,
+                          offset: const Offset(0, 4),
+                        ),
+                      ],
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const SizedBox(
+                          width: 15,
+                          height: 15,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2.2,
+                            color: Colors.white,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Text(
+                          count > 1 ? 'Syncing ($count)...' : 'Loading...',
+                          style: AppTypography.metadata.copyWith(
+                            color: Colors.white,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
             ),
           ),
         ],

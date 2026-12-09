@@ -3,4 +3,5 @@ window.APEX_SITE_CONFIG = window.APEX_SITE_CONFIG || {
   apiBaseUrl: '',
   webAppUrl: '',
   defaultDownloadUrl: '',
+  whatsappNumber: '',
 };

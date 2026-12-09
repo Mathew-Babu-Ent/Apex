@@ -169,3 +169,147 @@ const yearEl = document.getElementById('copyright-year');
 if (yearEl) yearEl.textContent = String(new Date().getFullYear());
 
 hydrateSiteConfigAndRelease();
+
+// 4. Option A: Request Access Modal + Backend Lead Submission + WhatsApp Fallback
+function initOnboardingRequestModal() {
+  const dialog = document.getElementById('request-modal');
+  const form = document.getElementById('onboarding-request-form');
+  const successPanel = document.getElementById('req-success-panel');
+  const closeBtn = document.getElementById('request-modal-close');
+  const doneBtn = document.getElementById('req-done-btn');
+  const planSelect = document.getElementById('req-plan-id');
+  const cycleSelect = document.getElementById('req-billing-cycle');
+  const errorEl = document.getElementById('req-form-error');
+  const submitBtn = document.getElementById('req-submit-btn');
+  const waBtn = document.getElementById('req-whatsapp-btn');
+  const waSuccessBtn = document.getElementById('req-success-wa-btn');
+  const refCodeEl = document.getElementById('req-ref-code');
+
+  if (!dialog || !form) return;
+
+  const cfg = window.APEX_SITE_CONFIG || {};
+  const waDigits = String(cfg.whatsappNumber || '').replace(/[^\d]/g, '');
+
+  const buildWhatsAppHref = (referenceCode) => {
+    const planLabel = planSelect?.options[planSelect.selectedIndex]?.text || 'Growth';
+    const cycle = cycleSelect?.value || 'MONTHLY';
+    const company = document.getElementById('req-company-name')?.value?.trim() || '';
+    const cr = document.getElementById('req-cr-number')?.value?.trim() || '';
+    const contact = document.getElementById('req-contact-name')?.value?.trim() || '';
+    const email = document.getElementById('req-email')?.value?.trim() || '';
+
+    const lines = [
+      'Hello Apex Team, I would like to subscribe to Apex Financial OS.',
+      `Plan: ${planLabel} (${cycle})`,
+      referenceCode ? `Reference: ${referenceCode}` : '',
+      company ? `Business: ${company}` : '',
+      cr ? `CR: ${cr}` : '',
+      contact ? `Name: ${contact}` : '',
+      email ? `Email: ${email}` : '',
+    ].filter(Boolean);
+
+    const base = waDigits ? `https://wa.me/${waDigits}` : 'https://wa.me/';
+    return `${base}?text=${encodeURIComponent(lines.join('\n'))}`;
+  };
+
+  const syncWhatsAppLink = () => {
+    if (waBtn) waBtn.href = buildWhatsAppHref();
+  };
+
+  form.addEventListener('input', syncWhatsAppLink);
+  form.addEventListener('change', syncWhatsAppLink);
+
+  document.querySelectorAll('[data-request-plan]').forEach((trigger) => {
+    trigger.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      const chosenPlan = trigger.getAttribute('data-request-plan');
+      if (chosenPlan && planSelect) {
+        planSelect.value = chosenPlan;
+      }
+      if (errorEl) {
+        errorEl.hidden = true;
+        errorEl.textContent = '';
+      }
+      form.hidden = false;
+      if (successPanel) successPanel.hidden = true;
+      syncWhatsAppLink();
+      if (typeof dialog.showModal === 'function') {
+        dialog.showModal();
+      }
+    });
+  });
+
+  const closeDialog = () => {
+    if (typeof dialog.close === 'function') {
+      dialog.close();
+    }
+  };
+  closeBtn?.addEventListener('click', closeDialog);
+  doneBtn?.addEventListener('click', closeDialog);
+
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    if (errorEl) {
+      errorEl.hidden = true;
+      errorEl.textContent = '';
+    }
+
+    if (!form.reportValidity()) return;
+
+    const apiBase = toSafeHttpUrl(cfg.apiBaseUrl);
+    if (!apiBase) {
+      if (errorEl) {
+        errorEl.textContent =
+          'Online request form is not connected yet. Please click "Send via WhatsApp" to send your order directly.';
+        errorEl.hidden = false;
+      }
+      return;
+    }
+
+    const payload = {
+      planId: planSelect?.value || 'plan_growth',
+      billingCycle: cycleSelect?.value || 'MONTHLY',
+      companyName: document.getElementById('req-company-name')?.value?.trim() || '',
+      crNumber: document.getElementById('req-cr-number')?.value?.trim() || undefined,
+      contactName: document.getElementById('req-contact-name')?.value?.trim() || '',
+      phone: document.getElementById('req-phone')?.value?.trim() || '',
+      email: document.getElementById('req-email')?.value?.trim() || '',
+      notes: document.getElementById('req-notes')?.value?.trim() || undefined,
+    };
+
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Submitting...';
+    }
+
+    try {
+      const res = await fetch(`${apiBase.replace(/\/+$/, '')}/api/v1/public/onboarding-requests`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.message || `Request failed (${res.status})`);
+      }
+
+      const refCode = data?.request?.referenceCode || 'REQ-SUBMITTED';
+      if (refCodeEl) refCodeEl.textContent = refCode;
+      if (waSuccessBtn) waSuccessBtn.href = buildWhatsAppHref(refCode);
+      form.hidden = true;
+      if (successPanel) successPanel.hidden = false;
+    } catch (err) {
+      if (errorEl) {
+        errorEl.textContent = err?.message || 'Unable to submit right now. Please use "Send via WhatsApp".';
+        errorEl.hidden = false;
+      }
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Submit Request';
+      }
+    }
+  });
+}
+
+initOnboardingRequestModal();

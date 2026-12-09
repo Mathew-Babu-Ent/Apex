@@ -4,6 +4,25 @@ import { rawPrisma } from '../../core/database/prisma.client.js';
 import { BadRequestError, NotFoundError, UnbalancedLedgerError } from '../../core/errors/app.error.js';
 import { BHDDecimal } from '../../core/math/decimal.util.js';
 import { JournalLineDraft } from '../transactions/transaction.types.js';
+import { PartiesService } from '../parties/parties.service.js';
+
+export interface ManualJournalOperationalLink {
+  kind: 'EXPENSE' | 'PURCHASE_BILL' | 'INVOICE';
+  categoryId?: string | null;
+  supplierId?: string | null;
+  customerId?: string | null;
+  partyId?: string | null;
+  dueDate?: string | null;
+}
+
+export interface PostManualJournalWithLinkInput {
+  companyId: string;
+  userId: string;
+  description: string;
+  transactionDate?: Date;
+  lines: JournalLineDraft[];
+  linkOperational?: ManualJournalOperationalLink;
+}
 
 export interface PostJournalEntryInput {
   companyId: string;
@@ -115,11 +134,75 @@ export class JournalService {
       accountMap.set(acc.code, acc.id);
     }
 
-    for (const code of accountCodes) {
+      for (const code of accountCodes) {
       if (!accountMap.has(code)) {
+        const maybeGroup = await tx.accountGroup.findFirst({
+          where: { companyId: input.companyId, OR: [{ id: code }, { code }] },
+        });
+        if (maybeGroup) {
+          throw new BadRequestError(
+            `'${maybeGroup.name}' is an Account Group classification node and cannot receive direct journal postings.`
+          );
+        }
         throw new NotFoundError(`Ledger Account with code '${code}' in this company`);
       }
     }
+
+    // 3b. Resolve and validate optional Party & PartyLedger attribution on journal lines
+    const requestedPartyIds = Array.from(
+      new Set(input.lines.map((l) => l.partyId).filter((id): id is string => Boolean(id)))
+    );
+    const validParties = requestedPartyIds.length
+      ? await tx.party.findMany({
+          where: { id: { in: requestedPartyIds }, companyId: input.companyId },
+          include: { ledgers: true },
+        })
+      : [];
+    const partyById = new Map(validParties.map((p) => [p.id, p]));
+    for (const pid of requestedPartyIds) {
+      if (!partyById.has(pid)) {
+        throw new NotFoundError('Party', pid);
+      }
+    }
+
+    const requestedLedgerIds = Array.from(
+      new Set(input.lines.map((l) => l.partyLedgerId).filter((id): id is string => Boolean(id)))
+    );
+    const validLedgers = requestedLedgerIds.length
+      ? await tx.partyLedger.findMany({
+          where: { id: { in: requestedLedgerIds }, companyId: input.companyId },
+        })
+      : [];
+    const ledgerById = new Map(validLedgers.map((l) => [l.id, l]));
+    for (const lid of requestedLedgerIds) {
+      if (!ledgerById.has(lid)) {
+        throw new NotFoundError('PartyLedger', lid);
+      }
+    }
+
+    const resolveLineAttribution = (l: JournalLineDraft) => {
+      let partyId = l.partyId || null;
+      let partyLedgerId = l.partyLedgerId || null;
+      if (partyLedgerId && !partyId) {
+        partyId = ledgerById.get(partyLedgerId)?.partyId ?? null;
+      }
+      if (partyId && !partyLedgerId) {
+        const party = partyById.get(partyId);
+        if (party) {
+          if (l.accountCode === '1200') {
+            partyLedgerId = party.ledgers.find((pl) => pl.ledgerType === 'CUSTOMER')?.id ?? null;
+          } else if (l.accountCode === '2010') {
+            partyLedgerId = party.ledgers.find((pl) => pl.ledgerType === 'SUPPLIER')?.id ?? null;
+          }
+        }
+      }
+      if (input.referenceType === 'MANUAL' && (l.accountCode === '1200' || l.accountCode === '2010') && !partyLedgerId) {
+        throw new BadRequestError(
+          `Manual journal entries affecting control account ${l.accountCode} must specify a valid Party with the matching Customer/Supplier sub-ledger.`
+        );
+      }
+      return { partyId, partyLedgerId };
+    };
 
     // 4. Generate sequential entry number
     const entryNumber = await this.getNextEntryNumber(input.companyId, tx);
@@ -137,18 +220,25 @@ export class JournalService {
         ruleVersion: input.ruleVersion || 1,
         createdById: input.userId,
         lines: {
-          create: input.lines.map((l) => ({
-            accountId: accountMap.get(l.accountCode)!,
-            debit: BHDDecimal.roundBHD(l.debit).toNumber(),
-            credit: BHDDecimal.roundBHD(l.credit).toNumber(),
-            description: l.description,
-          })),
+          create: input.lines.map((l) => {
+            const attr = resolveLineAttribution(l);
+            return {
+              accountId: accountMap.get(l.accountCode)!,
+              partyId: attr.partyId,
+              partyLedgerId: attr.partyLedgerId,
+              debit: BHDDecimal.roundBHD(l.debit).toNumber(),
+              credit: BHDDecimal.roundBHD(l.credit).toNumber(),
+              description: l.description,
+            };
+          }),
         },
       },
       include: {
         lines: {
           include: {
             account: true,
+            party: { select: { id: true, name: true, partyType: true } },
+            partyLedger: { select: { id: true, code: true, name: true, ledgerType: true } },
           },
         },
         createdBy: {
@@ -191,6 +281,12 @@ export class JournalService {
         lines: {
           include: {
             account: true,
+            party: {
+              select: { id: true, name: true, partyType: true },
+            },
+            partyLedger: {
+              select: { id: true, name: true, code: true, ledgerType: true },
+            },
           },
         },
       },
@@ -213,6 +309,8 @@ export class JournalService {
       debit: new Decimal(line.credit.toString()),
       credit: new Decimal(line.debit.toString()),
       description: `Reversal of ${original.entryNumber}: ${line.description || original.description}`,
+      partyId: line.partyId ?? undefined,
+      partyLedgerId: line.partyLedgerId ?? undefined,
     }));
 
     const reversalEntry = await JournalService.postEntry(
@@ -304,6 +402,12 @@ export class JournalService {
               account: {
                 select: { id: true, code: true, name: true, category: true },
               },
+              party: {
+                select: { id: true, name: true, partyType: true },
+              },
+              partyLedger: {
+                select: { id: true, name: true, code: true, ledgerType: true },
+              },
             },
           },
           createdBy: {
@@ -349,6 +453,12 @@ export class JournalService {
         lines: {
           include: {
             account: true,
+            party: {
+              select: { id: true, name: true, partyType: true },
+            },
+            partyLedger: {
+              select: { id: true, name: true, code: true, ledgerType: true },
+            },
           },
         },
         createdBy: {
@@ -476,7 +586,21 @@ export class JournalService {
         },
       });
 
-      // 6. Delete old lines and insert new lines
+      // 6. Resolve party attribution & replace lines
+      const reqPartyIds = Array.from(
+        new Set(input.lines.map((l) => l.partyId).filter((id): id is string => Boolean(id)))
+      );
+      const parties = reqPartyIds.length
+        ? await tx.party.findMany({
+            where: { id: { in: reqPartyIds }, companyId: input.companyId },
+            include: { ledgers: true },
+          })
+        : [];
+      const partyById = new Map(parties.map((p) => [p.id, p]));
+      for (const pid of reqPartyIds) {
+        if (!partyById.has(pid)) throw new NotFoundError('Party', pid);
+      }
+
       await tx.journalLine.deleteMany({
         where: { journalEntryId: original.id },
       });
@@ -487,18 +611,39 @@ export class JournalService {
           description: input.description ?? original.description,
           transactionDate: input.transactionDate ?? original.transactionDate,
           lines: {
-            create: input.lines.map((l) => ({
-              accountId: accountMap.get(l.accountCode)!,
-              debit: BHDDecimal.roundBHD(l.debit).toNumber(),
-              credit: BHDDecimal.roundBHD(l.credit).toNumber(),
-              description: l.description,
-            })),
+            create: input.lines.map((l) => {
+              let partyId = l.partyId || null;
+              let partyLedgerId = l.partyLedgerId || null;
+              if (partyId && !partyLedgerId) {
+                const p = partyById.get(partyId);
+                if (l.accountCode === '1200') {
+                  partyLedgerId = p?.ledgers.find((pl) => pl.ledgerType === 'CUSTOMER')?.id ?? null;
+                } else if (l.accountCode === '2010') {
+                  partyLedgerId = p?.ledgers.find((pl) => pl.ledgerType === 'SUPPLIER')?.id ?? null;
+                }
+              }
+              if (original.referenceType === 'MANUAL' && (l.accountCode === '1200' || l.accountCode === '2010') && !partyLedgerId) {
+                throw new BadRequestError(
+                  `Manual journal entries affecting control account ${l.accountCode} must specify a valid Party with the matching Customer/Supplier sub-ledger.`
+                );
+              }
+              return {
+                accountId: accountMap.get(l.accountCode)!,
+                partyId,
+                partyLedgerId,
+                debit: BHDDecimal.roundBHD(l.debit).toNumber(),
+                credit: BHDDecimal.roundBHD(l.credit).toNumber(),
+                description: l.description,
+              };
+            }),
           },
         },
         include: {
           lines: {
             include: {
               account: true,
+              party: { select: { id: true, name: true, partyType: true } },
+              partyLedger: { select: { id: true, code: true, name: true, ledgerType: true } },
             },
           },
           createdBy: {
@@ -643,6 +788,12 @@ export class JournalService {
       rawPrisma.journalLine.findMany({
         where: whereClause,
         include: {
+          party: {
+            select: { id: true, name: true, partyType: true },
+          },
+          partyLedger: {
+            select: { id: true, name: true, code: true, ledgerType: true },
+          },
           journalEntry: {
             select: {
               id: true,
@@ -686,5 +837,281 @@ export class JournalService {
       },
       lines,
     };
+  }
+
+  /**
+   * Atomically posts a manual journal entry and optionally creates a linked
+   * operational Expense, non-stock PurchaseBill, or service Invoice without
+   * double-posting to the General Ledger.
+   */
+  static async postManualEntry(input: PostManualJournalWithLinkInput) {
+    return rawPrisma.$transaction(async (tx) => {
+      const txDate = input.transactionDate ?? new Date();
+      const entry = await JournalService.postEntry(
+        {
+          companyId: input.companyId,
+          userId: input.userId,
+          description: input.description,
+          referenceType: 'MANUAL',
+          transactionDate: txDate,
+          lines: input.lines,
+        },
+        tx
+      );
+
+      if (!input.linkOperational) {
+        return { entry, linkedRecord: null };
+      }
+
+      const link = input.linkOperational;
+      const dueDate = link.dueDate ? new Date(link.dueDate) : new Date(txDate.getTime() + 30 * 86_400_000);
+      const totalDebit = input.lines.reduce((s, l) => s.add(BHDDecimal.roundBHD(l.debit)), new Decimal(0));
+      const totalCredit = input.lines.reduce((s, l) => s.add(BHDDecimal.roundBHD(l.credit)), new Decimal(0));
+      const inputVatDebit = input.lines
+        .filter((l) => l.accountCode === '2110')
+        .reduce((s, l) => s.add(BHDDecimal.roundBHD(l.debit)), new Decimal(0));
+      const outputVatCredit = input.lines
+        .filter((l) => l.accountCode === '2100')
+        .reduce((s, l) => s.add(BHDDecimal.roundBHD(l.credit)), new Decimal(0));
+
+      // Derive payment/funding status from credit lines (or debit lines for Invoice)
+      const creditCodes = new Set(input.lines.filter((l) => Number(l.credit) > 0).map((l) => l.accountCode));
+      const debitCodes = new Set(input.lines.filter((l) => Number(l.debit) > 0).map((l) => l.accountCode));
+
+      if (link.kind === 'EXPENSE') {
+        let categoryId = link.categoryId ?? null;
+        if (categoryId) {
+          const cat = await tx.expenseCategory.findFirst({ where: { id: categoryId, companyId: input.companyId } });
+          if (!cat) throw new NotFoundError('ExpenseCategory', categoryId);
+        } else {
+          const firstCat = await tx.expenseCategory.findFirst({
+            where: { companyId: input.companyId },
+            orderBy: { name: 'asc' },
+          });
+          if (!firstCat) throw new BadRequestError('No active Expense Category found to link this expense.');
+          categoryId = firstCat.id;
+        }
+
+        const taxAmount = BHDDecimal.roundBHD(inputVatDebit);
+        const netAmount = BHDDecimal.roundBHD(totalDebit.sub(taxAmount));
+        const total = BHDDecimal.roundBHD(totalDebit);
+        if (netAmount.lte(0)) {
+          throw new BadRequestError('Expense net amount derived from debits must be greater than zero.');
+        }
+
+        const partyIdFromLine = input.lines.find((l) => l.partyId)?.partyId ?? null;
+        const resolvedPartyId = link.partyId ?? partyIdFromLine;
+        if (resolvedPartyId) {
+          const party = await tx.party.findFirst({ where: { id: resolvedPartyId, companyId: input.companyId } });
+          if (!party) throw new NotFoundError('Party', resolvedPartyId);
+        }
+
+        const isCash = creditCodes.has('1010');
+        const isBank = creditCodes.has('1020');
+        const isEmp = creditCodes.has('2030');
+        const isSh = creditCodes.has('2040');
+        const isCap = creditCodes.has('3010');
+        const isSettled = isCash || isBank || isEmp || isSh || isCap;
+
+        const fundingSource = isCash
+          ? 'CASH'
+          : isBank
+            ? 'BANK'
+            : isEmp
+              ? 'EMPLOYEE_REIMBURSABLE'
+              : isSh
+                ? 'SHAREHOLDER_LOAN'
+                : isCap
+                  ? 'OWNER_CAPITAL'
+                  : 'CREDIT';
+        const paymentMethod = isCash ? 'PETTY_CASH' : fundingSource;
+
+        const expense = await tx.expense.create({
+          data: {
+            companyId: input.companyId,
+            categoryId,
+            partyId: resolvedPartyId,
+            journalEntryId: entry.id,
+            amount: netAmount.toNumber(),
+            taxAmount: taxAmount.toNumber(),
+            total: total.toNumber(),
+            paidAmount: isSettled ? total.toNumber() : 0,
+            balanceDue: isSettled ? 0 : total.toNumber(),
+            status: isSettled ? 'PAID' : 'PENDING',
+            paymentMethod,
+            fundingSource: fundingSource as any,
+            reimbursementStatus: isEmp || isSh ? 'PENDING' : null,
+            expenseDate: txDate,
+            dueDate: isSettled ? null : dueDate,
+            description: input.description,
+          },
+        });
+        return { entry, linkedRecord: { kind: 'EXPENSE', id: expense.id } };
+      }
+
+      if (link.kind === 'PURCHASE_BILL') {
+        let supplierId = link.supplierId ?? null;
+        let partyId = link.partyId ?? input.lines.find((l) => l.accountCode === '2010' && l.partyId)?.partyId ?? null;
+
+        if (supplierId) {
+          const sup = await tx.supplier.findFirst({ where: { id: supplierId, companyId: input.companyId } });
+          if (!sup) throw new NotFoundError('Supplier', supplierId);
+          const pCtx = await PartiesService.ensurePartyForSupplierIdInTx(tx, input.companyId, supplierId);
+          partyId = pCtx.partyId;
+        } else if (partyId) {
+          const party = await tx.party.findFirst({ where: { id: partyId, companyId: input.companyId } });
+          if (!party) throw new NotFoundError('Party', partyId);
+          let sup = await tx.supplier.findFirst({ where: { companyId: input.companyId, partyId } });
+          if (!sup) {
+            sup = await tx.supplier.create({
+              data: { companyId: input.companyId, partyId, name: party.name, phone: party.phone, email: party.email },
+            });
+          }
+          await PartiesService.ensurePartyForSupplierIdInTx(tx, input.companyId, sup.id);
+          supplierId = sup.id;
+        } else {
+          throw new BadRequestError('A Supplier or Party is required to create a linked Purchase Bill.');
+        }
+
+        const taxAmount = BHDDecimal.roundBHD(inputVatDebit);
+        const subtotal = BHDDecimal.roundBHD(totalDebit.sub(taxAmount));
+        const totalAmount = BHDDecimal.roundBHD(totalDebit);
+        if (subtotal.lte(0)) {
+          throw new BadRequestError('Purchase Bill subtotal derived from debits must be greater than zero.');
+        }
+
+        const year = txDate.getFullYear();
+        const seq = await tx.documentSequence.upsert({
+          where: { companyId_docType_year: { companyId: input.companyId, docType: 'PURCHASE_BILL', year } },
+          update: { currentValue: { increment: 1 } },
+          create: { companyId: input.companyId, docType: 'PURCHASE_BILL', year, currentValue: 1 },
+        });
+        const billNumber = `BILL-${year}-${seq.currentValue.toString().padStart(4, '0')}`;
+
+        const isCash = creditCodes.has('1010');
+        const isBank = creditCodes.has('1020');
+        const isEmp = creditCodes.has('2030');
+        const isSh = creditCodes.has('2040');
+        const isCap = creditCodes.has('3010');
+        const isSettled = isCash || isBank || isEmp || isSh || isCap;
+        const fundingSource = isCash
+          ? 'CASH'
+          : isBank
+            ? 'BANK'
+            : isEmp
+              ? 'EMPLOYEE_REIMBURSABLE'
+              : isSh
+                ? 'SHAREHOLDER_LOAN'
+                : isCap
+                  ? 'OWNER_CAPITAL'
+                  : 'CREDIT';
+        const paymentSource = isCash ? 'CASH' : isSettled ? 'BANK' : 'CREDIT';
+        const taxRate = taxAmount.gt(0) ? Number(taxAmount.div(subtotal).toFixed(4)) : 0;
+
+        const bill = await tx.purchaseBill.create({
+          data: {
+            companyId: input.companyId,
+            billNumber,
+            supplierId,
+            partyId,
+            billDate: txDate,
+            dueDate,
+            subtotal: subtotal.toNumber(),
+            taxAmount: taxAmount.toNumber(),
+            totalAmount: totalAmount.toNumber(),
+            paidAmount: isSettled ? totalAmount.toNumber() : 0,
+            status: isSettled ? 'PAID' : 'PENDING',
+            paymentSource: paymentSource as any,
+            fundingSource: fundingSource as any,
+            reimbursementStatus: isEmp || isSh ? 'PENDING' : null,
+            journalEntryId: entry.id,
+            createdById: input.userId,
+            notes: `Linked to Manual Journal ${entry.entryNumber}`,
+            items: {
+              create: [
+                {
+                  description: input.description,
+                  quantity: 1,
+                  unitCost: subtotal.toNumber(),
+                  taxRate,
+                  taxAmount: taxAmount.toNumber(),
+                  lineTotal: totalAmount.toNumber(),
+                },
+              ],
+            },
+          },
+        });
+        return { entry, linkedRecord: { kind: 'PURCHASE_BILL', id: bill.id, number: bill.billNumber } };
+      }
+
+      // INVOICE
+      let customerId = link.customerId ?? null;
+      const partyId = link.partyId ?? input.lines.find((l) => l.accountCode === '1200' && l.partyId)?.partyId ?? null;
+      if (customerId) {
+        const cust = await tx.customer.findFirst({ where: { id: customerId, companyId: input.companyId } });
+        if (!cust) throw new NotFoundError('Customer', customerId);
+      } else if (partyId) {
+        const party = await tx.party.findFirst({ where: { id: partyId, companyId: input.companyId } });
+        if (!party) throw new NotFoundError('Party', partyId);
+        let cust = await tx.customer.findFirst({ where: { companyId: input.companyId, partyId } });
+        if (!cust) {
+          cust = await tx.customer.create({
+            data: { companyId: input.companyId, partyId, name: party.name, phone: party.phone, email: party.email },
+          });
+        }
+        await PartiesService.ensurePartyForCustomerIdInTx(tx, input.companyId, cust.id);
+        customerId = cust.id;
+      } else {
+        const walkIn = await PartiesService.ensureWalkInCustomerInTx(tx, input.companyId);
+        customerId = walkIn.customerId;
+      }
+
+      const taxTotal = BHDDecimal.roundBHD(outputVatCredit);
+      const subtotal = BHDDecimal.roundBHD(totalCredit.sub(taxTotal));
+      const total = BHDDecimal.roundBHD(totalCredit);
+      if (subtotal.lte(0)) {
+        throw new BadRequestError('Invoice subtotal derived from credits must be greater than zero.');
+      }
+
+      const year = txDate.getFullYear();
+      const seq = await tx.documentSequence.upsert({
+        where: { companyId_docType_year: { companyId: input.companyId, docType: 'INVOICE', year } },
+        update: { currentValue: { increment: 1 } },
+        create: { companyId: input.companyId, docType: 'INVOICE', year, currentValue: 1 },
+      });
+      const invoiceNumber = `INV-${year}-${seq.currentValue.toString().padStart(4, '0')}`;
+      const isImmediateCashOrBank = (debitCodes.has('1010') || debitCodes.has('1020')) && !debitCodes.has('1200');
+      const taxRate = taxTotal.gt(0) ? Number(taxTotal.div(subtotal).toFixed(4)) : 0;
+
+      const invoice = await tx.invoice.create({
+        data: {
+          companyId: input.companyId,
+          customerId,
+          invoiceNumber,
+          invoiceType: 'SALES',
+          issueDate: txDate,
+          dueDate,
+          subtotal: subtotal.toNumber(),
+          taxTotal: taxTotal.toNumber(),
+          total: total.toNumber(),
+          amountPaid: isImmediateCashOrBank ? total.toNumber() : 0,
+          status: isImmediateCashOrBank ? 'PAID' : 'ISSUED',
+          notes: `Linked to Manual Journal ${entry.entryNumber}`,
+          lines: {
+            create: [
+              {
+                description: input.description,
+                quantity: 1,
+                unitPrice: subtotal.toNumber(),
+                taxRate,
+                taxAmount: taxTotal.toNumber(),
+                lineTotal: total.toNumber(),
+              },
+            ],
+          },
+        },
+      });
+      return { entry, linkedRecord: { kind: 'INVOICE', id: invoice.id, number: invoice.invoiceNumber } };
+    });
   }
 }

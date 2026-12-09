@@ -1,10 +1,21 @@
 import Decimal from 'decimal.js';
-import { Prisma } from '@prisma/client';
+import { DisbursementSource, Prisma } from '@prisma/client';
 import { rawPrisma } from '../../core/database/prisma.client.js';
 import { BadRequestError, NotFoundError } from '../../core/errors/app.error.js';
 import { BHDDecimal } from '../../core/math/decimal.util.js';
+import {
+  normalizeDisbursementSource,
+  resolveCreditAccountForSource,
+  validateAndEnsureFundingInTx,
+} from '../../core/accounting/funding.util.js';
+import { assertTenantOwned } from '../../core/security/security.middleware.js';
 import { JournalService } from '../accounting/journal.service.js';
-import { CreatePurchaseBillInput, RecordBillPaymentInput } from './purchases.schemas.js';
+import { PartiesService } from '../parties/parties.service.js';
+import {
+  CreatePurchaseBillInput,
+  RecordBillPaymentInput,
+  UpdatePurchaseBillInput,
+} from './purchases.schemas.js';
 
 export class PurchasesService {
   /**
@@ -58,13 +69,70 @@ export class PurchasesService {
   ) {
     const updateStock = options.updateStock ?? true;
 
-    // 1. Verify Supplier exists
-    const supplier = await tx.supplier.findFirst({
-      where: { id: input.supplierId, companyId },
-    });
+    // 1. Resolve or auto-create Supplier + Party + SupplierProfile + AP PartyLedger
+    let supplier: { id: string; name: string; partyId: string | null } | null = null;
+    if (input.newSupplier) {
+      const existingParty = await tx.party.findFirst({
+        where: { companyId, name: { equals: input.newSupplier.name.trim(), mode: 'insensitive' } },
+      });
+      const party = existingParty ?? (await tx.party.create({
+        data: {
+          companyId,
+          name: input.newSupplier.name.trim(),
+          partyType: 'COMPANY',
+          phone: input.newSupplier.phone?.trim() || null,
+          email: input.newSupplier.email?.trim() || null,
+          vatNumber: input.newSupplier.vatNumber?.trim() || null,
+          isActive: true,
+        },
+      }));
+      await PartiesService.syncRolesAndLedgersInTx(tx, companyId, party.id, {
+        ensureSupplier: true,
+      });
+      const linkedSup = await tx.supplier.findFirst({
+        where: { companyId, partyId: party.id },
+      });
+      if (!linkedSup) {
+        throw new BadRequestError('Failed to provision Supplier profile for new supplier.');
+      }
+      supplier = linkedSup;
+      await tx.auditLog.create({
+        data: {
+          companyId,
+          userId,
+          action: 'SUPPLIER_AUTO_CREATED',
+          entityType: 'Party',
+          entityId: party.id,
+          newState: { name: party.name, supplierId: linkedSup.id },
+        },
+      });
+    } else if (input.partyId) {
+      const party = await assertTenantOwned(
+        tx.party.findFirst({ where: { id: input.partyId, companyId } }),
+        'Party',
+        input.partyId
+      );
+      await PartiesService.syncRolesAndLedgersInTx(tx, companyId, party.id, {
+        ensureSupplier: true,
+      });
+      const linkedSup = await tx.supplier.findFirst({
+        where: { companyId, partyId: party.id },
+      });
+      if (!linkedSup) {
+        throw new NotFoundError('Supplier', input.partyId);
+      }
+      supplier = linkedSup;
+    } else if (input.supplierId) {
+      supplier = await tx.supplier.findFirst({
+        where: { id: input.supplierId, companyId },
+      });
+      if (!supplier) {
+        throw new NotFoundError('Supplier', input.supplierId);
+      }
+    }
 
     if (!supplier) {
-      throw new NotFoundError('Supplier', input.supplierId);
+      throw new BadRequestError('A valid Supplier or Party is required for Purchase Bills.');
     }
 
     // 2. Resolve expense account code (fail explicitly if foreign or nonexistent account ID supplied)
@@ -127,9 +195,27 @@ export class PurchasesService {
       ? new Date(input.dueDate)
       : new Date(billDate.getTime() + 30 * 24 * 60 * 60 * 1000); // Default 30-day term
 
-    const isPaidUpfront = input.paymentSource === 'CASH' || input.paymentSource === 'BANK';
+    const effectiveFunding = input.fundingSource
+      ? normalizeDisbursementSource(input.fundingSource)
+      : normalizeDisbursementSource(input.paymentSource);
+    const fundingCheck = await validateAndEnsureFundingInTx(
+      tx,
+      companyId,
+      effectiveFunding,
+      input.fundedByUserId,
+      input.fundedByLabel,
+      input.fundedByPartyId
+    );
+
+    const isPaidUpfront = effectiveFunding !== DisbursementSource.CREDIT;
     const initialStatus = isPaidUpfront ? 'PAID' : 'PENDING';
     const paidAmount = isPaidUpfront ? totalAmountDec.toNumber() : 0;
+    const legacyPaymentSource =
+      effectiveFunding === DisbursementSource.CASH
+        ? 'CASH'
+        : effectiveFunding === DisbursementSource.BANK_TRANSFER
+          ? 'BANK'
+          : 'CREDIT';
 
     const billNumber = await PurchasesService.getNextBillNumber(companyId, tx);
 
@@ -152,18 +238,27 @@ export class PurchasesService {
       });
     }
 
-    let creditAccountCode = '2010'; // Accounts Payable
-    if (input.paymentSource === 'CASH') {
-      creditAccountCode = '1010'; // Cash on Hand
-    } else if (input.paymentSource === 'BANK') {
-      creditAccountCode = '1020'; // Bank Account
-    }
+    const creditAccountCode = resolveCreditAccountForSource(effectiveFunding, {
+      creditAccount: '2010',
+    });
+
+    const partyCtx = await PartiesService.ensurePartyForSupplierIdInTx(tx, companyId, supplier.id);
 
     journalLines.push({
       accountCode: creditAccountCode,
       debit: new Decimal(0),
       credit: totalAmountDec,
-      description: `Settlement for ${billNumber} to ${supplier.name}`,
+      description:
+        creditAccountCode === '2010'
+          ? `Payable for ${billNumber} to ${supplier.name}`
+          : fundingCheck.isReimbursable
+            ? `Funded by ${fundingCheck.resolvedLabel ?? 'Staff/Shareholder'} for ${billNumber}`
+            : effectiveFunding === DisbursementSource.OWNER_CAPITAL
+              ? `Owner capital contribution for ${billNumber}`
+              : `Settlement for ${billNumber} to ${supplier.name}`,
+      ...(creditAccountCode === '2010'
+        ? { partyId: partyCtx.partyId, partyLedgerId: partyCtx.partyLedgerId }
+        : {}),
     });
 
     // Post Journal Entry
@@ -185,6 +280,7 @@ export class PurchasesService {
         companyId,
         billNumber,
         supplierId: supplier.id,
+        partyId: partyCtx.partyId,
         billDate,
         dueDate,
         subtotal: subtotalDec.toNumber(),
@@ -192,7 +288,13 @@ export class PurchasesService {
         totalAmount: totalAmountDec.toNumber(),
         paidAmount,
         status: initialStatus,
-        paymentSource: input.paymentSource,
+        paymentSource: legacyPaymentSource,
+        fundingSource: effectiveFunding,
+        fundedByUserId: fundingCheck.resolvedUserId,
+        fundedByPartyId: fundingCheck.resolvedPartyId,
+        fundedByLabel: fundingCheck.resolvedLabel,
+        reimbursementStatus: fundingCheck.isReimbursable ? 'PENDING' : null,
+        reimbursedAmount: 0,
         expenseAccountId: input.expenseAccountId,
         journalEntryId: journalEntry.id,
         createdById: userId,
@@ -318,12 +420,16 @@ export class PurchasesService {
       const isFullyPaid = newPaidDec.add(currentCreditedDec).gte(totalAmountDec);
       const newStatus = isFullyPaid ? 'PAID' : 'PENDING';
 
+      const partyCtx = await PartiesService.ensurePartyForSupplierIdInTx(tx, companyId, bill.supplierId);
+
       const paymentLines: any[] = [
         {
           accountCode: '2010', // Accounts Payable
           debit: paymentDec,
           credit: new Decimal(0),
           description: `Payment for ${bill.billNumber}`,
+          partyId: partyCtx.partyId,
+          partyLedgerId: partyCtx.partyLedgerId,
         },
       ];
 
@@ -349,30 +455,73 @@ export class PurchasesService {
           }
         );
       } else {
-        const creditAccountCode = input.paymentSource === 'CASH' ? '1010' : '1020';
+        const normalized = normalizeDisbursementSource(input.paymentSource);
+        const fundingCheck = await validateAndEnsureFundingInTx(
+          tx,
+          companyId,
+          normalized,
+          input.fundedByUserId,
+          input.fundedByLabel,
+          input.fundedByPartyId
+        );
         paymentLines.push({
-          accountCode: creditAccountCode,
+          accountCode: fundingCheck.creditAccountCode,
           debit: new Decimal(0),
           credit: paymentDec,
-          description: `Disbursement from ${input.paymentSource}`,
+          description: fundingCheck.isReimbursable
+            ? `Paid by ${fundingCheck.resolvedLabel ?? 'Staff/Shareholder'} for ${bill.billNumber}`
+            : `Disbursement from ${input.paymentSource}`,
         });
       }
+
+      const nextFundingSource =
+        input.paymentSource === 'SPLIT'
+          ? DisbursementSource.BANK_TRANSFER
+          : normalizeDisbursementSource(input.paymentSource);
+      const nextFundingInfo =
+        input.paymentSource === 'SPLIT'
+          ? {
+              isReimbursable: false,
+              resolvedUserId: null as string | null,
+              resolvedPartyId: null as string | null,
+              resolvedLabel: null as string | null,
+            }
+          : await validateAndEnsureFundingInTx(
+              tx,
+              companyId,
+              nextFundingSource,
+              input.fundedByUserId,
+              input.fundedByLabel,
+              input.fundedByPartyId
+            );
 
       // Double-entry payment posting:
       // Debit: Accounts Payable (2010) - decreases liability
       // Credit: Cash (1010) or Bank (1020) - decreases asset
-      await JournalService.postEntry(
+      const paymentDate = input.paymentDate ? new Date(input.paymentDate) : new Date();
+      const paymentJe = await JournalService.postEntry(
         {
           companyId,
           userId,
           description: `Bill Payment ${bill.billNumber} - ${bill.supplier.name}`,
           referenceType: 'PURCHASE',
           referenceId: bill.id,
-          transactionDate: input.paymentDate ? new Date(input.paymentDate) : new Date(),
+          transactionDate: paymentDate,
           lines: paymentLines,
         },
         tx
       );
+
+      await tx.paymentAllocation.create({
+        data: {
+          companyId,
+          purchaseBillId: bill.id,
+          journalEntryId: paymentJe.id,
+          amount: paymentDec.toNumber(),
+          allocationDate: paymentDate,
+          notes: `Bill payment (${bill.billNumber})`,
+        },
+      });
 
       // Update bill
       const updated = await tx.purchaseBill.update({
@@ -380,6 +529,15 @@ export class PurchasesService {
         data: {
           paidAmount: newPaidDec.toNumber(),
           status: newStatus,
+          fundingSource: nextFundingSource,
+          ...(nextFundingInfo.isReimbursable
+            ? {
+                fundedByUserId: nextFundingInfo.resolvedUserId,
+                fundedByPartyId: nextFundingInfo.resolvedPartyId,
+                fundedByLabel: nextFundingInfo.resolvedLabel,
+                reimbursementStatus: 'PENDING',
+              }
+            : {}),
         },
         include: {
           supplier: true,
@@ -492,5 +650,456 @@ export class PurchasesService {
     }
 
     return bill;
+  }
+
+  /**
+   * Edit an unpaid/pending Purchase Bill's details and line items, atomically re-balancing its JournalEntry.
+   */
+  static async updateBill(
+    companyId: string,
+    userId: string,
+    billId: string,
+    input: UpdatePurchaseBillInput
+  ) {
+    return rawPrisma.$transaction(async (tx) => {
+      const existing = await tx.purchaseBill.findFirst({
+        where: { id: billId, companyId },
+        include: {
+          supplier: true,
+          items: true,
+          journalEntry: {
+            include: { lines: { include: { account: true } } },
+          },
+        },
+      });
+
+      if (!existing) {
+        throw new NotFoundError('Purchase Bill', billId);
+      }
+      if (existing.status === 'CANCELLED') {
+        throw new BadRequestError(`Cannot edit cancelled bill ${existing.billNumber}.`);
+      }
+      if (new Decimal(existing.paidAmount.toString()).gt(0) || existing.status === 'PAID') {
+        throw new BadRequestError(
+          `Bill ${existing.billNumber} has payments recorded. Revert payment to Unpaid before editing.`
+        );
+      }
+
+      const targetSupplierId = input.supplierId ?? existing.supplierId;
+      if (input.supplierId && input.supplierId !== existing.supplierId) {
+        await assertTenantOwned(
+          tx.supplier.findFirst({ where: { id: input.supplierId, companyId } }),
+          'Supplier',
+          input.supplierId
+        );
+      }
+
+      let expenseAccountCode = '5010';
+      if (input.expenseAccountId) {
+        const acc = await assertTenantOwned(
+          tx.account.findFirst({ where: { id: input.expenseAccountId, companyId } }),
+          'Expense Account',
+          input.expenseAccountId
+        );
+        expenseAccountCode = acc.code;
+      } else if (existing.journalEntry?.lines.some((l) => l.account.code === '1300')) {
+        expenseAccountCode = '1300';
+      } else if (existing.expenseAccountId) {
+        const prevAcc = await tx.account.findFirst({
+          where: { id: existing.expenseAccountId, companyId },
+        });
+        if (prevAcc) expenseAccountCode = prevAcc.code;
+      }
+
+      const itemsSource =
+        input.items ??
+        existing.items.map((it) => ({
+          productId: it.productId ?? undefined,
+          description: it.description,
+          quantity: Number(it.quantity),
+          unitCost: Number(it.unitCost),
+          taxRate: Number(it.taxRate),
+        }));
+
+      let subtotalDec = new Decimal(0);
+      let taxTotalDec = new Decimal(0);
+
+      const calculatedItems = [];
+      for (const item of itemsSource) {
+        if (item.productId) {
+          await assertTenantOwned(
+            tx.product.findFirst({ where: { id: item.productId, companyId } }),
+            'Product',
+            item.productId
+          );
+        }
+        const qty = new Decimal(item.quantity);
+        const unitCost = new Decimal(item.unitCost);
+        const lineSub = BHDDecimal.roundBHD(qty.mul(unitCost));
+        const lineTax = BHDDecimal.roundBHD(lineSub.mul(item.taxRate ?? 0.1));
+        const lineTotal = lineSub.add(lineTax);
+
+        subtotalDec = subtotalDec.add(lineSub);
+        taxTotalDec = taxTotalDec.add(lineTax);
+
+        calculatedItems.push({
+          productId: item.productId ?? null,
+          description: item.description,
+          quantity: qty.toNumber(),
+          unitCost: unitCost.toNumber(),
+          taxRate: item.taxRate ?? 0.1,
+          taxAmount: lineTax.toNumber(),
+          lineTotal: lineTotal.toNumber(),
+        });
+      }
+
+      const totalAmountDec = BHDDecimal.roundBHD(subtotalDec.add(taxTotalDec));
+
+      if (existing.journalEntryId && existing.journalEntry?.status === 'POSTED') {
+        const partyCtx = await PartiesService.ensurePartyForSupplierIdInTx(tx, companyId, targetSupplierId);
+        const newLines = [
+          {
+            accountCode: expenseAccountCode,
+            debit: subtotalDec,
+            credit: new Decimal(0),
+            description: `Bill ${existing.billNumber} items`,
+          },
+          ...(taxTotalDec.gt(0)
+            ? [
+                {
+                  accountCode: '2110',
+                  debit: taxTotalDec,
+                  credit: new Decimal(0),
+                  description: `VAT 10% recoverable for ${existing.billNumber}`,
+                },
+              ]
+            : []),
+          {
+            accountCode: '2010',
+            debit: new Decimal(0),
+            credit: totalAmountDec,
+            description: `Accounts Payable for ${existing.billNumber}`,
+            partyId: partyCtx.partyId,
+            partyLedgerId: partyCtx.partyLedgerId,
+          },
+        ];
+
+        const codes = [...new Set(newLines.map((l) => l.accountCode))];
+        const accounts = await tx.account.findMany({
+          where: { companyId, code: { in: codes } },
+        });
+        const accountMap = new Map(accounts.map((a) => [a.code, a.id]));
+        for (const code of codes) {
+          if (!accountMap.has(code)) {
+            throw new BadRequestError(`Required account code ${code} not found.`);
+          }
+        }
+
+        const totalDr = newLines.reduce((s, l) => s.add(l.debit), new Decimal(0));
+        const totalCr = newLines.reduce((s, l) => s.add(l.credit), new Decimal(0));
+        BHDDecimal.assertBalanced(totalDr, totalCr);
+
+        await tx.journalLine.deleteMany({
+          where: { journalEntryId: existing.journalEntryId },
+        });
+        await tx.journalEntry.update({
+          where: { id: existing.journalEntryId },
+          data: {
+            lines: {
+              create: newLines.map((l: any) => ({
+                accountId: accountMap.get(l.accountCode)!,
+                debit: BHDDecimal.roundBHD(l.debit).toNumber(),
+                credit: BHDDecimal.roundBHD(l.credit).toNumber(),
+                description: l.description,
+                partyId: l.partyId ?? null,
+                partyLedgerId: l.partyLedgerId ?? null,
+              })),
+            },
+          },
+        });
+      }
+
+      await tx.purchaseBillItem.deleteMany({ where: { purchaseBillId: billId } });
+
+      const updated = await tx.purchaseBill.update({
+        where: { id: billId },
+        data: {
+          supplierId: targetSupplierId,
+          billDate: input.billDate ? new Date(input.billDate) : existing.billDate,
+          dueDate: input.dueDate ? new Date(input.dueDate) : existing.dueDate,
+          expenseAccountId:
+            input.expenseAccountId !== undefined
+              ? input.expenseAccountId
+              : existing.expenseAccountId,
+          notes: input.notes !== undefined ? input.notes : existing.notes,
+          subtotal: subtotalDec.toNumber(),
+          taxAmount: taxTotalDec.toNumber(),
+          totalAmount: totalAmountDec.toNumber(),
+          paymentSource: 'CREDIT',
+          items: { create: calculatedItems },
+        },
+        include: {
+          supplier: true,
+          items: true,
+          journalEntry: true,
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          companyId,
+          userId,
+          action: 'PURCHASE_BILL_UPDATED',
+          entityType: 'PurchaseBill',
+          entityId: billId,
+          previousState: {
+            billNumber: existing.billNumber,
+            totalAmount: Number(existing.totalAmount),
+          },
+          newState: {
+            billNumber: updated.billNumber,
+            totalAmount: Number(updated.totalAmount),
+          },
+        },
+      });
+
+      return updated;
+    });
+  }
+
+  /**
+   * Revert all Cash/Bank payments on a Purchase Bill back to Unpaid (PENDING) and post a compensating reversal.
+   */
+  static async revertPayment(
+    companyId: string,
+    userId: string,
+    billId: string,
+    reason?: string
+  ) {
+    return rawPrisma.$transaction(async (tx) => {
+      const bill = await tx.purchaseBill.findFirst({
+        where: { id: billId, companyId },
+        include: { supplier: true },
+      });
+
+      if (!bill) {
+        throw new NotFoundError('Purchase Bill', billId);
+      }
+      if (bill.status === 'CANCELLED') {
+        throw new BadRequestError(`Cannot revert payment on cancelled bill ${bill.billNumber}.`);
+      }
+
+      const paidDec = BHDDecimal.roundBHD(new Decimal(bill.paidAmount.toString()));
+      if (paidDec.lte(0)) {
+        throw new BadRequestError(`Bill ${bill.billNumber} has no payments to revert.`);
+      }
+      if (
+        bill.reimbursementStatus === 'PAID' ||
+        bill.reimbursementStatus === 'PARTIALLY_PAID' ||
+        new Decimal(bill.reimbursedAmount?.toString() ?? '0').gt(0)
+      ) {
+        throw new BadRequestError(
+          `Cannot revert payment on ${bill.billNumber} because the employee/shareholder reimbursement has already been settled. Reverse the reimbursement first.`
+        );
+      }
+
+      const partyCtx = await PartiesService.ensurePartyForSupplierIdInTx(tx, companyId, bill.supplierId);
+      const restoreAccountCode = resolveCreditAccountForSource(
+        bill.fundingSource ?? bill.paymentSource,
+        { creditAccount: '1020' }
+      );
+      if (['2030', '2040', '3010'].includes(restoreAccountCode)) {
+        await validateAndEnsureFundingInTx(tx, companyId, bill.fundingSource);
+      }
+      const reversalJe = await JournalService.postEntry(
+        {
+          companyId,
+          userId,
+          description: `Revert payment on ${bill.billNumber} - ${bill.supplier.name}${reason ? ` (${reason})` : ''}`,
+          referenceType: 'REVERSAL',
+          referenceId: bill.id,
+          lines: [
+            {
+              accountCode: restoreAccountCode,
+              debit: paidDec,
+              credit: new Decimal(0),
+              description: `Restore ${bill.fundingSource ?? bill.paymentSource} from reverted ${bill.billNumber}`,
+            },
+            {
+              accountCode: '2010',
+              debit: new Decimal(0),
+              credit: paidDec,
+              description: `Restore Accounts Payable for ${bill.billNumber}`,
+              partyId: partyCtx.partyId,
+              partyLedgerId: partyCtx.partyLedgerId,
+            },
+          ],
+        },
+        tx
+      );
+
+      await tx.paymentAllocation.create({
+        data: {
+          companyId,
+          purchaseBillId: bill.id,
+          journalEntryId: reversalJe.id,
+          amount: paidDec.neg().toNumber(),
+          allocationDate: new Date(),
+          notes: `Bill payment reverted (${bill.billNumber})`,
+        },
+      });
+
+      const updated = await tx.purchaseBill.update({
+        where: { id: billId },
+        data: {
+          paidAmount: 0,
+          status: 'PENDING',
+          paymentSource: 'CREDIT',
+          fundingSource: DisbursementSource.CREDIT,
+          fundedByUserId: null,
+          fundedByLabel: null,
+          reimbursementStatus: null,
+          reimbursedAmount: 0,
+        },
+        include: {
+          supplier: true,
+          items: true,
+          journalEntry: true,
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          companyId,
+          userId,
+          action: 'PURCHASE_BILL_PAYMENT_REVERTED',
+          entityType: 'PurchaseBill',
+          entityId: billId,
+          previousState: {
+            billNumber: bill.billNumber,
+            paidAmount: paidDec.toNumber(),
+            status: bill.status,
+          },
+          newState: {
+            billNumber: bill.billNumber,
+            paidAmount: 0,
+            status: 'PENDING',
+            reversalEntryNumber: reversalJe.entryNumber,
+            reason: reason || 'Reverted to Unpaid',
+          },
+        },
+      });
+
+      return updated;
+    });
+  }
+
+  /**
+   * Cancel an unpaid Purchase Bill while preserving its sequential BILL-* number and reversing its JournalEntry.
+   */
+  static async cancelBill(
+    companyId: string,
+    userId: string,
+    billId: string,
+    reason?: string
+  ) {
+    return rawPrisma.$transaction(async (tx) => {
+      const bill = await tx.purchaseBill.findFirst({
+        where: { id: billId, companyId },
+        include: {
+          supplier: true,
+          journalEntry: {
+            include: { lines: { include: { account: true } } },
+          },
+        },
+      });
+
+      if (!bill) {
+        throw new NotFoundError('Purchase Bill', billId);
+      }
+      if (bill.status === 'CANCELLED') {
+        throw new BadRequestError(`Bill ${bill.billNumber} is already cancelled.`);
+      }
+      if (new Decimal(bill.paidAmount.toString()).gt(0) || bill.status === 'PAID') {
+        throw new BadRequestError(
+          `Bill ${bill.billNumber} has payments recorded. Revert payment to Unpaid before cancelling.`
+        );
+      }
+
+      let reversalEntryNumber: string | null = null;
+      if (bill.journalEntry && bill.journalEntry.status !== 'REVERSED') {
+        const partyCtx = await PartiesService.ensurePartyForSupplierIdInTx(tx, companyId, bill.supplierId);
+        const reversingLines = bill.journalEntry.lines.map((l) => ({
+          accountCode: l.account.code,
+          debit: new Decimal(l.credit.toString()),
+          credit: new Decimal(l.debit.toString()),
+          description: `Reversal (${bill.billNumber}): ${l.description ?? ''}`,
+          ...(l.account.code === '2010'
+            ? { partyId: l.partyId ?? partyCtx.partyId, partyLedgerId: l.partyLedgerId ?? partyCtx.partyLedgerId }
+            : {}),
+        }));
+
+        const revJe = await JournalService.postEntry(
+          {
+            companyId,
+            userId,
+            description: `REVERSAL of ${bill.journalEntry.entryNumber} (Cancelled ${bill.billNumber})`,
+            referenceType: 'REVERSAL',
+            referenceId: bill.journalEntry.id,
+            lines: reversingLines,
+          },
+          tx
+        );
+        reversalEntryNumber = revJe.entryNumber;
+
+        await tx.journalEntry.update({
+          where: { id: bill.journalEntry.id },
+          data: {
+            status: 'REVERSED',
+            reversedById: userId,
+            reversalPairId: revJe.id,
+          },
+        });
+      }
+
+      const cancelNote = reason?.trim()
+        ? `${bill.notes ? `${bill.notes}\n` : ''}[CANCELLED]: ${reason.trim()}`
+        : bill.notes;
+
+      const updated = await tx.purchaseBill.update({
+        where: { id: billId },
+        data: {
+          status: 'CANCELLED',
+          notes: cancelNote,
+        },
+        include: {
+          supplier: true,
+          items: true,
+          journalEntry: true,
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          companyId,
+          userId,
+          action: 'PURCHASE_BILL_CANCELLED',
+          entityType: 'PurchaseBill',
+          entityId: billId,
+          previousState: {
+            billNumber: bill.billNumber,
+            status: bill.status,
+          },
+          newState: {
+            billNumber: bill.billNumber,
+            status: 'CANCELLED',
+            reversalEntryNumber,
+            reason: reason || 'Cancelled from Purchases',
+          },
+        },
+      });
+
+      return updated;
+    });
   }
 }

@@ -21,6 +21,7 @@ export class SaleCreditRuleV1 implements ITransactionRule<SaleCreditEventPayload
         debit: total,
         credit: new Decimal(0),
         description: `Invoice ${ctx.referenceNumber} - Customer receivable`,
+        partyId: ctx.partyId,
       },
       // 2. Credit Sales Revenue
       {

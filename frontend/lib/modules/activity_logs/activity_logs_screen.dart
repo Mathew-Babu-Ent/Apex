@@ -36,20 +36,31 @@ class _ActivityLogsScreenState extends State<ActivityLogsScreen> {
   final List<String> _timeframes = ['All Time', 'Today', 'Yesterday', 'Last 7 Days', 'Last 30 Days'];
 
   String _formatActionName(String rawAction) {
+    if (rawAction == 'All Actions') return rawAction;
     final upper = rawAction.toUpperCase();
     if (upper.contains('TRANSACTION_ENGINE_SALES_CASH') || upper == 'SALE_CASH') return 'POS Cash Sale';
     if (upper.contains('TRANSACTION_ENGINE_SALES_BENEFIT') || upper == 'SALE_CARD') return 'POS BenefitPay Sale';
     if (upper.contains('TRANSACTION_ENGINE_SALES_SPLIT') || upper == 'SALE_SPLIT') return 'POS Split Sale';
+    if (upper == 'STOCK_MOVEMENT_DELETED') return 'Stock Movement Deleted & Reversed';
+    if (upper == 'STOCK_MOVEMENT_UPDATED') return 'Stock Movement Edited';
+    if (upper.contains('STOCK_INTAKE') || upper.contains('PURCHASE_RECEIPT')) return 'Stock Intake Recorded';
+    if (upper.contains('STOCK_ADJUSTMENT')) return 'Stock Adjustment Logged';
+    if (upper.contains('STOCK_DAMAGE')) return 'Damage / Waste Logged';
+    if (upper.contains('PRODUCT_CREATE')) return 'Product Created';
+    if (upper.contains('PRODUCT_UPDATE')) return 'Product Updated / Archived';
+    if (upper.contains('INVOICE_REVERT')) return 'Paid Invoice Reverted';
+    if (upper.contains('INVOICE_CANCEL')) return 'Invoice Cancelled';
+    if (upper.contains('INVOICE_EDIT') || upper.contains('INVOICE_UPDATE')) return 'Invoice Edited';
     if (upper.contains('INVOICE_CREATE')) return 'Tax Invoice Created';
     if (upper.contains('INVOICE_PAYMENT') || upper.contains('INVOICE_STATUS')) return 'Invoice Payment Collected';
     if (upper.contains('BILL_CREATE') || upper.contains('PURCHASE_CREATE')) return 'Purchase Bill Recorded';
     if (upper.contains('BILL_PAYMENT')) return 'Purchase Bill Paid';
-    if (upper.contains('STOCK_INTAKE') || upper.contains('PURCHASE_RECEIPT')) return 'Stock Intake Recorded';
-    if (upper.contains('STOCK_ADJUSTMENT')) return 'Stock Adjustment Logged';
-    if (upper.contains('STOCK_DAMAGE')) return 'Damage / Waste Logged';
     if (upper.contains('EXPENSE_CREATE')) return 'Operating Expense Recorded';
+    if (upper.contains('AUTH_LOGIN_FAILED')) return 'Failed Sign-In Attempt';
     if (upper.contains('AUTH_LOGIN') || upper == 'LOGIN') return 'User Signed In';
     if (upper.contains('AUTH_LOGOUT') || upper == 'LOGOUT') return 'User Signed Out';
+    if (upper.contains('MFA')) return 'MFA Security Event';
+    if (upper.contains('COMPANY_SETTINGS')) return 'Company Settings Updated';
     if (upper.contains('MEMBER_INVITE')) return 'Member Invited';
     if (upper.contains('OWNERSHIP_TRANSFER')) return 'Ownership Transferred';
     if (upper.contains('ROLE_CREATE')) return 'Custom Role Created';
@@ -57,12 +68,112 @@ class _ActivityLogsScreenState extends State<ActivityLogsScreen> {
     if (upper.contains('CUSTOMER_CREATE')) return 'Customer Account Registered';
     if (upper.contains('SUPPLIER_CREATE')) return 'Supplier Registered';
     if (upper.contains('JOURNAL_MANUAL')) return 'Manual Journal Posted';
+    if (upper.contains('JOURNAL_REVERS')) return 'Journal Entry Reversed';
+    if (upper.contains('JOURNAL_EDIT') || upper.contains('JOURNAL_UPDATE')) return 'Journal Entry Edited';
 
     return rawAction
         .replaceAll('_', ' ')
         .split(' ')
         .map((w) => w.isEmpty ? '' : '${w[0].toUpperCase()}${w.substring(1).toLowerCase()}')
         .join(' ');
+  }
+
+  void _openLogDetailDialog(ActivityLogModel log) {
+    final fullTime = DateFormat('yyyy-MM-dd HH:mm:ss').format(log.timestamp);
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Row(
+          children: [
+            const Icon(Icons.history_outlined, color: AppColors.primaryAccent, size: 20),
+            const SizedBox(width: 8),
+            Expanded(child: Text(_formatActionName(log.action), style: AppTypography.cardHeading)),
+          ],
+        ),
+        content: SizedBox(
+          width: 480,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _detailRow('When', fullTime),
+                _detailRow('Member', log.memberName),
+                _detailRow('Category', log.category),
+                _detailRow('Summary', log.relatedRecord),
+                _detailRow('Result', log.result),
+                if (log.previousState != null && log.previousState!.isNotEmpty) ...[
+                  const SizedBox(height: 14),
+                  Text('BEFORE', style: AppTypography.tableHeader),
+                  const SizedBox(height: 6),
+                  _stateBox(log.previousState!),
+                ],
+                if (log.newState != null && log.newState!.isNotEmpty) ...[
+                  const SizedBox(height: 14),
+                  Text('AFTER', style: AppTypography.tableHeader),
+                  const SizedBox(height: 6),
+                  _stateBox(log.newState!),
+                ],
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _detailRow(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(width: 90, child: Text(label, style: AppTypography.metadata)),
+          Expanded(child: Text(value, style: AppTypography.bodyMedium)),
+        ],
+      ),
+    );
+  }
+
+  Widget _stateBox(Map<String, dynamic> state) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceSubtle,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: state.entries
+            .map((e) => Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SizedBox(
+                        width: 140,
+                        child: Text(e.key, style: AppTypography.metadata.copyWith(fontFamily: 'monospace')),
+                      ),
+                      Expanded(
+                        child: Text(
+                          '${e.value}',
+                          style: AppTypography.bodySecondary.copyWith(color: AppColors.primaryText),
+                        ),
+                      ),
+                    ],
+                  ),
+                ))
+            .toList(),
+      ),
+    );
   }
 
   Future<void> _exportAuditTrailCsv(List<ActivityLogModel> logs) async {
@@ -173,6 +284,7 @@ class _ActivityLogsScreenState extends State<ActivityLogsScreen> {
         final q = _searchQuery.toLowerCase();
         final match = log.memberName.toLowerCase().contains(q) ||
             log.action.toLowerCase().contains(q) ||
+            _formatActionName(log.action).toLowerCase().contains(q) ||
             log.category.toLowerCase().contains(q) ||
             log.relatedRecord.toLowerCase().contains(q);
         if (!match) return false;
@@ -307,7 +419,12 @@ class _ActivityLogsScreenState extends State<ActivityLogsScreen> {
                               labelText: 'Action Performed',
                               contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                             ),
-                            items: actionSet.map((a) => DropdownMenuItem(value: a, child: Text(a, style: AppTypography.body, overflow: TextOverflow.ellipsis))).toList(),
+                            items: actionSet
+                                .map((a) => DropdownMenuItem(
+                                      value: a,
+                                      child: Text(_formatActionName(a), style: AppTypography.body, overflow: TextOverflow.ellipsis),
+                                    ))
+                                .toList(),
                             onChanged: (val) {
                               if (val != null) setState(() { _selectedAction = val; _logPage = 1; });
                             },
@@ -472,7 +589,23 @@ class _ActivityLogsScreenState extends State<ActivityLogsScreen> {
                         Padding(padding: const EdgeInsets.all(12), child: Text(log.category, style: AppTypography.bodySecondary)),
                         Padding(
                             padding: const EdgeInsets.all(12),
-                            child: Text(log.relatedRecord, style: AppTypography.metadata.copyWith(fontFamily: 'monospace'))),
+                            child: InkWell(
+                              onTap: () => _openLogDetailDialog(log),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      log.relatedRecord,
+                                      style: AppTypography.bodySecondary.copyWith(color: AppColors.primaryAccent),
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  const Icon(Icons.open_in_new, size: 13, color: AppColors.primaryAccent),
+                                ],
+                              ),
+                            )),
                         Padding(padding: const EdgeInsets.all(12), child: StatusBadge.fromStatus(log.result)),
                       ],
                     );

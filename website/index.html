@@ -255,7 +255,7 @@
               <li>10% NBR VAT tax invoices &amp; quotes</li>
               <li>Real-time Profit &amp; Loss + Balance Sheet</li>
             </ul>
-            <a href="#download" class="btn btn-secondary">Download V1 Installer</a>
+            <a href="#download" class="btn btn-secondary" data-request-plan="plan_starter">Request Starter Access</a>
           </article>
 
           <article class="price-card price-featured reveal-item">
@@ -268,7 +268,7 @@
               <li>AVCO stock tracking &amp; vendor purchase bills</li>
               <li>TOTP 2FA &amp; contractor access schedules</li>
             </ul>
-            <a href="#download" class="btn btn-primary">Download V1 Installer</a>
+            <a href="#download" class="btn btn-primary" data-request-plan="plan_growth">Request Growth Access</a>
           </article>
 
           <article class="price-card reveal-item">
@@ -280,7 +280,7 @@
               <li>Dedicated migration &amp; custom chart mapping</li>
               <li>Full immutable journal edit &amp; audit exports</li>
             </ul>
-            <a href="#download" class="btn btn-secondary">Download V1 Installer</a>
+            <a href="#download" class="btn btn-secondary" data-request-plan="plan_enterprise">Request Enterprise Access</a>
           </article>
         </div>
       </div>
@@ -353,6 +353,93 @@
       </div>
     </section>
   </main>
+
+  <dialog id="request-modal" class="request-dialog" closedby="any" aria-labelledby="request-modal-title">
+    <div class="dialog-header">
+      <div>
+        <h2 id="request-modal-title">Request Apex Access</h2>
+        <p class="dialog-subtitle">Submit your shop details. We will send BenefitPay / IBAN payment details and your activation code.</p>
+      </div>
+      <button type="button" id="request-modal-close" class="dialog-close" aria-label="Close request dialog">&times;</button>
+    </div>
+
+    <form id="onboarding-request-form" class="dialog-form" novalidate>
+      <div class="form-row">
+        <label>
+          <span>Selected Plan</span>
+          <select name="planId" id="req-plan-id" required>
+            <option value="plan_starter">Starter — 19.000 BHD / mo</option>
+            <option value="plan_growth" selected>Growth — 45.000 BHD / mo</option>
+            <option value="plan_enterprise">Enterprise — 95.000 BHD / mo</option>
+          </select>
+        </label>
+        <label>
+          <span>Billing Cycle</span>
+          <select name="billingCycle" id="req-billing-cycle" required>
+            <option value="MONTHLY" selected>Monthly</option>
+            <option value="ANNUAL">Annual (Save 17%)</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="form-row">
+        <label>
+          <span>Business Name *</span>
+          <input type="text" name="companyName" id="req-company-name" required minlength="2" maxlength="160" placeholder="e.g. Manama Specialty Cafe W.L.L." autocomplete="organization">
+        </label>
+        <label>
+          <span>CR Number (optional)</span>
+          <input type="text" name="crNumber" id="req-cr-number" maxlength="64" placeholder="e.g. 109283-1">
+        </label>
+      </div>
+
+      <div class="form-row">
+        <label>
+          <span>Your Name *</span>
+          <input type="text" name="contactName" id="req-contact-name" required minlength="2" maxlength="120" placeholder="Full name" autocomplete="name">
+        </label>
+        <label>
+          <span>Phone / WhatsApp *</span>
+          <input type="tel" name="phone" id="req-phone" required minlength="6" maxlength="40" placeholder="+973 3900 0000" autocomplete="tel">
+        </label>
+      </div>
+
+      <label>
+        <span>Work Email *</span>
+        <input type="email" name="email" id="req-email" required maxlength="160" placeholder="owner@yourbusiness.bh" autocomplete="email">
+      </label>
+
+      <label>
+        <span>Notes (optional)</span>
+        <textarea name="notes" id="req-notes" rows="2" maxlength="1000" placeholder="Number of POS registers, branches, or preferred time to connect"></textarea>
+      </label>
+
+      <p id="req-form-error" class="form-error" role="alert" hidden></p>
+
+      <div class="dialog-actions">
+        <button type="submit" id="req-submit-btn" class="btn btn-primary">Submit Request</button>
+        <a id="req-whatsapp-btn" class="btn btn-secondary" href="#" target="_blank" rel="noopener noreferrer">
+          Send via WhatsApp
+        </a>
+      </div>
+    </form>
+
+    <div id="req-success-panel" class="dialog-success" hidden>
+      <p class="badge-verified">Request Received</p>
+      <h3>Reference: <span id="req-ref-code" class="mono-ref"></span></h3>
+      <p>
+        We received your request! Once we verify your BenefitPay or bank transfer, we will send your
+        <strong>7-day single-use Activation Code</strong>. Open <code>Apex.exe</code>, click <strong>Accept Invite</strong>,
+        and paste the code to set your password.
+      </p>
+      <div class="dialog-actions">
+        <a id="req-success-wa-btn" class="btn btn-secondary" href="#" target="_blank" rel="noopener noreferrer">
+          Send Receipt on WhatsApp
+        </a>
+        <button type="button" id="req-done-btn" class="btn btn-primary">Done</button>
+      </div>
+    </div>
+  </dialog>
 
   <footer class="site-footer">
     <div class="container footer-inner">

@@ -33,3 +33,17 @@ export const checkoutSchema = z.object({
 });
 
 export type CheckoutInput = z.infer<typeof checkoutSchema>;
+
+export const refundItemSchema = z.object({
+  productId: z.string().uuid(),
+  quantity: z.number().positive('Return quantity must be greater than zero'),
+});
+
+export const refundSaleSchema = z.object({
+  items: z.array(refundItemSchema).min(1, 'Select at least one item to return'),
+  refundMethod: z.enum(['CASH', 'CARD', 'BENEFIT_PAY', 'CREDIT']).default('CASH'),
+  restockItems: z.boolean().default(true),
+  reason: z.string().max(300).optional(),
+});
+
+export type RefundSaleInput = z.infer<typeof refundSaleSchema>;

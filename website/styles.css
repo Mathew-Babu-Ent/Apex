@@ -969,3 +969,125 @@ h1 {
     outline: 2px solid LinkText;
   }
 }
+
+/* ===========================
+   REQUEST ACCESS DIALOG
+   =========================== */
+.request-dialog {
+  margin: auto;
+  inline-size: min(100% - 2rem, 36rem);
+  max-block-size: 90dvb;
+  padding: 1.5rem;
+  border-radius: 1rem;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text);
+  box-shadow: 0 28px 60px rgba(0, 0, 0, 0.35);
+  overscroll-behavior: contain;
+}
+
+.request-dialog::backdrop {
+  background: rgba(15, 23, 42, 0.65);
+  backdrop-filter: blur(4px);
+}
+
+.dialog-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-block-end: 1.1rem;
+}
+
+.dialog-header h2 {
+  margin: 0;
+  font-size: 1.3rem;
+}
+
+.dialog-subtitle {
+  margin: 0.25rem 0 0;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+
+.dialog-close {
+  min-inline-size: 36px;
+  min-block-size: 36px;
+  border-radius: 0.5rem;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 1.25rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.dialog-form {
+  display: grid;
+  gap: 0.9rem;
+}
+
+.dialog-form label {
+  display: grid;
+  gap: 0.35rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.dialog-form input,
+.dialog-form select,
+.dialog-form textarea {
+  inline-size: 100%;
+  padding: 0.6rem 0.75rem;
+  border-radius: 0.55rem;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-weight: 400;
+}
+
+.form-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: 0.85rem;
+}
+
+.form-error {
+  margin: 0;
+  padding: 0.6rem 0.8rem;
+  border-radius: 0.5rem;
+  background: color-mix(in srgb, #ef4444 14%, var(--surface));
+  border: 1px solid color-mix(in srgb, #ef4444 45%, transparent);
+  color: #ef4444;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-block-start: 0.35rem;
+}
+
+.dialog-success {
+  display: grid;
+  gap: 0.8rem;
+}
+
+.dialog-success h3 {
+  margin: 0;
+  font-size: 1.15rem;
+}
+
+.dialog-success p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+
+.mono-ref {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--text);
+}

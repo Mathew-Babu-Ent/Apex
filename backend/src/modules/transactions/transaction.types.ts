@@ -19,6 +19,8 @@ export interface JournalLineDraft {
   debit: Decimal;
   credit: Decimal;
   description?: string;
+  partyId?: string;
+  partyLedgerId?: string;
 }
 
 export type TransactionEventType =
@@ -43,7 +45,8 @@ export interface SaleCashEventPayload extends BaseEventPayload {
   totalAmount: Decimal; // Gross received (Cash/Card)
   costOfGoodsSold?: Decimal; // Inventory relief amount (AVCO)
   paymentAccountCode?: string; // 1010 for Cash, 1020 for Bank/Card
-  paymentLines?: { accountCode: string; amount: Decimal }[]; // Split payments (e.g. 1010 Cash + 1020 Bank)
+  paymentLines?: { accountCode: string; amount: Decimal; partyId?: string }[]; // Split payments (e.g. 1010 Cash + 1020 Bank)
+  partyId?: string;
 }
 
 export interface SaleCreditEventPayload extends BaseEventPayload {
@@ -52,6 +55,7 @@ export interface SaleCreditEventPayload extends BaseEventPayload {
   totalAmount: Decimal;
   costOfGoodsSold?: Decimal;
   customerId: string;
+  partyId?: string;
 }
 
 export interface SaleRefundEventPayload extends BaseEventPayload {
@@ -76,6 +80,7 @@ export interface CreditNoteEventPayload extends BaseEventPayload {
   totalAmount: Decimal;
   costOfGoodsSold?: Decimal; // Inventory asset restored when restockItems is enabled
   customerId?: string;
+  partyId?: string;
 }
 
 export interface VendorCreditEventPayload extends BaseEventPayload {
@@ -84,4 +89,5 @@ export interface VendorCreditEventPayload extends BaseEventPayload {
   totalAmount: Decimal;
   creditAccountCode?: string; // 1300 Inventory (if reducing stock) or 5010 / 6xxx expense account
   supplierId: string;
+  partyId?: string;
 }

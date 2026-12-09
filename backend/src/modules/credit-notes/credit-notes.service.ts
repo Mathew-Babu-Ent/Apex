@@ -5,6 +5,7 @@ import { BadRequestError, NotFoundError } from '../../core/errors/app.error.js';
 import { BHDDecimal } from '../../core/math/decimal.util.js';
 import { JournalService } from '../accounting/journal.service.js';
 import { TransactionEngine } from '../transactions/transaction.engine.js';
+import { PartiesService } from '../parties/parties.service.js';
 import {
   ApplyCreditNoteInput,
   CreateCreditNoteInput,
@@ -103,6 +104,11 @@ export class CreditNotesService {
           throw new NotFoundError('Customer', resolvedCustomerId);
         }
         customerName = customer.name;
+      } else {
+        // Every Credit Note posts Cr 1200 AR; attach a Walk-in Customer so 1200 GL and Customer subledger stay in 1:1 parity.
+        const walkIn = await PartiesService.ensureWalkInCustomerInTx(tx, companyId);
+        resolvedCustomerId = walkIn.customerId;
+        customerName = walkIn.customerName;
       }
 
       // 2. Calculate BHD totals cleanly using Decimal
@@ -275,6 +281,10 @@ export class CreditNotesService {
         },
       });
 
+      const partyCtx = resolvedCustomerId
+        ? await PartiesService.ensurePartyForCustomerIdInTx(tx, companyId, resolvedCustomerId)
+        : null;
+
       // 7. Execute TransactionEngine CREDIT_NOTE rule (Dr 4010, Dr 2100, Cr 1200 + optional Dr 1300 / Cr 5010)
       const refDesc = linkedInvoice
         ? `Tax Credit Note ${creditNoteNumber} (Ref: ${linkedInvoice.invoiceNumber}) — ${customerName}`
@@ -293,10 +303,25 @@ export class CreditNotesService {
           totalAmount: grandTotal,
           costOfGoodsSold: totalRestockCogs,
           customerId: resolvedCustomerId ?? undefined,
+          partyId: partyCtx?.partyId,
         },
         1,
         tx
       );
+
+      if (linkedInvoice && appliedAmount.gt(0) && partyCtx) {
+        await tx.receiptAllocation.create({
+          data: {
+            companyId,
+            invoiceId: linkedInvoice.id,
+            creditNoteId: creditNote.id,
+            journalEntryId: journalEntry.id,
+            amount: appliedAmount.toNumber(),
+            allocationDate: issueDate,
+            notes: `Auto-applied Credit Note ${creditNoteNumber} to ${linkedInvoice.invoiceNumber}`,
+          },
+        });
+      }
 
       // Update CreditNote with journalEntryId & create StockMovement logs
       const finalCreditNote = await tx.creditNote.update({
@@ -502,6 +527,21 @@ export class CreditNotesService {
       const nextCnApplied = BHDDecimal.roundBHD(cnApplied.add(applyDec));
       const nextCnStatus = nextCnApplied.gte(cnTotal) ? 'APPLIED' : 'PARTIALLY_APPLIED';
 
+      const targetCustomerId = cn.customerId ?? invoice.customerId;
+      if (targetCustomerId) {
+        await PartiesService.ensurePartyForCustomerIdInTx(tx, companyId, targetCustomerId);
+        await tx.receiptAllocation.create({
+          data: {
+            companyId,
+            invoiceId: invoice.id,
+            creditNoteId: cn.id,
+            amount: applyDec.toNumber(),
+            allocationDate: new Date(),
+            notes: `Applied Credit Note ${cn.creditNoteNumber} to ${invoice.invoiceNumber}`,
+          },
+        });
+      }
+
       const updatedCn = await tx.creditNote.update({
         where: { id: cn.id },
         data: {
@@ -567,17 +607,25 @@ export class CreditNotesService {
         );
       }
 
+      const partyCtx = cn.customerId
+        ? await PartiesService.ensurePartyForCustomerIdInTx(tx, companyId, cn.customerId)
+        : null;
+
       const refundLines: Array<{
         accountCode: string;
         debit: Decimal;
         credit: Decimal;
         description: string;
+        partyId?: string;
+        partyLedgerId?: string;
       }> = [
         {
           accountCode: '1200',
           debit: refundDec,
           credit: new Decimal(0),
           description: `AR credit settled by cash/bank refund for ${cn.creditNoteNumber}`,
+          partyId: partyCtx?.partyId,
+          partyLedgerId: partyCtx?.partyLedgerId,
         },
       ];
 
@@ -702,12 +750,25 @@ export class CreditNotesService {
       const tax = BHDDecimal.roundBHD(new Decimal(cn.taxAmount.toString()));
       const total = BHDDecimal.roundBHD(new Decimal(cn.totalAmount.toString()));
 
-      const revLines: Array<{ accountCode: string; debit: Decimal; credit: Decimal; description: string }> = [
+      const partyCtx = cn.customerId
+        ? await PartiesService.ensurePartyForCustomerIdInTx(tx, companyId, cn.customerId)
+        : null;
+
+      const revLines: Array<{
+        accountCode: string;
+        debit: Decimal;
+        credit: Decimal;
+        description: string;
+        partyId?: string;
+        partyLedgerId?: string;
+      }> = [
         {
           accountCode: '1200',
           debit: total,
           credit: new Decimal(0),
           description: `AR restored from voided Credit Note ${cn.creditNoteNumber}`,
+          partyId: partyCtx?.partyId,
+          partyLedgerId: partyCtx?.partyLedgerId,
         },
       ];
       if (subtotal.gt(0)) {

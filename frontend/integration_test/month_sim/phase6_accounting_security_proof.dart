@@ -64,9 +64,17 @@ Future<void> runPhase6AccountingSecurityProof(
   await ctx.request('GET', '/api/v1/admin/overview', token: ctx.ownerToken, allowedStatuses: [401, 403, 503]);
 
   // Sign in as seeded E2E Platform Admin and verify telemetry sees the 1-month company
+  const adminEmail = String.fromEnvironment(
+    'APEX_ADMIN_EMAIL',
+    defaultValue: 'admin@apex.local',
+  );
+  const adminPassword = String.fromEnvironment(
+    'APEX_ADMIN_PASSWORD',
+    defaultValue: 'ApexAdminPass2026!',
+  );
   final adminLogin = await ctx.postJson('/api/v1/admin/auth/login', {
-    'email': 'e2e-admin@apex.bh',
-    'password': 'ApexAdminE2E!2026',
+    'email': adminEmail,
+    'password': adminPassword,
   }, token: '');
   ctx.adminToken = adminLogin['token'] as String;
 

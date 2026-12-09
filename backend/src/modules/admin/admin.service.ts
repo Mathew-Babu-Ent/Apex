@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import bcrypt from 'bcrypt';
 import { authenticator } from 'otplib';
 import qrcode from 'qrcode';
@@ -9,6 +10,7 @@ import {
   UnauthorizedError,
 } from '../../core/errors/app.error.js';
 import { signPlatformAdminJwt } from '../../core/security/security.middleware.js';
+import { bootstrapCompanyWorkspaceInTx } from '../auth/auth.service.js';
 
 export class AdminService {
   /**
@@ -165,10 +167,15 @@ export class AdminService {
           city: 'Manama',
           country: comp.country || 'Bahrain',
           currency: comp.currency || 'BHD',
-          status: 'ACTIVE' as const,
-          planId: 'plan_growth',
-          planName: 'Apex Professional',
-          billingCycle: 'MONTHLY' as const,
+          status: (comp.status || 'ACTIVE') as 'ACTIVE' | 'TRIAL' | 'PAST_DUE' | 'SUSPENDED' | 'CANCELLED',
+          planId: comp.planId || 'plan_growth',
+          planName:
+            comp.planId === 'plan_starter'
+              ? 'Starter'
+              : comp.planId === 'plan_enterprise'
+                ? 'Enterprise'
+                : 'Growth',
+          billingCycle: (comp.billingCycle || 'MONTHLY') as 'MONTHLY' | 'ANNUAL',
           subscriptionStartedAt: comp.createdAt.toISOString(),
           subscriptionRenewsAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
           autoRenew: true,
@@ -285,6 +292,135 @@ export class AdminService {
       reason,
       updatedAt: updated.updatedAt.toISOString(),
     };
+  }
+
+  /**
+   * Provision a new customer tenant company and generate a single-use Owner activation invite.
+   * Option A: Platform Admin creates the workspace after payment/approval and sends the invite token.
+   */
+  static async provisionTenantWithInvite(input: {
+    companyName: string;
+    legalName?: string;
+    crNumber?: string;
+    vatNumber?: string;
+    address?: string;
+    ownerEmail: string;
+    planId: string;
+    billingCycle: string;
+    status: string;
+    onboardingRequestId?: string;
+  }) {
+    const normalizedEmail = input.ownerEmail.trim().toLowerCase();
+    const rawToken = crypto.randomBytes(24).toString('hex');
+    const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+    const inviteExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+
+    return rawPrisma.$transaction(async (tx) => {
+      if (input.onboardingRequestId) {
+        const reqRecord = await tx.onboardingRequest.findUnique({
+          where: { id: input.onboardingRequestId },
+        });
+        if (!reqRecord) {
+          throw new NotFoundError('OnboardingRequest', input.onboardingRequestId);
+        }
+        if (reqRecord.status === 'APPROVED' && reqRecord.provisionedCompanyId) {
+          throw new BadRequestError('This onboarding request has already been provisioned.');
+        }
+      }
+
+      const { company, ownerRole } = await bootstrapCompanyWorkspaceInTx(tx, {
+        companyName: input.companyName,
+        legalName: input.legalName,
+        crNumber: input.crNumber,
+        vatNumber: input.vatNumber,
+        address: input.address,
+        planId: input.planId,
+        billingCycle: input.billingCycle,
+        status: input.status,
+      });
+
+      const invitation = await tx.invitation.create({
+        data: {
+          companyId: company.id,
+          email: normalizedEmail,
+          tokenHash,
+          roleId: ownerRole.id,
+          expiresAt: inviteExpiresAt,
+        },
+      });
+
+      if (input.onboardingRequestId) {
+        await tx.onboardingRequest.update({
+          where: { id: input.onboardingRequestId },
+          data: {
+            status: 'APPROVED',
+            provisionedCompanyId: company.id,
+            reviewedAt: new Date(),
+          },
+        });
+      }
+
+      await tx.auditLog.create({
+        data: {
+          companyId: company.id,
+          action: 'ADMIN_TENANT_PROVISIONED',
+          entityType: 'Company',
+          entityId: company.id,
+          newState: {
+            companyName: company.name,
+            ownerEmail: normalizedEmail,
+            planId: company.planId,
+            billingCycle: company.billingCycle,
+            status: company.status,
+          },
+        },
+      });
+
+      const publicBaseUrl = (process.env.APP_PUBLIC_URL || 'http://localhost:3000').replace(/\/+$/, '');
+      return {
+        company: {
+          id: company.id,
+          name: company.name,
+          status: company.status,
+          planId: company.planId,
+          billingCycle: company.billingCycle,
+        },
+        invitation: {
+          id: invitation.id,
+          email: normalizedEmail,
+          token: rawToken,
+          inviteLink: `${publicBaseUrl}/api/v1/members/accept-invite?token=${rawToken}`,
+          expiresAt: inviteExpiresAt.toISOString(),
+        },
+      };
+    });
+  }
+
+  /**
+   * List customer onboarding requests submitted from the public website.
+   */
+  static async listOnboardingRequests() {
+    return rawPrisma.onboardingRequest.findMany({
+      orderBy: [{ status: 'asc' }, { createdAt: 'desc' }],
+      take: 100,
+    });
+  }
+
+  /**
+   * Update onboarding request status (e.g., REJECTED or back to PENDING).
+   */
+  static async updateOnboardingRequestStatus(id: string, status: 'PENDING' | 'REJECTED') {
+    const existing = await rawPrisma.onboardingRequest.findUnique({ where: { id } });
+    if (!existing) {
+      throw new NotFoundError('OnboardingRequest', id);
+    }
+    return rawPrisma.onboardingRequest.update({
+      where: { id },
+      data: {
+        status,
+        reviewedAt: status === 'PENDING' ? null : new Date(),
+      },
+    });
   }
 
   /**

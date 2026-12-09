@@ -83,6 +83,8 @@ export const SYNC_ENTITY_PERMISSION_MAP: Record<SyncMutation['entityType'], stri
   EXPENSE_CATEGORY: 'expenses.create',
   EXPENSE_UPDATE: 'expenses.edit',
   EXPENSE_DELETE: 'expenses.delete',
+  EXPENSE_SETTLEMENT: 'expenses.create',
+  EXPENSE_PAYMENT_REVERT: 'expenses.create',
   RECURRING_EXPENSE: 'expenses.create',
   RECURRING_EXPENSE_UPDATE: 'expenses.edit',
   INVOICE: 'invoicing.create',
@@ -150,6 +152,20 @@ export class SyncService {
             `Sync denied: you lack permission '${requiredPerm ?? mutation.entityType}' required to push ${mutation.entityType} mutations.`
           );
         }
+        if (mutation.entityType === 'JOURNAL_ENTRY' && mutation.payload?.linkOperational?.kind) {
+          const linkKind = mutation.payload.linkOperational.kind;
+          const extraPerm =
+            linkKind === 'EXPENSE'
+              ? 'expenses.create'
+              : linkKind === 'PURCHASE_BILL'
+                ? 'purchases.create'
+                : linkKind === 'INVOICE'
+                  ? 'invoicing.create'
+                  : null;
+          if (extraPerm && !granted.has('*') && !granted.has(extraPerm)) {
+            throw new ForbiddenError(`Sync denied: missing required permission '${extraPerm}' for linked ${linkKind}.`);
+          }
+        }
       }
     }
 
@@ -212,10 +228,15 @@ export class SyncService {
       }
 
       case 'EXPENSE': {
+        const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+        const payload = {
+          ...(mutation.payload as any),
+          ...(uuidRegex.test(mutation.entityId) ? { id: mutation.entityId } : {}),
+        };
         const result = await ExpensesService.createExpense(
           companyId,
           userId,
-          mutation.payload as any
+          payload
         );
         await rawPrisma.idempotencyRecord.create({
           data: {
@@ -417,19 +438,37 @@ export class SyncService {
 
       case 'JOURNAL_ENTRY': {
         const validated = postManualJournalEntrySchema.parse(mutation.payload);
-        const result = await JournalService.postEntry({
-          companyId,
-          userId,
-          description: validated.description,
-          transactionDate: validated.transactionDate ? new Date(validated.transactionDate) : undefined,
-          referenceType: 'MANUAL_JOURNAL',
-          lines: validated.lines.map((l) => ({
-            accountCode: l.accountCode,
-            debit: new Decimal(l.debit),
-            credit: new Decimal(l.credit),
-            description: l.description,
-          })),
-        });
+        const result = validated.linkOperational
+          ? await JournalService.postManualEntry({
+              companyId,
+              userId,
+              description: validated.description,
+              transactionDate: validated.transactionDate ? new Date(validated.transactionDate) : undefined,
+              lines: validated.lines.map((l) => ({
+                accountCode: l.accountCode,
+                debit: new Decimal(l.debit),
+                credit: new Decimal(l.credit),
+                description: l.description,
+                partyId: l.partyId ?? undefined,
+                partyLedgerId: l.partyLedgerId ?? undefined,
+              })),
+              linkOperational: validated.linkOperational,
+            })
+          : await JournalService.postEntry({
+              companyId,
+              userId,
+              description: validated.description,
+              transactionDate: validated.transactionDate ? new Date(validated.transactionDate) : undefined,
+              referenceType: 'MANUAL_JOURNAL',
+              lines: validated.lines.map((l) => ({
+                accountCode: l.accountCode,
+                debit: new Decimal(l.debit),
+                credit: new Decimal(l.credit),
+                description: l.description,
+                partyId: l.partyId ?? undefined,
+                partyLedgerId: l.partyLedgerId ?? undefined,
+              })),
+            });
         await rawPrisma.idempotencyRecord.create({
           data: {
             companyId,
@@ -461,7 +500,12 @@ export class SyncService {
       }
 
       case 'EXPENSE_CATEGORY': {
-        const result = await ExpensesService.createCategory(companyId, mutation.payload as any);
+        const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+        const payload = {
+          ...(mutation.payload as any),
+          ...(uuidRegex.test(mutation.entityId) ? { id: mutation.entityId } : {}),
+        };
+        const result = await ExpensesService.createCategory(companyId, payload);
         await rawPrisma.idempotencyRecord.create({
           data: {
             companyId,
@@ -500,6 +544,45 @@ export class SyncService {
             companyId,
             idempotencyKey: mutation.id,
             requestPath: '/sync/push:EXPENSE_DELETE',
+            responseCode: 200,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
+      case 'EXPENSE_SETTLEMENT': {
+        const result = await ExpensesService.recordExpensePayment(
+          companyId,
+          userId,
+          mutation.entityId,
+          mutation.payload as any
+        );
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:EXPENSE_SETTLEMENT',
+            responseCode: 201,
+            responseBody: result as any,
+          },
+        });
+        return result;
+      }
+
+      case 'EXPENSE_PAYMENT_REVERT': {
+        const payload = (mutation.payload as { reason?: string } | undefined) ?? {};
+        const result = await ExpensesService.revertExpensePayment(
+          companyId,
+          userId,
+          mutation.entityId,
+          payload.reason
+        );
+        await rawPrisma.idempotencyRecord.create({
+          data: {
+            companyId,
+            idempotencyKey: mutation.id,
+            requestPath: '/sync/push:EXPENSE_PAYMENT_REVERT',
             responseCode: 200,
             responseBody: result as any,
           },
@@ -1278,7 +1361,10 @@ export class SyncService {
           companyId,
           createdAt: { gte: sinceDate },
         },
-        include: { category: true },
+        include: {
+          category: { include: { defaultAccount: true } },
+          supplier: { select: { id: true, name: true } },
+        },
         take: limit,
         orderBy: { createdAt: 'asc' },
       }),

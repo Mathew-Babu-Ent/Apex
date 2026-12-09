@@ -5,6 +5,7 @@ import { BadRequestError, NotFoundError } from '../../core/errors/app.error.js';
 import { BHDDecimal } from '../../core/math/decimal.util.js';
 import { JournalService } from '../accounting/journal.service.js';
 import { TransactionEngine } from '../transactions/transaction.engine.js';
+import { PartiesService } from '../parties/parties.service.js';
 import {
   ApplyVendorCreditInput,
   CreateVendorCreditInput,
@@ -279,6 +280,8 @@ export class VendorCreditsService {
         },
       });
 
+      const partyCtx = await PartiesService.ensurePartyForSupplierIdInTx(tx, companyId, supplier.id);
+
       // 8. Post double-entry GL transaction via TransactionEngine
       const jeDesc = linkedBill
         ? `Vendor Credit ${creditNumber} (Ref: ${linkedBill.billNumber}) — ${supplier.name}`
@@ -297,10 +300,25 @@ export class VendorCreditsService {
           totalAmount: grandTotal,
           creditAccountCode,
           supplierId: supplier.id,
+          partyId: partyCtx.partyId,
         },
         1,
         tx
       );
+
+      if (linkedBill && appliedAmount.gt(0)) {
+        await tx.paymentAllocation.create({
+          data: {
+            companyId,
+            purchaseBillId: linkedBill.id,
+            vendorCreditId: vendorCredit.id,
+            journalEntryId: journalEntry.id,
+            amount: appliedAmount.toNumber(),
+            allocationDate: issueDate,
+            notes: `Auto-applied Vendor Credit ${creditNumber} to ${linkedBill.billNumber}`,
+          },
+        });
+      }
 
       const finalVc = await tx.vendorCredit.update({
         where: { id: vendorCredit.id },
@@ -493,6 +511,18 @@ export class VendorCreditsService {
         data: { creditedAmount: nextBillCredited.toNumber(), status: nextBillStatus },
       });
 
+      await PartiesService.ensurePartyForSupplierIdInTx(tx, companyId, vc.supplierId);
+      await tx.paymentAllocation.create({
+        data: {
+          companyId,
+          purchaseBillId: bill.id,
+          vendorCreditId: vc.id,
+          amount: applyDec.toNumber(),
+          allocationDate: new Date(),
+          notes: `Applied Vendor Credit ${vc.creditNumber} to ${bill.billNumber}`,
+        },
+      });
+
       const nextVcApplied = BHDDecimal.roundBHD(vcApplied.add(applyDec));
       const nextVcStatus = nextVcApplied.gte(vcTotal) ? 'APPLIED' : 'PARTIALLY_APPLIED';
 
@@ -561,7 +591,7 @@ export class VendorCreditsService {
         );
       }
 
-      const refundLines: Array<{ accountCode: string; debit: Decimal; credit: Decimal; description: string }> = [];
+      const refundLines: Array<{ accountCode: string; debit: Decimal; credit: Decimal; description: string; partyId?: string; partyLedgerId?: string }> = [];
 
       if (input.paymentSource === 'SPLIT') {
         const cashShare =
@@ -601,11 +631,14 @@ export class VendorCreditsService {
         });
       }
 
+      const partyCtx = await PartiesService.ensurePartyForSupplierIdInTx(tx, companyId, vc.supplierId);
       refundLines.push({
         accountCode: '2010',
         debit: new Decimal(0),
         credit: refundDec,
         description: `AP vendor credit settled by supplier refund (${vc.creditNumber})`,
+        partyId: partyCtx.partyId,
+        partyLedgerId: partyCtx.partyLedgerId,
       });
 
       const je = await JournalService.postEntry(
@@ -691,7 +724,8 @@ export class VendorCreditsService {
       const total = BHDDecimal.roundBHD(new Decimal(vc.totalAmount.toString()));
       const origAccountCode = vc.expenseAccount?.code ?? (vc.reduceStock ? '1300' : '5010');
 
-      const revLines: Array<{ accountCode: string; debit: Decimal; credit: Decimal; description: string }> = [];
+      const partyCtx = await PartiesService.ensurePartyForSupplierIdInTx(tx, companyId, vc.supplierId);
+      const revLines: Array<{ accountCode: string; debit: Decimal; credit: Decimal; description: string; partyId?: string; partyLedgerId?: string }> = [];
       if (subtotal.gt(0)) {
         revLines.push({
           accountCode: origAccountCode,
@@ -713,6 +747,8 @@ export class VendorCreditsService {
         debit: new Decimal(0),
         credit: total,
         description: `Accounts Payable restored from voided ${vc.creditNumber}`,
+        partyId: partyCtx.partyId,
+        partyLedgerId: partyCtx.partyLedgerId,
       });
 
       if (vc.reduceStock) {

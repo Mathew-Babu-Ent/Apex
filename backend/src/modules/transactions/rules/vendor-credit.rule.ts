@@ -26,6 +26,7 @@ export class VendorCreditRuleV1 implements ITransactionRule<VendorCreditEventPay
         debit: total,
         credit: new Decimal(0),
         description: `Vendor Credit ${ctx.referenceNumber} - Accounts Payable reduction`,
+        partyId: ctx.partyId,
       },
     ];
 

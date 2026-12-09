@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Search,
   Users,
@@ -7,10 +7,14 @@ import {
   Plus,
   Download,
   Eye,
+  Inbox,
+  Check,
+  XCircle,
 } from 'lucide-react';
 import { useAdmin } from '../../context/adminContextShared';
 import { Tenant } from '../../types/tenant';
 import { formatBHD, getStatusBadgeClass } from '../../utils/formatters';
+import { ApiService, OnboardingRequestRecord } from '../../services/apiService';
 import { TenantDetailDrawer } from './TenantDetailDrawer';
 import { AddTenantModal } from './AddTenantModal';
 import { ChangePlanModal } from '../subscriptions/ChangePlanModal';
@@ -25,11 +29,25 @@ export const TenantsView: React.FC<TenantsViewProps> = ({
   isAddModalOpen = false,
   setIsAddModalOpen,
 }) => {
-  const { tenants, showToast } = useAdmin();
+  const { tenants, apiMode, showToast } = useAdmin();
 
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [categoryFilter, setCategoryFilter] = useState('ALL');
+  const [pendingRequests, setPendingRequests] = useState<OnboardingRequestRecord[]>([]);
+  const [selectedRequestForProvision, setSelectedRequestForProvision] =
+    useState<OnboardingRequestRecord | null>(null);
+
+  const loadRequests = async () => {
+    const all = await ApiService.fetchOnboardingRequests();
+    setPendingRequests(all.filter((r) => r.status === 'PENDING'));
+  };
+
+  useEffect(() => {
+    if (apiMode === 'LIVE_BACKEND') {
+      loadRequests();
+    }
+  }, [apiMode]);
 
   // Modals & Drawer
   const [selectedTenantForDetail, setSelectedTenantForDetail] = useState<Tenant | null>(null);
@@ -82,6 +100,69 @@ export const TenantsView: React.FC<TenantsViewProps> = ({
 
   return (
     <div className="space-y-6">
+      {/* Pending Website Onboarding Requests */}
+      {pendingRequests.length > 0 && (
+        <div className="bg-indigo-950/30 border border-indigo-500/40 rounded-2xl p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center space-x-2 text-indigo-300 font-bold text-xs uppercase tracking-wider">
+              <Inbox className="w-4 h-4" />
+              <span>Pending Website Onboarding Requests ({pendingRequests.length})</span>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {pendingRequests.map((req) => (
+              <div
+                key={req.id}
+                className="bg-slate-900/90 border border-slate-800 rounded-xl p-3 flex flex-col justify-between gap-3 text-xs"
+              >
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-white">{req.companyName}</span>
+                    <span className="font-mono text-[11px] px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300">
+                      {req.referenceCode}
+                    </span>
+                  </div>
+                  <div className="text-slate-300">
+                    {req.contactName} &bull; {req.email} &bull; {req.phone}
+                  </div>
+                  <div className="text-slate-400 text-[11px]">
+                    Plan: <strong className="text-slate-200">{req.planId.replace('plan_', '').toUpperCase()}</strong> ({req.billingCycle})
+                    {req.crNumber ? ` • CR: ${req.crNumber}` : ''}
+                  </div>
+                </div>
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ok = await ApiService.updateOnboardingRequestStatus(req.id, 'REJECTED');
+                      if (ok) {
+                        showToast(`Rejected ${req.companyName}`, 'info');
+                        loadRequests();
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-lg text-[11px] font-semibold text-slate-300 hover:text-white hover:bg-slate-800 flex items-center space-x-1"
+                  >
+                    <XCircle className="w-3.5 h-3.5" />
+                    <span>Reject</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedRequestForProvision(req);
+                      setAddModal(true);
+                    }}
+                    className="px-3 py-1.5 rounded-lg text-[11px] font-semibold bg-indigo-600 hover:bg-indigo-500 text-white flex items-center space-x-1"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>Approve &amp; Provision</span>
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Top Filter and Actions Bar */}
       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
         {/* Search Input */}
@@ -280,7 +361,16 @@ export const TenantsView: React.FC<TenantsViewProps> = ({
       </div>
 
       {/* Add Tenant Modal */}
-      {showAddModal && <AddTenantModal onClose={() => setAddModal(false)} />}
+      {showAddModal && (
+        <AddTenantModal
+          initialRequest={selectedRequestForProvision}
+          onProvisioned={loadRequests}
+          onClose={() => {
+            setAddModal(false);
+            setSelectedRequestForProvision(null);
+          }}
+        />
+      )}
 
       {/* Tenant Detail Drawer */}
       {selectedTenantForDetail && (

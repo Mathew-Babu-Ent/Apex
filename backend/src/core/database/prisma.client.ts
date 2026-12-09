@@ -17,8 +17,8 @@ export const rawPrisma =
     ...(datasourceUrl ? { datasources: { db: { url: datasourceUrl } } } : {}),
     // Give cross-region / scale-to-zero Neon Postgres connections headroom beyond Prisma's 5s default.
     transactionOptions: {
-      maxWait: 10_000,
-      timeout: 25_000,
+      maxWait: 15_000,
+      timeout: 60_000,
     },
     log: process.env.NODE_ENV === 'development' ? ['query', 'error', 'warn'] : ['error'],
   });

@@ -1,6 +1,12 @@
 import { FastifyInstance, FastifyPluginAsync } from 'fastify';
+import { assertOwnerCapitalRbac } from '../../core/accounting/funding.util.js';
 import { PurchasesService } from './purchases.service.js';
-import { createPurchaseBillSchema, recordBillPaymentSchema } from './purchases.schemas.js';
+import {
+  billReasonSchema,
+  createPurchaseBillSchema,
+  recordBillPaymentSchema,
+  updatePurchaseBillSchema,
+} from './purchases.schemas.js';
 import { authenticate, requirePermissions } from '../rbac/rbac.guard.js';
 import { clampPagination } from '../../core/security/security.middleware.js';
 
@@ -89,12 +95,37 @@ export const purchasesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
         security: [{ bearerAuth: [] }],
         body: {
           type: 'object',
-          required: ['supplierId', 'items'],
+          required: ['items'],
           properties: {
             supplierId: { type: 'string', format: 'uuid' },
+            partyId: { type: 'string', format: 'uuid' },
+            newSupplier: {
+              type: 'object',
+              required: ['name'],
+              properties: {
+                name: { type: 'string' },
+                phone: { type: 'string' },
+                email: { type: 'string' },
+                vatNumber: { type: 'string' },
+              },
+            },
             billDate: { type: 'string' },
             dueDate: { type: 'string' },
             paymentSource: { type: 'string', enum: ['CASH', 'BANK', 'CREDIT'], default: 'CREDIT' },
+            fundingSource: {
+              type: 'string',
+              enum: [
+                'CASH',
+                'BANK_TRANSFER',
+                'CREDIT',
+                'EMPLOYEE_REIMBURSABLE',
+                'SHAREHOLDER_LOAN',
+                'OWNER_CAPITAL',
+              ],
+            },
+            fundedByUserId: { type: 'string', format: 'uuid', nullable: true },
+            fundedByPartyId: { type: 'string', format: 'uuid', nullable: true },
+            fundedByLabel: { type: 'string', nullable: true },
             expenseAccountId: { type: 'string', format: 'uuid' },
             notes: { type: 'string' },
             items: {
@@ -119,6 +150,10 @@ export const purchasesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       const companyId = request.tenantContext!.companyId;
       const userId = request.tenantContext!.userId;
       const validated = createPurchaseBillSchema.parse(request.body);
+      assertOwnerCapitalRbac(
+        request.tenantContext?.permissions,
+        validated.fundingSource ?? validated.paymentSource
+      );
 
       const bill = await PurchasesService.createBill(companyId, userId, validated);
       return reply.status(201).send({ bill });
@@ -146,9 +181,15 @@ export const purchasesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
           required: ['amount', 'paymentSource'],
           properties: {
             amount: { type: 'number', minimum: 0.001 },
-            paymentSource: { type: 'string', enum: ['CASH', 'BANK', 'SPLIT'] },
+            paymentSource: {
+              type: 'string',
+              enum: ['CASH', 'BANK', 'SPLIT', 'EMPLOYEE_REIMBURSABLE', 'SHAREHOLDER_LOAN', 'OWNER_CAPITAL'],
+            },
             cashAmount: { type: 'number', minimum: 0 },
             bankAmount: { type: 'number', minimum: 0 },
+            fundedByUserId: { type: 'string', format: 'uuid', nullable: true },
+            fundedByPartyId: { type: 'string', format: 'uuid', nullable: true },
+            fundedByLabel: { type: 'string', nullable: true },
             paymentDate: { type: 'string' },
             notes: { type: 'string' },
           },
@@ -160,9 +201,88 @@ export const purchasesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       const companyId = request.tenantContext!.companyId;
       const userId = request.tenantContext!.userId;
       const validated = recordBillPaymentSchema.parse(request.body);
+      assertOwnerCapitalRbac(request.tenantContext?.permissions, validated.paymentSource);
 
       const updated = await PurchasesService.recordPayment(companyId, userId, id, validated);
       return reply.send({ bill: updated });
+    }
+  );
+
+  // 5. Edit Purchase Bill (Line items & metadata, re-balances GL)
+  app.patch(
+    '/purchases/:id',
+    {
+      preHandler: [authenticate, requirePermissions('purchases.edit')],
+      schema: {
+        description: 'Update an unpaid Purchase Bill details & line items and re-balance ledger',
+        tags: ['Purchases & Operations'],
+        security: [{ bearerAuth: [] }],
+        params: {
+          type: 'object',
+          required: ['id'],
+          properties: { id: { type: 'string', format: 'uuid' } },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const companyId = request.tenantContext!.companyId;
+      const userId = request.tenantContext!.userId;
+      const validated = updatePurchaseBillSchema.parse(request.body);
+      const bill = await PurchasesService.updateBill(companyId, userId, id, validated);
+      return reply.send({ bill });
+    }
+  );
+
+  // 6. Revert Paid Purchase Bill to Unpaid
+  app.post(
+    '/purchases/:id/revert-payment',
+    {
+      preHandler: [authenticate, requirePermissions('purchases.pay')],
+      schema: {
+        description: 'Revert recorded payment on a Purchase Bill back to Unpaid (PENDING)',
+        tags: ['Purchases & Operations'],
+        security: [{ bearerAuth: [] }],
+        params: {
+          type: 'object',
+          required: ['id'],
+          properties: { id: { type: 'string', format: 'uuid' } },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const companyId = request.tenantContext!.companyId;
+      const userId = request.tenantContext!.userId;
+      const { reason } = billReasonSchema.parse(request.body ?? {});
+      const bill = await PurchasesService.revertPayment(companyId, userId, id, reason);
+      return reply.send({ bill });
+    }
+  );
+
+  // 7. Cancel Purchase Bill (Preserve Sequential # & Reverse GL)
+  app.post(
+    '/purchases/:id/cancel',
+    {
+      preHandler: [authenticate, requirePermissions('purchases.edit')],
+      schema: {
+        description: 'Cancel an unpaid Purchase Bill while preserving sequential numbering and reversing GL',
+        tags: ['Purchases & Operations'],
+        security: [{ bearerAuth: [] }],
+        params: {
+          type: 'object',
+          required: ['id'],
+          properties: { id: { type: 'string', format: 'uuid' } },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const companyId = request.tenantContext!.companyId;
+      const userId = request.tenantContext!.userId;
+      const { reason } = billReasonSchema.parse(request.body ?? {});
+      const bill = await PurchasesService.cancelBill(companyId, userId, id, reason);
+      return reply.send({ bill });
     }
   );
 };

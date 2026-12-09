@@ -1,9 +1,12 @@
 import { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import Decimal from 'decimal.js';
 import { JournalService } from './journal.service.js';
+import { AccountGroupService } from './account-group.service.js';
 import {
   createAccountSchema,
   updateAccountSchema,
+  createAccountGroupSchema,
+  updateAccountGroupSchema,
   postManualJournalEntrySchema,
   reverseJournalEntrySchema,
   editJournalEntrySchema,
@@ -12,7 +15,7 @@ import {
 import { authenticate, requirePermissions } from '../rbac/rbac.guard.js';
 import { rawPrisma } from '../../core/database/prisma.client.js';
 import { BHDDecimal } from '../../core/math/decimal.util.js';
-import { BadRequestError, ConflictError } from '../../core/errors/app.error.js';
+import { BadRequestError, ConflictError, ForbiddenError } from '../../core/errors/app.error.js';
 import { assertTenantOwned, clampPagination } from '../../core/security/security.middleware.js';
 
 export const accountingRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
@@ -32,6 +35,11 @@ export const accountingRoutes: FastifyPluginAsync = async (app: FastifyInstance)
       const [accounts, totals] = await Promise.all([
         rawPrisma.account.findMany({
           where: { companyId },
+          include: {
+            group: {
+              select: { id: true, name: true, code: true, rootType: true, reportType: true },
+            },
+          },
           orderBy: [{ category: 'asc' }, { code: 'asc' }],
         }),
         rawPrisma.journalLine.groupBy({
@@ -119,6 +127,14 @@ export const accountingRoutes: FastifyPluginAsync = async (app: FastifyInstance)
         );
       }
 
+      if (validated.groupId) {
+        await assertTenantOwned(
+          rawPrisma.accountGroup.findFirst({ where: { id: validated.groupId, companyId } }),
+          'Account Group',
+          validated.groupId
+        );
+      }
+
       const result = await rawPrisma.$transaction(async (tx) => {
         const account = await tx.account.create({
           data: {
@@ -128,6 +144,7 @@ export const accountingRoutes: FastifyPluginAsync = async (app: FastifyInstance)
             category: validated.category,
             normalBalance: validated.normalBalance,
             parentId: validated.parentId,
+            groupId: validated.groupId,
           },
         });
 
@@ -246,12 +263,21 @@ export const accountingRoutes: FastifyPluginAsync = async (app: FastifyInstance)
           }
         }
 
+        if (validated.groupId !== undefined && validated.groupId !== null) {
+          await assertTenantOwned(
+            tx.accountGroup.findFirst({ where: { id: validated.groupId, companyId } }),
+            'Account Group',
+            validated.groupId
+          );
+        }
+
         const saved = await tx.account.update({
           where: { id },
           data: {
             name: validated.name ?? account.name,
             category: validated.category ?? account.category,
             normalBalance: validated.normalBalance ?? account.normalBalance,
+            groupId: validated.groupId === undefined ? account.groupId : validated.groupId,
             isActive: validated.isActive ?? account.isActive,
           },
         });
@@ -444,21 +470,37 @@ export const accountingRoutes: FastifyPluginAsync = async (app: FastifyInstance)
       const userId = request.tenantContext!.userId;
       const validated = postManualJournalEntrySchema.parse(request.body);
 
-      const entry = await JournalService.postEntry({
+      if (validated.linkOperational) {
+        const perms = request.tenantContext?.permissions ?? [];
+        const hasPerm = (key: string) => perms.includes('*') || perms.includes(key);
+        const requiredPerm =
+          validated.linkOperational.kind === 'EXPENSE'
+            ? 'expenses.create'
+            : validated.linkOperational.kind === 'PURCHASE_BILL'
+              ? 'purchases.create'
+              : 'invoicing.create';
+        if (!hasPerm(requiredPerm)) {
+          throw new ForbiddenError(`Missing required permission: ${requiredPerm}`);
+        }
+      }
+
+      const { entry, linkedRecord } = await JournalService.postManualEntry({
         companyId,
         userId,
         description: validated.description,
-        referenceType: 'MANUAL',
         transactionDate: validated.transactionDate ? new Date(validated.transactionDate) : new Date(),
         lines: validated.lines.map((l) => ({
           accountCode: l.accountCode,
           debit: new Decimal(l.debit),
           credit: new Decimal(l.credit),
           description: l.description,
+          partyId: l.partyId ?? undefined,
+          partyLedgerId: l.partyLedgerId ?? undefined,
         })),
+        linkOperational: validated.linkOperational ?? undefined,
       });
 
-      return reply.status(201).send({ entry });
+      return reply.status(201).send({ entry, linkedRecord });
     }
   );
 
@@ -556,6 +598,8 @@ export const accountingRoutes: FastifyPluginAsync = async (app: FastifyInstance)
           debit: new Decimal(l.debit),
           credit: new Decimal(l.credit),
           description: l.description,
+          partyId: l.partyId ?? undefined,
+          partyLedgerId: l.partyLedgerId ?? undefined,
         })),
       });
 
@@ -674,6 +718,115 @@ export const accountingRoutes: FastifyPluginAsync = async (app: FastifyInstance)
       });
 
       return reply.send(ledger);
+    }
+  );
+
+  // 9. Get Account Hierarchy Tree (Account Groups + GL Accounts + Party Sub-Ledgers + AR/AP Reconciliation)
+  app.get(
+    '/groups/tree',
+    {
+      preHandler: [authenticate, requirePermissions('accounting.accounts.view')],
+      schema: {
+        description: 'Get hierarchical Chart of Accounts grouped under AccountGroups with AR/AP Party Subledgers',
+        tags: ['Accounting'],
+        security: [{ bearerAuth: [] }],
+      },
+    },
+    async (request, reply) => {
+      const companyId = request.tenantContext!.companyId;
+      const tree = await AccountGroupService.getHierarchyTree(companyId);
+      return reply.send(tree);
+    }
+  );
+
+  // 10. Create Custom Account Sub-Group
+  app.post(
+    '/groups',
+    {
+      preHandler: [authenticate, requirePermissions('accounting.accounts.manage')],
+      schema: {
+        description: 'Create a custom Account Group under an existing group within the same root classification',
+        tags: ['Accounting'],
+        security: [{ bearerAuth: [] }],
+      },
+    },
+    async (request, reply) => {
+      const companyId = request.tenantContext!.companyId;
+      const userId = request.tenantContext!.userId;
+      const validated = createAccountGroupSchema.parse(request.body);
+      const group = await AccountGroupService.createGroup(companyId, validated);
+      await rawPrisma.auditLog.create({
+        data: {
+          companyId,
+          userId,
+          action: 'ACCOUNT_GROUP_CREATED',
+          entityType: 'AccountGroup',
+          entityId: group.id,
+          newState: { name: group.name, rootType: group.rootType, parentGroupId: group.parentGroupId },
+        },
+      });
+      return reply.status(201).send({ group });
+    }
+  );
+
+  // 11. Update Custom Account Group
+  app.patch(
+    '/groups/:id',
+    {
+      preHandler: [authenticate, requirePermissions('accounting.accounts.manage')],
+      schema: {
+        description: 'Rename, reparent (within same root type), or reorder an Account Group',
+        tags: ['Accounting'],
+        security: [{ bearerAuth: [] }],
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const companyId = request.tenantContext!.companyId;
+      const userId = request.tenantContext!.userId;
+      const validated = updateAccountGroupSchema.parse(request.body || {});
+      const group = await AccountGroupService.updateGroup(companyId, id, validated);
+      await rawPrisma.auditLog.create({
+        data: {
+          companyId,
+          userId,
+          action: 'ACCOUNT_GROUP_UPDATED',
+          entityType: 'AccountGroup',
+          entityId: group.id,
+          newState: { name: group.name, parentGroupId: group.parentGroupId, isActive: group.isActive },
+        },
+      });
+      return reply.send({ group });
+    }
+  );
+
+  // 12. Delete Empty Custom Account Group
+  app.delete(
+    '/groups/:id',
+    {
+      preHandler: [authenticate, requirePermissions('accounting.accounts.manage')],
+      schema: {
+        description: 'Delete a non-system Account Group that has no child groups or accounts',
+        tags: ['Accounting'],
+        security: [{ bearerAuth: [] }],
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const companyId = request.tenantContext!.companyId;
+      const userId = request.tenantContext!.userId;
+      const result = await AccountGroupService.deleteGroup(companyId, id);
+      await rawPrisma.auditLog.create({
+        data: {
+          companyId,
+          userId,
+          action: 'ACCOUNT_GROUP_DELETED',
+          entityType: 'AccountGroup',
+          entityId: id,
+          newState: result,
+        },
+      });
+      return reply.send(result);
     }
   );
 };

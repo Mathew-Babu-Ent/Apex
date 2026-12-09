@@ -10,6 +10,7 @@ import '../../core/widgets/status_badge.dart';
 import '../../core/sync/data_refresh_notifier.dart';
 import '../../widgets/edit_journal_entry_modal.dart';
 import '../../widgets/journal_entry_detail_modal.dart';
+import '../management/parties/party_detail_dialog.dart';
 
 /// Accounts & Ledgers Screen:
 /// - Compact view of all accounts/ledgers with short code badge (e.g. ACC-1010) and live balance.
@@ -35,11 +36,20 @@ class _AccountsLedgerScreenState extends State<AccountsLedgerScreen> {
   DateTimeRange? _ledgerDateRange;
   String _ledgerSearchQuery = '';
   bool _refreshing = false;
+  bool _partiesRequested = false;
 
   @override
   void initState() {
     super.initState();
     dataRefreshNotifier.addListener(_onDomainRefreshed);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _partiesRequested) return;
+      final store = ApexScope.of(context).apexStore;
+      if (store.parties.isEmpty && !store.isLoadingParties) {
+        _partiesRequested = true;
+        store.loadParties();
+      }
+    });
   }
 
   @override
@@ -57,7 +67,11 @@ class _AccountsLedgerScreenState extends State<AccountsLedgerScreen> {
   Future<void> _refresh() async {
     if (_refreshing) return;
     setState(() => _refreshing = true);
-    await ApexScope.of(context).apexStore.loadAccounting();
+    final store = ApexScope.of(context).apexStore;
+    await Future.wait([
+      store.loadAccounting(),
+      store.loadParties(),
+    ]);
     if (mounted) setState(() => _refreshing = false);
   }
 
@@ -239,16 +253,63 @@ class _AccountsLedgerScreenState extends State<AccountsLedgerScreen> {
     final store = ApexScope.of(context).apexStore;
     final canManage = ApexScope.of(context).authService.hasPermission('accounting.accounts.manage');
 
-    final filteredAccounts = store.chartOfAccounts.where((a) {
-      final matchesCat = _selectedCategoryTab == 'All' ||
-          a.category.toLowerCase().startsWith(_selectedCategoryTab.toLowerCase().substring(0, 3));
-      final q = _searchQuery.toLowerCase();
-      final matchesSearch = a.name.toLowerCase().contains(q) ||
-          a.code.toLowerCase().contains(q) ||
-          'acc-${a.code}'.contains(q);
-      final matchesDate = matchesDateRange(a.createdAt, _overviewDateRange);
-      return matchesCat && matchesSearch && matchesDate;
-    }).toList();
+    final q = _searchQuery.toLowerCase();
+    final includeGlAccounts = _selectedCategoryTab != 'Customer Ledgers' &&
+        _selectedCategoryTab != 'Supplier Ledgers';
+
+    final filteredAccounts = !includeGlAccounts
+        ? <AccountModel>[]
+        : store.chartOfAccounts.where((a) {
+            final matchesCat = _selectedCategoryTab == 'All' ||
+                a.category.toLowerCase().startsWith(_selectedCategoryTab.toLowerCase().substring(0, 3));
+            final matchesSearch = a.name.toLowerCase().contains(q) ||
+                a.code.toLowerCase().contains(q) ||
+                'acc-${a.code}'.contains(q);
+            final matchesDate = matchesDateRange(a.createdAt, _overviewDateRange);
+            return matchesCat && matchesSearch && matchesDate;
+          }).toList();
+
+    final includeCustSub = _selectedCategoryTab == 'All' || _selectedCategoryTab == 'Customer Ledgers';
+    final includeSupSub = _selectedCategoryTab == 'All' || _selectedCategoryTab == 'Supplier Ledgers';
+
+    final filteredSubledgers = <({PartyModel party, String ledgerType, String code, String name, double balance})>[];
+    if (includeCustSub || includeSupSub) {
+      for (final p in store.parties) {
+        if (includeCustSub && p.isCustomer) {
+          final code = p.customerLedger?.code ?? 'AR-${p.id.substring(0, p.id.length.clamp(0, 4)).toUpperCase()}';
+          final name = p.customerLedger?.name ?? '${p.name} (Receivable)';
+          if (q.isEmpty ||
+              name.toLowerCase().contains(q) ||
+              p.name.toLowerCase().contains(q) ||
+              code.toLowerCase().contains(q)) {
+            filteredSubledgers.add((
+              party: p,
+              ledgerType: 'CUSTOMER',
+              code: code,
+              name: name,
+              balance: p.receivableBalance,
+            ));
+          }
+        }
+        if (includeSupSub && p.isSupplier) {
+          final code = p.supplierLedger?.code ?? 'AP-${p.id.substring(0, p.id.length.clamp(0, 4)).toUpperCase()}';
+          final name = p.supplierLedger?.name ?? '${p.name} (Payable)';
+          if (q.isEmpty ||
+              name.toLowerCase().contains(q) ||
+              p.name.toLowerCase().contains(q) ||
+              code.toLowerCase().contains(q)) {
+            filteredSubledgers.add((
+              party: p,
+              ledgerType: 'SUPPLIER',
+              code: code,
+              name: name,
+              balance: p.payableBalance,
+            ));
+          }
+        }
+      }
+    }
+    final totalItemCount = filteredAccounts.length + filteredSubledgers.length;
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(28),
@@ -319,7 +380,17 @@ class _AccountsLedgerScreenState extends State<AccountsLedgerScreen> {
                 ),
                 Wrap(
                   spacing: 6,
-                  children: ['All', 'Assets', 'Liabilities', 'Equity', 'Revenue', 'Expenses'].map((cat) {
+                  runSpacing: 6,
+                  children: [
+                    'All',
+                    'Assets',
+                    'Liabilities',
+                    'Equity',
+                    'Revenue',
+                    'Expenses',
+                    'Customer Ledgers',
+                    'Supplier Ledgers',
+                  ].map((cat) {
                     final isSel = _selectedCategoryTab == cat;
                     return ChoiceChip(
                       label: Text(cat),
@@ -341,7 +412,7 @@ class _AccountsLedgerScreenState extends State<AccountsLedgerScreen> {
 
           const SizedBox(height: 20),
 
-          if (filteredAccounts.isEmpty)
+          if (totalItemCount == 0)
             AppCard(
               padding: const EdgeInsets.symmetric(vertical: 40),
               child: Center(
@@ -361,8 +432,115 @@ class _AccountsLedgerScreenState extends State<AccountsLedgerScreen> {
                     crossAxisSpacing: 14,
                     mainAxisSpacing: 14,
                   ),
-                  itemCount: filteredAccounts.length,
+                  itemCount: totalItemCount,
                   itemBuilder: (context, idx) {
+                    if (idx >= filteredAccounts.length) {
+                      final sub = filteredSubledgers[idx - filteredAccounts.length];
+                      final isCust = sub.ledgerType == 'CUSTOMER';
+                      final accent = isCust ? AppColors.information : AppColors.warning;
+                      return InkWell(
+                        onTap: () => PartyDetailDialog.show(
+                          context,
+                          party: sub.party,
+                          initialLedgerType: sub.ledgerType,
+                        ),
+                        borderRadius: BorderRadius.circular(8),
+                        child: Container(
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: AppColors.surface,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: AppColors.border),
+                          ),
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 38,
+                                height: 38,
+                                decoration: BoxDecoration(
+                                  color: accent.withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Icon(
+                                  isCust ? Icons.person_outline_rounded : Icons.local_shipping_outlined,
+                                  color: accent,
+                                  size: 18,
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                          decoration: BoxDecoration(
+                                            color: accent.withValues(alpha: 0.1),
+                                            borderRadius: BorderRadius.circular(4),
+                                          ),
+                                          child: Text(
+                                            sub.code,
+                                            style: AppTypography.metadata.copyWith(
+                                              fontFamily: 'monospace',
+                                              fontWeight: FontWeight.bold,
+                                              fontSize: 10.5,
+                                              color: accent,
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Flexible(
+                                          child: Text(
+                                            isCust ? 'AR Subledger' : 'AP Subledger',
+                                            style: AppTypography.metadata.copyWith(fontSize: 10, color: accent),
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      sub.name,
+                                      style: AppTypography.bodyMedium.copyWith(fontWeight: FontWeight.w600),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    Text(
+                                      isCust ? 'Control: 1200 • Normal: DEBIT' : 'Control: 2010 • Normal: CREDIT',
+                                      style: AppTypography.metadata.copyWith(fontSize: 11),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.end,
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Text(
+                                    CurrencyFormatter.formatBHD(sub.balance),
+                                    style: AppTypography.financialMetricMedium.copyWith(fontSize: 13.5),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    'View Statement →',
+                                    style: AppTypography.metadata.copyWith(
+                                      fontSize: 10.5,
+                                      color: AppColors.primaryAccent,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    }
                     final acc = filteredAccounts[idx];
                     return InkWell(
                       onTap: () => setState(() {
@@ -755,7 +933,18 @@ class _AccountsLedgerScreenState extends State<AccountsLedgerScreen> {
                                       JournalEntryDetailModal.show(
                                         context,
                                         entry: tx.entry,
-                                        onOpenInvoice: (inv) => widget.onNavigate?.call('invoicing'),
+                                        onOpenInvoice: (inv) {
+                                          final store = ApexScope.of(context).apexStore;
+                                          final numStr = inv.invoiceNumber.trim();
+                                          if (numStr.toUpperCase().startsWith('BILL-') ||
+                                              numStr.toUpperCase().startsWith('PUR-')) {
+                                            store.requestOpenPurchaseBill(numStr);
+                                            widget.onNavigate?.call('purchases');
+                                          } else {
+                                            store.requestOpenInvoice(numStr);
+                                            widget.onNavigate?.call('invoicing');
+                                          }
+                                        },
                                       );
                                     },
                                     child: Wrap(

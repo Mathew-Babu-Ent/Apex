@@ -25,6 +25,9 @@ export class SaleCashRuleV1 implements ITransactionRule<SaleCashEventPayload> {
           debit: BHDDecimal.roundBHD(p.amount),
           credit: new Decimal(0),
           description: `Receipt ${ctx.referenceNumber} - Payment received (${p.accountCode})`,
+          ...(p.accountCode === '1200' && (p.partyId ?? ctx.partyId)
+            ? { partyId: p.partyId ?? ctx.partyId }
+            : {}),
         });
       }
     } else {
@@ -33,6 +36,7 @@ export class SaleCashRuleV1 implements ITransactionRule<SaleCashEventPayload> {
         debit: total,
         credit: new Decimal(0),
         description: `Receipt ${ctx.referenceNumber} - Payment received`,
+        ...(paymentAccount === '1200' && ctx.partyId ? { partyId: ctx.partyId } : {}),
       });
     }
 

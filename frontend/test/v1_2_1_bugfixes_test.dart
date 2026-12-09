@@ -28,14 +28,14 @@ import 'package:frontend/modules/finance/chart_of_accounts_screen.dart';
 import 'package:frontend/modules/inventory/inventory_screen.dart';
 
 void main() {
-  testWidgets('ApexSplashScreen centers core content in viewport and displays v1.2.2', (tester) async {
+  testWidgets('ApexSplashScreen centers core content in viewport and displays v1.2.3', (tester) async {
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
     await tester.pumpWidget(const MaterialApp(home: ApexSplashScreen()));
 
-    expect(find.text('v1.2.2 • Bahrain Commercial Suite'), findsOneWidget);
+    expect(find.text('v1.2.3 • Bahrain Commercial Suite'), findsOneWidget);
     expect(find.text('A P E X'), findsOneWidget);
 
     final titleCenter = tester.getCenter(find.text('A P E X'));
@@ -43,18 +43,18 @@ void main() {
     expect(titleCenter.dy, greaterThan(250.0));
   });
 
-  testWidgets('TermsAcceptanceModal displays unified v1.2.2 badge & AuthUserModel enforces v1.2.2', (tester) async {
+  testWidgets('TermsAcceptanceModal displays unified v1.2.3 badge & AuthUserModel enforces v1.2.3', (tester) async {
     tester.view.physicalSize = const Size(1280, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
-    expect(AppConfig.defaultAppVersion, '1.2.2');
+    expect(AppConfig.defaultAppVersion, '1.2.3');
     expect(
       AuthUserModel(id: 'u1', email: 'a@b.com', fullName: 'A', tosAcceptedVersion: '1.0.0').hasAcceptedCurrentTerms,
       isFalse,
     );
     expect(
-      AuthUserModel(id: 'u1', email: 'a@b.com', fullName: 'A', tosAcceptedVersion: '1.2.2').hasAcceptedCurrentTerms,
+      AuthUserModel(id: 'u1', email: 'a@b.com', fullName: 'A', tosAcceptedVersion: '1.2.3').hasAcceptedCurrentTerms,
       isTrue,
     );
 
@@ -82,7 +82,7 @@ void main() {
       ),
     );
 
-    expect(find.text('v1.2.2'), findsOneWidget);
+    expect(find.text('v1.2.3'), findsOneWidget);
   });
 
   test('matchesDateRange handles inclusive day boundaries cleanly', () {
@@ -104,7 +104,7 @@ void main() {
     final tokenStore = MemoryTokenStore();
     await tokenStore.saveToken('jwt.offline.test');
     await tokenStore.saveSessionJson(jsonEncode({
-      'user': {'id': 'u1', 'email': 'owner@apex.bh', 'fullName': 'Owner', 'tosAcceptedVersion': '1.2.2'},
+      'user': {'id': 'u1', 'email': 'owner@apex.bh', 'fullName': 'Owner', 'tosAcceptedVersion': '1.2.3'},
       'company': {'id': 'comp-1', 'name': 'Offline Co', 'currency': 'BHD'},
       'roles': ['Owner'],
       'permissions': ['accounting.accounts.view'],
@@ -275,7 +275,7 @@ void main() {
     final tokenStore = MemoryTokenStore();
     await tokenStore.saveToken('jwt.offline.test');
     await tokenStore.saveSessionJson(jsonEncode({
-      'user': {'id': 'u1', 'email': 'owner@apex.bh', 'fullName': 'Owner', 'tosAcceptedVersion': '1.2.2'},
+      'user': {'id': 'u1', 'email': 'owner@apex.bh', 'fullName': 'Owner', 'tosAcceptedVersion': '1.2.3'},
       'company': {'id': 'comp-offline-1', 'name': 'Offline Co', 'currency': 'BHD'},
       'roles': ['Owner'],
       'permissions': ['accounting.accounts.view', 'invoicing.create', 'accounting.journal.post'],
@@ -467,7 +467,7 @@ void main() {
     final tokenStore = MemoryTokenStore();
     await tokenStore.saveToken('jwt.shell.test');
     await tokenStore.saveSessionJson(jsonEncode({
-      'user': {'id': 'u1', 'email': 'owner@apex.bh', 'fullName': 'Owner', 'tosAcceptedVersion': '1.2.2'},
+      'user': {'id': 'u1', 'email': 'owner@apex.bh', 'fullName': 'Owner', 'tosAcceptedVersion': '1.2.3'},
       'company': {'id': 'comp-shell-1', 'name': 'Shell Co', 'currency': 'BHD'},
       'roles': ['Owner'],
       'permissions': ['analytics.financial.view', 'accounting.accounts.view', 'accounting.reports.view', 'inventory.view', 'sales.view'],

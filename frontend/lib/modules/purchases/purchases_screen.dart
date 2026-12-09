@@ -1,12 +1,16 @@
+import 'dart:convert';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
+import '../../core/config/platform_helper.dart';
 import '../../core/models/apex_models.dart';
 import '../../core/services/apex_scope.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_typography.dart';
 import '../../core/utils/currency_formatter.dart';
+import '../../core/utils/receipt_pdf_helper.dart';
+import '../../widgets/edit_journal_entry_modal.dart';
 import '../../core/widgets/app_card.dart';
 import '../../core/widgets/app_table_pagination.dart';
 import '../../core/widgets/date_range_filter_button.dart';
@@ -46,7 +50,14 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
     if (!mounted) return;
     setState(() => _isLoading = true);
     try {
-      await ApexScope.of(context).apexStore.loadPurchases();
+      final store = ApexScope.of(context).apexStore;
+      await store.loadPurchases();
+      if (store.parties.isEmpty) {
+        await store.loadParties(role: 'ALL', includeInactive: false);
+      }
+      if (store.members.isEmpty) {
+        await store.loadTeamAndRbac();
+      }
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -67,41 +78,30 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
       barrierDismissible: false,
       builder: (ctx) => _CreatePurchaseBillModal(
         onBillCreated: (newBill) async {
-          // Ensure supplier exists in PostgreSQL and obtain its UUID
-          var supplierId = store.suppliers
-              .where((s) => s.name.toLowerCase() == newBill.vendorCompany.toLowerCase())
-              .map((s) => s.id)
-              .firstOrNull;
-          if (supplierId == null) {
-            await store.createSupplier({
-              'name': newBill.vendorCompany,
-              if (newBill.vendorName.isNotEmpty) 'contactPerson': newBill.vendorName,
-              if (newBill.vendorPhone.isNotEmpty) 'phone': newBill.vendorPhone,
-              if (newBill.vendorEmail.contains('@')) 'email': newBill.vendorEmail,
-            });
-            supplierId = store.suppliers
-                .where((s) => s.name.toLowerCase() == newBill.vendorCompany.toLowerCase())
-                .map((s) => s.id)
-                .firstOrNull;
-          }
-          if (supplierId == null) {
-            if (mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Could not register supplier record.'), backgroundColor: AppColors.danger),
-              );
-            }
-            return;
-          }
+          final isPaidNow = newBill.status == 'Paid';
+          final fundingSource = !isPaidNow
+              ? 'CREDIT'
+              : newBill.fundingSource;
+          final legacySource = !isPaidNow
+              ? 'CREDIT'
+              : (fundingSource == 'CASH' ? 'CASH' : 'BANK');
 
-          final source = newBill.status == 'Paid'
-              ? (newBill.paymentSource == 'Cash' ? 'CASH' : 'BANK')
-              : 'CREDIT';
-
+          final hasExistingSup = newBill.supplierId != null && newBill.supplierId!.isNotEmpty;
           final res = await store.createPurchaseBill({
-            'supplierId': supplierId,
+            if (hasExistingSup) 'supplierId': newBill.supplierId,
+            if (!hasExistingSup)
+              'newSupplier': {
+                'name': newBill.vendorCompany,
+                if (newBill.vendorPhone.isNotEmpty && newBill.vendorPhone != '—') 'phone': newBill.vendorPhone,
+                if (newBill.vendorEmail.contains('@')) 'email': newBill.vendorEmail,
+              },
             'billDate': newBill.billDate.toUtc().toIso8601String(),
             'dueDate': newBill.dueDate.toUtc().toIso8601String(),
-            'paymentSource': source,
+            'paymentSource': legacySource,
+            'fundingSource': fundingSource,
+            if (newBill.fundedByUserId != null && newBill.fundedByUserId!.isNotEmpty) 'fundedByUserId': newBill.fundedByUserId,
+            if (newBill.fundedByPartyId != null && newBill.fundedByPartyId!.isNotEmpty) 'fundedByPartyId': newBill.fundedByPartyId,
+            if (newBill.fundedByLabel != null && newBill.fundedByLabel!.isNotEmpty) 'fundedByLabel': newBill.fundedByLabel,
             if (newBill.notes.isNotEmpty) 'notes': newBill.notes,
             'items': newBill.items
                 .map((it) => {
@@ -140,6 +140,9 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
     final amtCtrl = TextEditingController(text: bill.balanceDue.toStringAsFixed(3));
     final cashSplitCtrl = TextEditingController(text: (bill.balanceDue / 2).toStringAsFixed(3));
     final bankSplitCtrl = TextEditingController(text: (bill.balanceDue - (bill.balanceDue / 2)).toStringAsFixed(3));
+    final funderLabelCtrl = TextEditingController();
+    final funderOptions = _buildFunderOptions(store, includeParties: true);
+    String? selectedFunderKey = funderOptions.isNotEmpty ? funderOptions.first.key : null;
     String source = 'BANK';
     final confirmed = await showDialog<bool>(
       context: context,
@@ -170,9 +173,12 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
                   initialValue: source,
                   decoration: const InputDecoration(labelText: 'Payment Source'),
                   items: const [
-                    DropdownMenuItem(value: 'BANK', child: Text('Bank Transfer / BenefitPay')),
-                    DropdownMenuItem(value: 'CASH', child: Text('Cash Drawer')),
+                    DropdownMenuItem(value: 'BANK', child: Text('Bank Transfer / BenefitPay (1020)')),
+                    DropdownMenuItem(value: 'CASH', child: Text('Cash Drawer (1010)')),
                     DropdownMenuItem(value: 'SPLIT', child: Text('Split Payment (Cash + Bank)')),
+                    DropdownMenuItem(value: 'EMPLOYEE_REIMBURSABLE', child: Text('Paid by Employee (Reimbursable · 2030)')),
+                    DropdownMenuItem(value: 'SHAREHOLDER_LOAN', child: Text('Paid by Shareholder (Loan · 2040)')),
+                    DropdownMenuItem(value: 'OWNER_CAPITAL', child: Text('Paid by Owner (Capital · 3010)')),
                   ],
                   onChanged: (v) {
                     setModalState(() {
@@ -183,6 +189,41 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
                     });
                   },
                 ),
+                if (source == 'EMPLOYEE_REIMBURSABLE' || source == 'SHAREHOLDER_LOAN' || source == 'OWNER_CAPITAL') ...[
+                  const SizedBox(height: 12),
+                  Builder(
+                    builder: (_) {
+                      final options = _buildFunderOptions(
+                        store,
+                        includeParties: source != 'EMPLOYEE_REIMBURSABLE',
+                      );
+                      final activeKey = options.any((o) => o.key == selectedFunderKey)
+                          ? selectedFunderKey
+                          : (options.isNotEmpty ? options.first.key : null);
+                      if (options.isNotEmpty) {
+                        return DropdownButtonFormField<String>(
+                          value: activeKey,
+                          isExpanded: true,
+                          decoration: InputDecoration(
+                            labelText: source == 'EMPLOYEE_REIMBURSABLE'
+                                ? 'Employee (User) *'
+                                : 'Shareholder / Owner (User or Party) *',
+                          ),
+                          items: options
+                              .map((o) => DropdownMenuItem(value: o.key, child: Text(o.label, overflow: TextOverflow.ellipsis)))
+                              .toList(),
+                          onChanged: (v) => setModalState(() => selectedFunderKey = v),
+                        );
+                      }
+                      return TextField(
+                        controller: funderLabelCtrl,
+                        decoration: InputDecoration(
+                          labelText: source == 'EMPLOYEE_REIMBURSABLE' ? 'Employee Name *' : 'Shareholder / Owner Name *',
+                        ),
+                      );
+                    },
+                  ),
+                ],
                 if (source == 'SPLIT') ...[
                   const SizedBox(height: 12),
                   Row(
@@ -219,10 +260,19 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
 
     final cashAmt = source == 'SPLIT' ? double.tryParse(cashSplitCtrl.text) : null;
     final bankAmt = source == 'SPLIT' ? double.tryParse(bankSplitCtrl.text) : null;
+    final isThirdParty = source == 'EMPLOYEE_REIMBURSABLE' || source == 'SHAREHOLDER_LOAN' || source == 'OWNER_CAPITAL';
+    final finalFunderOptions = _buildFunderOptions(store, includeParties: source != 'EMPLOYEE_REIMBURSABLE');
+    final activeFunderKey = finalFunderOptions.any((o) => o.key == selectedFunderKey)
+        ? selectedFunderKey
+        : (finalFunderOptions.isNotEmpty ? finalFunderOptions.first.key : null);
+    final parsedFunder = _parseFunderKey(activeFunderKey);
 
     final res = await store.payPurchaseBill(bill.id, {
       'amount': double.tryParse(amtCtrl.text) ?? bill.balanceDue,
       'paymentSource': source,
+      if (isThirdParty && parsedFunder.userId != null) 'fundedByUserId': parsedFunder.userId,
+      if (isThirdParty && parsedFunder.partyId != null) 'fundedByPartyId': parsedFunder.partyId,
+      if (funderLabelCtrl.text.trim().isNotEmpty) 'fundedByLabel': funderLabelCtrl.text.trim(),
       if (cashAmt != null) 'cashAmount': cashAmt,
       if (bankAmt != null) 'bankAmount': bankAmt,
     });
@@ -246,7 +296,295 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
     );
   }
 
+  Future<void> _exportBillPdf(PurchaseBillModel bill) async {
+    final scope = ApexScope.of(context);
+    final company = scope.authService.currentCompany;
+    final store = scope.apexStore;
+    final dateStr = DateFormat('yyyy-MM-dd').format(bill.billDate);
+
+    final pdfBytes = ReceiptPdfHelper.buildReceiptPdf(
+      companyName: company?.name ?? 'Apex Business',
+      crNumber: company?.crNumber,
+      vatNumber: company?.vatNumber,
+      documentTitle: 'PURCHASE BILL / INVOICE',
+      documentNumber: bill.billNumber,
+      dateStr: dateStr,
+      partyLabel: '${bill.vendorCompany} (${bill.vendorName})',
+      paymentMethod: bill.paymentSource,
+      lines: bill.items
+          .map((it) => PdfReceiptLine(
+                description: it.description,
+                quantity: it.quantity,
+                unitPrice: it.unitCost,
+                lineTotal: it.totalAmount,
+              ))
+          .toList(),
+      subtotal: bill.subtotal,
+      taxTotal: bill.taxAmount,
+      total: bill.totalAmount,
+    );
+
+    try {
+      final folder = await store.ensureDefaultReceiptsFolder();
+      final savedPath = await PlatformHelper.saveFileToDirectory(folder, '${bill.billNumber}.pdf', pdfBytes);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          SnackBar(
+            content: Text('Purchase Bill PDF saved to $savedPath'),
+            backgroundColor: AppColors.success,
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          SnackBar(
+            content: Text('Could not export Purchase Bill PDF: $e'),
+            backgroundColor: AppColors.danger,
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+    }
+  }
+
+  Future<void> _openVendorBillFilePreview(StockMovementModel mov) async {
+    final store = ApexScope.of(context).apexStore;
+    try {
+      final rec = await store.getStockMovementReceipt(mov.id);
+      if (!mounted) return;
+      final fileName = rec.fileName ?? mov.receiptPhotoName ?? 'vendor_bill';
+      final rawData = rec.fileData ?? '';
+      Uint8List? imageBytes;
+      if (rawData.startsWith('data:image/') && rawData.contains(',')) {
+        imageBytes = base64Decode(rawData.split(',').last);
+      }
+
+      showDialog(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Row(
+            children: [
+              const Icon(Icons.attachment_outlined, color: AppColors.primaryAccent),
+              const SizedBox(width: 8),
+              Expanded(child: Text('Vendor Bill File: $fileName', overflow: TextOverflow.ellipsis)),
+            ],
+          ),
+          content: SizedBox(
+            width: 560,
+            height: 440,
+            child: imageBytes != null
+                ? InteractiveViewer(child: Image.memory(imageBytes, fit: BoxFit.contain))
+                : Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.picture_as_pdf_outlined, size: 54, color: AppColors.primaryAccent),
+                        const SizedBox(height: 12),
+                        Text(fileName, style: AppTypography.cardHeading),
+                        const SizedBox(height: 8),
+                        Text(
+                          rawData.isEmpty
+                              ? 'No file payload attached.'
+                              : 'PDF/Document attached in PostgreSQL & local cache.',
+                          style: AppTypography.metadata,
+                        ),
+                      ],
+                    ),
+                  ),
+          ),
+          actions: [
+            if (rawData.contains(','))
+              OutlinedButton.icon(
+                onPressed: () async {
+                  final bytes = base64Decode(rawData.split(',').last);
+                  final folder = await store.ensureDefaultReceiptsFolder();
+                  final saved = await PlatformHelper.saveFileToDirectory(folder, fileName, bytes);
+                  if (!mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Saved to $saved'), backgroundColor: AppColors.success),
+                  );
+                },
+                icon: const Icon(Icons.download, size: 16),
+                label: const Text('Save File'),
+              ),
+            ElevatedButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+          ],
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not load vendor bill file: $e'), backgroundColor: AppColors.danger),
+      );
+    }
+  }
+
+  Future<void> _openEditLinkedJournal(String journalEntryId) async {
+    final store = ApexScope.of(context).apexStore;
+    final je = await store.fetchLinkedJournalEntry(journalEntryId: journalEntryId);
+    if (!mounted) return;
+    if (je == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Linked Journal Entry not found.')),
+      );
+      return;
+    }
+    EditJournalEntryModal.show(context, entry: je);
+  }
+
+  void _openEditBillDetailsDialog(PurchaseBillModel bill) {
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _EditPurchaseBillLinesModal(bill: bill),
+    );
+  }
+
+  void _openRevertBillPaymentDialog(PurchaseBillModel bill) {
+    final store = ApexScope.of(context).apexStore;
+    final reasonCtrl = TextEditingController();
+    bool isSubmitting = false;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) => AlertDialog(
+          title: Text('Revert Payment: ${bill.billNumber}'),
+          content: SizedBox(
+            width: 420,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'This reverses the ${CurrencyFormatter.formatBHD(bill.paidAmount)} Cash/Bank payment back to Unpaid (Pending) so you can edit or cancel this bill cleanly.',
+                  style: AppTypography.bodySecondary,
+                ),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: reasonCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Reason (Optional)',
+                    hintText: 'e.g. Correcting supplier bill items',
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            OutlinedButton(
+              onPressed: isSubmitting ? null : () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: AppColors.warning),
+              onPressed: isSubmitting
+                  ? null
+                  : () async {
+                      setModalState(() => isSubmitting = true);
+                      final res = await store.revertPurchaseBillPayment(
+                        bill.id,
+                        reason: reasonCtrl.text.trim(),
+                      );
+                      if (!ctx.mounted) return;
+                      Navigator.pop(ctx);
+                      if (!mounted) return;
+                      ScaffoldMessenger.of(context)
+                        ..clearSnackBars()
+                        ..showSnackBar(
+                          SnackBar(
+                            content: Text(res.message),
+                            backgroundColor: res.success ? AppColors.success : AppColors.danger,
+                            behavior: SnackBarBehavior.floating,
+                          ),
+                        );
+                    },
+              child: Text(isSubmitting ? 'Reverting...' : 'Revert to Unpaid'),
+            ),
+          ],
+        ),
+      ),
+    ).then((_) => reasonCtrl.dispose());
+  }
+
+  void _openCancelBillDialog(PurchaseBillModel bill) {
+    final store = ApexScope.of(context).apexStore;
+    final reasonCtrl = TextEditingController();
+    bool isSubmitting = false;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) => AlertDialog(
+          title: Text('Cancel Bill: ${bill.billNumber}'),
+          content: SizedBox(
+            width: 420,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Cancelling marks ${bill.billNumber} as Cancelled (keeping sequential numbering gapless) and posts a full ledger reversal.',
+                  style: AppTypography.bodySecondary,
+                ),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: reasonCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Cancellation Reason (Optional)',
+                    hintText: 'e.g. Duplicate bill or vendor cancelled order',
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            OutlinedButton(
+              onPressed: isSubmitting ? null : () => Navigator.pop(ctx),
+              child: const Text('Keep Bill'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: AppColors.danger),
+              onPressed: isSubmitting
+                  ? null
+                  : () async {
+                      setModalState(() => isSubmitting = true);
+                      final res = await store.cancelPurchaseBill(
+                        bill.id,
+                        reason: reasonCtrl.text.trim(),
+                      );
+                      if (!ctx.mounted) return;
+                      Navigator.pop(ctx);
+                      if (!mounted) return;
+                      ScaffoldMessenger.of(context)
+                        ..clearSnackBars()
+                        ..showSnackBar(
+                          SnackBar(
+                            content: Text(res.message),
+                            backgroundColor: res.success ? AppColors.success : AppColors.danger,
+                            behavior: SnackBarBehavior.floating,
+                          ),
+                        );
+                    },
+              child: Text(isSubmitting ? 'Cancelling...' : 'Confirm Cancellation'),
+            ),
+          ],
+        ),
+      ),
+    ).then((_) => reasonCtrl.dispose());
+  }
+
   void _openBillPreview(PurchaseBillModel bill) {
+    final scope = ApexScope.of(context);
+    final company = scope.authService.currentCompany;
+    final store = scope.apexStore;
+    final attachedMov = store.stockMovements
+        .where((m) => m.reference == bill.billNumber && m.hasReceipt)
+        .firstOrNull;
     showDialog(
       context: context,
       builder: (ctx) => Dialog(
@@ -298,15 +636,35 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
                     children: [
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(bill.vendorCompany, style: AppTypography.pageHeading.copyWith(color: const Color(0xFF0F172A), fontSize: 20)),
-                              const SizedBox(height: 4),
-                              Text('Contact Person: ${bill.vendorName}', style: AppTypography.bodyMedium.copyWith(color: const Color(0xFF475569))),
-                              Text('Phone: ${bill.vendorPhone} • Email: ${bill.vendorEmail}', style: AppTypography.metadata.copyWith(color: const Color(0xFF64748B))),
-                            ],
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text('FROM SUPPLIER', style: AppTypography.tableHeader),
+                                const SizedBox(height: 4),
+                                Text(bill.vendorCompany, style: AppTypography.pageHeading.copyWith(color: const Color(0xFF0F172A), fontSize: 19)),
+                                const SizedBox(height: 4),
+                                Text('Contact Person: ${bill.vendorName}', style: AppTypography.bodyMedium.copyWith(color: const Color(0xFF475569))),
+                                Text('Phone: ${bill.vendorPhone} • Email: ${bill.vendorEmail}', style: AppTypography.metadata.copyWith(color: const Color(0xFF64748B))),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 16),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text('BILL TO (BUYER)', style: AppTypography.tableHeader),
+                                const SizedBox(height: 4),
+                                Text(company?.name ?? 'Apex Business', style: AppTypography.cardHeading.copyWith(color: const Color(0xFF0F172A))),
+                                if ((company?.crNumber ?? '').isNotEmpty)
+                                  Text('CR: ${company!.crNumber}', style: AppTypography.metadata.copyWith(color: const Color(0xFF64748B))),
+                                if ((company?.vatNumber ?? '').isNotEmpty)
+                                  Text('VAT TRN: ${company!.vatNumber}', style: AppTypography.metadata.copyWith(color: const Color(0xFF64748B))),
+                              ],
+                            ),
                           ),
                           Column(
                             crossAxisAlignment: CrossAxisAlignment.end,
@@ -403,6 +761,14 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
                                     Text(CurrencyFormatter.formatBHD(bill.totalAmount), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: AppColors.primaryAccent)),
                                   ],
                                 ),
+                                const SizedBox(height: 4),
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    const Text('Amount Paid:', style: TextStyle(color: AppColors.success, fontSize: 12)),
+                                    Text(CurrencyFormatter.formatBHD(bill.paidAmount), style: const TextStyle(fontWeight: FontWeight.w600, color: AppColors.success, fontSize: 12)),
+                                  ],
+                                ),
                                 if (bill.creditedAmount > 0) ...[
                                   const SizedBox(height: 4),
                                   Row(
@@ -413,6 +779,14 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
                                     ],
                                   ),
                                 ],
+                                const SizedBox(height: 4),
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    const Text('Balance Due:', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5, color: Color(0xFF0F172A))),
+                                    Text(CurrencyFormatter.formatBHD(bill.balanceDue), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF0F172A))),
+                                  ],
+                                ),
                               ],
                             ),
                           ),
@@ -437,12 +811,57 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
                   borderRadius: BorderRadius.vertical(bottom: Radius.circular(10)),
                   border: Border(top: BorderSide(color: Color(0xFFE2E8F0))),
                 ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
+                child: Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: 8,
+                  runSpacing: 8,
                   children: [
                     OutlinedButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+                    OutlinedButton.icon(
+                      onPressed: () => _exportBillPdf(bill),
+                      icon: const Icon(Icons.picture_as_pdf_outlined, size: 16),
+                      label: const Text('Export PDF'),
+                    ),
+                    if (attachedMov != null)
+                      OutlinedButton.icon(
+                        onPressed: () => _openVendorBillFilePreview(attachedMov),
+                        icon: const Icon(Icons.attachment_outlined, size: 16),
+                        label: const Text('View Vendor Bill File'),
+                      ),
+                    if (bill.journalEntryId != null && bill.journalEntryId!.isNotEmpty)
+                      OutlinedButton.icon(
+                        onPressed: () => _openEditLinkedJournal(bill.journalEntryId!),
+                        icon: const Icon(Icons.account_balance_wallet_outlined, size: 16),
+                        label: const Text('Edit Journal Entry'),
+                      ),
                     if (bill.status != 'Cancelled') ...[
-                      const SizedBox(width: 10),
+                      if (bill.paidAmount > 0)
+                        OutlinedButton.icon(
+                          onPressed: () {
+                            Navigator.pop(ctx);
+                            _openRevertBillPaymentDialog(bill);
+                          },
+                          icon: const Icon(Icons.undo_rounded, size: 16, color: AppColors.warning),
+                          label: const Text('Revert to Unpaid'),
+                        )
+                      else ...[
+                        OutlinedButton.icon(
+                          onPressed: () {
+                            Navigator.pop(ctx);
+                            _openEditBillDetailsDialog(bill);
+                          },
+                          icon: const Icon(Icons.edit_outlined, size: 16),
+                          label: const Text('Edit Bill'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () {
+                            Navigator.pop(ctx);
+                            _openCancelBillDialog(bill);
+                          },
+                          icon: const Icon(Icons.cancel_outlined, size: 16, color: AppColors.danger),
+                          label: const Text('Cancel Bill'),
+                        ),
+                      ],
                       OutlinedButton.icon(
                         onPressed: () {
                           Navigator.pop(ctx);
@@ -452,15 +871,15 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
                         label: const Text('Issue Vendor Credit'),
                       ),
                     ],
-                    const SizedBox(width: 10),
-                    ElevatedButton.icon(
-                      onPressed: () {
-                        Navigator.pop(ctx);
-                        _openEditBillDialog(bill);
-                      },
-                      icon: const Icon(Icons.edit, size: 16),
-                      label: const Text('Record Payment'),
-                    ),
+                    if (bill.status != 'Paid' && bill.status != 'Cancelled')
+                      ElevatedButton.icon(
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          _openEditBillDialog(bill);
+                        },
+                        icon: const Icon(Icons.payments_outlined, size: 16),
+                        label: const Text('Record Payment'),
+                      ),
                   ],
                 ),
               ),
@@ -508,6 +927,28 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
 
   Widget _buildView(BuildContext context) {
     final store = ApexScope.of(context).apexStore;
+    final pendingBillNo = store.pendingPurchaseBillNumber;
+    if (pendingBillNo != null) {
+      store.pendingPurchaseBillNumber = null;
+      final matchedBill = store.purchaseBills.where((b) => b.billNumber == pendingBillNo).firstOrNull;
+      if (matchedBill != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          setState(() => _activeTab = 'BILLS');
+          _openBillPreview(matchedBill);
+        });
+      } else {
+        WidgetsBinding.instance.addPostFrameCallback((_) async {
+          await store.loadPurchases();
+          if (!mounted) return;
+          final reloaded = store.purchaseBills.where((b) => b.billNumber == pendingBillNo).firstOrNull;
+          if (reloaded != null) {
+            setState(() => _activeTab = 'BILLS');
+            _openBillPreview(reloaded);
+          }
+        });
+      }
+    }
     final double totalBilled = store.purchaseBills.fold(0.0, (sum, b) => sum + b.totalAmount);
     final double pendingAmount = store.purchaseBills
         .where((b) => b.status != 'Paid')
@@ -773,7 +1214,7 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
                     child: DropdownButton<String>(
                       value: _selectedStatus,
                       style: AppTypography.bodyMedium,
-                      items: ['All', 'Paid', 'Pending', 'Overdue']
+                      items: ['All', 'Paid', 'Pending', 'Overdue', 'Cancelled']
                           .map((s) => DropdownMenuItem(value: s, child: Text('Status: $s')))
                           .toList(),
                       onChanged: (val) {
@@ -869,7 +1310,18 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
                                       children: [
                                         Padding(
                                           padding: const EdgeInsets.all(12),
-                                          child: Text(bill.billNumber, style: AppTypography.bodyMedium.copyWith(fontWeight: FontWeight.w600, color: AppColors.primaryAccent)),
+                                          child: InkWell(
+                                            onTap: () => _openBillPreview(bill),
+                                            borderRadius: BorderRadius.circular(4),
+                                            child: Text(
+                                              bill.billNumber,
+                                              style: AppTypography.bodyMedium.copyWith(
+                                                fontWeight: FontWeight.w600,
+                                                color: AppColors.primaryAccent,
+                                                decoration: TextDecoration.underline,
+                                              ),
+                                            ),
+                                          ),
                                         ),
                                         Padding(
                                           padding: const EdgeInsets.all(12),
@@ -929,16 +1381,41 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
                                                 icon: const Icon(Icons.remove_red_eye_outlined, size: 16, color: AppColors.secondaryText),
                                                 constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
                                                 padding: EdgeInsets.zero,
-                                                tooltip: 'View Bill Details',
+                                                tooltip: 'View Bill Invoice',
                                                 onPressed: () => _openBillPreview(bill),
                                               ),
-                                              IconButton(
-                                                icon: const Icon(Icons.edit_outlined, size: 16, color: AppColors.secondaryText),
-                                                constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
-                                                padding: EdgeInsets.zero,
-                                                tooltip: 'Record Bill Payment',
-                                                onPressed: () => _openEditBillDialog(bill),
-                                              ),
+                                              if (bill.status != 'Paid' && bill.status != 'Cancelled')
+                                                IconButton(
+                                                  icon: const Icon(Icons.payments_outlined, size: 16, color: AppColors.success),
+                                                  constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                                                  padding: EdgeInsets.zero,
+                                                  tooltip: 'Record Bill Payment',
+                                                  onPressed: () => _openEditBillDialog(bill),
+                                                ),
+                                              if (bill.paidAmount > 0 && bill.status != 'Cancelled')
+                                                IconButton(
+                                                  icon: const Icon(Icons.undo_rounded, size: 16, color: AppColors.warning),
+                                                  constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                                                  padding: EdgeInsets.zero,
+                                                  tooltip: 'Revert Paid Bill to Unpaid',
+                                                  onPressed: () => _openRevertBillPaymentDialog(bill),
+                                                ),
+                                              if (bill.paidAmount == 0 && bill.status != 'Cancelled') ...[
+                                                IconButton(
+                                                  icon: const Icon(Icons.edit_outlined, size: 16, color: AppColors.primaryAccent),
+                                                  constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                                                  padding: EdgeInsets.zero,
+                                                  tooltip: 'Edit Bill Lines & Details',
+                                                  onPressed: () => _openEditBillDetailsDialog(bill),
+                                                ),
+                                                IconButton(
+                                                  icon: const Icon(Icons.cancel_outlined, size: 16, color: AppColors.danger),
+                                                  constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                                                  padding: EdgeInsets.zero,
+                                                  tooltip: 'Cancel Bill (Preserve Sequential #)',
+                                                  onPressed: () => _openCancelBillDialog(bill),
+                                                ),
+                                              ],
                                               IconButton(
                                                 icon: const Icon(Icons.assignment_returned_outlined, size: 16, color: AppColors.primaryAccent),
                                                 constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
@@ -1227,9 +1704,13 @@ class _CreatePurchaseBillModalState extends State<_CreatePurchaseBillModal> {
   final _vendorNameCtrl = TextEditingController();
   final _vendorPhoneCtrl = TextEditingController();
   final _vendorEmailCtrl = TextEditingController();
+  final _funderLabelCtrl = TextEditingController();
   final _notesCtrl = TextEditingController();
 
-  String _paymentSource = 'Bank';
+  bool _createNewSupplier = false;
+  String? _selectedSupplierId;
+  String _paymentSource = 'BANK_TRANSFER';
+  String? _selectedFunderKey;
   String _category = 'Inventory Restock';
   String _status = 'Paid';
   String _vatTreatment = 'standard';
@@ -1287,43 +1768,96 @@ class _CreatePurchaseBillModalState extends State<_CreatePurchaseBillModal> {
               ),
               const Divider(height: 20, color: AppColors.border),
 
-              // Vendor details
-              Text('Supplier / Vendor Details', style: AppTypography.cardHeading.copyWith(fontSize: 13)),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _vendorCompanyCtrl,
-                      decoration: const InputDecoration(labelText: 'Vendor Company Name *', hintText: 'e.g. Al-Hilal Supplies'),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: TextField(
-                      controller: _vendorNameCtrl,
-                      decoration: const InputDecoration(labelText: 'Contact Person Name', hintText: 'e.g. Ali Ahmed'),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _vendorPhoneCtrl,
-                      decoration: const InputDecoration(labelText: 'Phone Number', hintText: '+971 4 000 0000'),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: TextField(
-                      controller: _vendorEmailCtrl,
-                      decoration: const InputDecoration(labelText: 'Email Address', hintText: 'orders@vendor.com'),
-                    ),
-                  ),
-                ],
+              // Vendor details (Explicit Existing Supplier vs + Create New Supplier)
+              Builder(
+                builder: (context) {
+                  final store = ApexScope.of(context).apexStore;
+                  final suppliers = store.suppliers;
+                  final members = store.members;
+                  if (suppliers.isEmpty && !_createNewSupplier) {
+                    _createNewSupplier = true;
+                  }
+                  if (!_createNewSupplier && _selectedSupplierId == null && suppliers.isNotEmpty) {
+                    _selectedSupplierId = suppliers.first.id;
+                  }
+                  if (_selectedFunderKey == null && members.isNotEmpty) {
+                    _selectedFunderKey = 'USER:${members.first.userId}';
+                  }
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text('Supplier / Vendor (AP 2010) *', style: AppTypography.cardHeading.copyWith(fontSize: 13)),
+                          SegmentedButton<bool>(
+                            segments: const [
+                              ButtonSegment(value: false, label: Text('Existing Supplier')),
+                              ButtonSegment(value: true, label: Text('+ New Supplier')),
+                            ],
+                            selected: {_createNewSupplier},
+                            onSelectionChanged: (s) => setState(() => _createNewSupplier = s.first),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      if (!_createNewSupplier)
+                        DropdownButtonFormField<String>(
+                          value: suppliers.any((s) => s.id == _selectedSupplierId)
+                              ? _selectedSupplierId
+                              : (suppliers.isNotEmpty ? suppliers.first.id : null),
+                          isExpanded: true,
+                          decoration: const InputDecoration(labelText: 'Select Linked Supplier Party *'),
+                          items: suppliers
+                              .map((s) => DropdownMenuItem(value: s.id, child: Text(s.name, overflow: TextOverflow.ellipsis)))
+                              .toList(),
+                          onChanged: (val) => setState(() => _selectedSupplierId = val),
+                        )
+                      else ...[
+                        Text(
+                          'A linked Supplier Party & AP sub-ledger will be created automatically.',
+                          style: AppTypography.metadata.copyWith(color: AppColors.primaryAccent),
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: _vendorCompanyCtrl,
+                                decoration: const InputDecoration(labelText: 'Vendor Company Name *', hintText: 'e.g. Al-Hilal Supplies'),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: TextField(
+                                controller: _vendorNameCtrl,
+                                decoration: const InputDecoration(labelText: 'Contact Person Name', hintText: 'e.g. Ali Ahmed'),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: _vendorPhoneCtrl,
+                                decoration: const InputDecoration(labelText: 'Phone Number', hintText: '+973 3000 0000'),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: TextField(
+                                controller: _vendorEmailCtrl,
+                                decoration: const InputDecoration(labelText: 'Email Address', hintText: 'orders@vendor.com'),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ],
+                  );
+                },
               ),
 
               const SizedBox(height: 18),
@@ -1334,10 +1868,14 @@ class _CreatePurchaseBillModalState extends State<_CreatePurchaseBillModal> {
                   Expanded(
                     child: DropdownButtonFormField<String>(
                       value: _paymentSource,
+                      isExpanded: true,
                       decoration: const InputDecoration(labelText: 'Disbursement Source'),
                       items: const [
-                        DropdownMenuItem(value: 'Bank', child: Text('Bank')),
-                        DropdownMenuItem(value: 'Cash', child: Text('Cash')),
+                        DropdownMenuItem(value: 'BANK_TRANSFER', child: Text('Company Bank (1020)')),
+                        DropdownMenuItem(value: 'CASH', child: Text('Company Cash (1010)')),
+                        DropdownMenuItem(value: 'EMPLOYEE_REIMBURSABLE', child: Text('Paid by Employee (2030)')),
+                        DropdownMenuItem(value: 'SHAREHOLDER_LOAN', child: Text('Paid by Shareholder (Loan 2040)')),
+                        DropdownMenuItem(value: 'OWNER_CAPITAL', child: Text('Paid by Owner (Capital 3010)')),
                       ],
                       onChanged: (val) => setState(() => _paymentSource = val ?? _paymentSource),
                     ),
@@ -1370,6 +1908,47 @@ class _CreatePurchaseBillModalState extends State<_CreatePurchaseBillModal> {
                   ),
                 ],
               ),
+              if (_status == 'Paid' &&
+                  (_paymentSource == 'EMPLOYEE_REIMBURSABLE' ||
+                      _paymentSource == 'SHAREHOLDER_LOAN' ||
+                      _paymentSource == 'OWNER_CAPITAL')) ...[
+                const SizedBox(height: 12),
+                Builder(
+                  builder: (context) {
+                    final store = ApexScope.of(context).apexStore;
+                    final options = _buildFunderOptions(
+                      store,
+                      includeParties: _paymentSource != 'EMPLOYEE_REIMBURSABLE',
+                    );
+                    final activeKey = options.any((o) => o.key == _selectedFunderKey)
+                        ? _selectedFunderKey
+                        : (options.isNotEmpty ? options.first.key : null);
+                    if (options.isNotEmpty) {
+                      return DropdownButtonFormField<String>(
+                        value: activeKey,
+                        isExpanded: true,
+                        decoration: InputDecoration(
+                          labelText: _paymentSource == 'EMPLOYEE_REIMBURSABLE'
+                              ? 'Paid by Employee (User) *'
+                              : 'Paid by Shareholder / Owner (User or Party) *',
+                        ),
+                        items: options
+                            .map((o) => DropdownMenuItem(value: o.key, child: Text(o.label, overflow: TextOverflow.ellipsis)))
+                            .toList(),
+                        onChanged: (val) => setState(() => _selectedFunderKey = val),
+                      );
+                    }
+                    return TextField(
+                      controller: _funderLabelCtrl,
+                      decoration: InputDecoration(
+                        labelText: _paymentSource == 'EMPLOYEE_REIMBURSABLE'
+                            ? 'Employee Name *'
+                            : 'Shareholder / Owner Name *',
+                      ),
+                    );
+                  },
+                ),
+              ],
 
               const SizedBox(height: 18),
               Text('Bill Line Items', style: AppTypography.cardHeading.copyWith(fontSize: 13)),
@@ -1485,13 +2064,45 @@ class _CreatePurchaseBillModalState extends State<_CreatePurchaseBillModal> {
                         ? null
                         : () {
                             final store = ApexScope.of(context).apexStore;
+                            final selectedSup = !_createNewSupplier
+                                ? store.suppliers.where((s) => s.id == _selectedSupplierId).firstOrNull
+                                : null;
+                            if (!_createNewSupplier && selectedSup == null) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(content: Text('Please select an existing supplier or create a new one.'), backgroundColor: AppColors.danger),
+                              );
+                              return;
+                            }
+                            if (_createNewSupplier && _vendorCompanyCtrl.text.trim().length < 2) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(content: Text('Please enter the new supplier company name.'), backgroundColor: AppColors.danger),
+                              );
+                              return;
+                            }
+                            final isThirdParty = _status == 'Paid' &&
+                                (_paymentSource == 'EMPLOYEE_REIMBURSABLE' ||
+                                    _paymentSource == 'SHAREHOLDER_LOAN' ||
+                                    _paymentSource == 'OWNER_CAPITAL');
+                            final funderOptions = _buildFunderOptions(
+                              store,
+                              includeParties: _paymentSource != 'EMPLOYEE_REIMBURSABLE',
+                            );
+                            final activeFunderKey = funderOptions.any((o) => o.key == _selectedFunderKey)
+                                ? _selectedFunderKey
+                                : (funderOptions.isNotEmpty ? funderOptions.first.key : null);
+                            final parsedFunder = _parseFunderKey(activeFunderKey);
+                            final selectedOptionLabel = funderOptions
+                                .where((o) => o.key == activeFunderKey)
+                                .firstOrNull
+                                ?.label;
                             final newBill = PurchaseBillModel(
                               id: 'bill_${DateTime.now().millisecondsSinceEpoch}',
                               billNumber: 'BILL-${DateTime.now().year}-${(store.purchaseBills.length + 1).toString().padLeft(4, '0')}',
-                              vendorName: _vendorNameCtrl.text.trim().isEmpty ? 'Direct Supplier' : _vendorNameCtrl.text.trim(),
-                              vendorCompany: _vendorCompanyCtrl.text.trim().isEmpty ? 'Commercial Supplier W.L.L.' : _vendorCompanyCtrl.text.trim(),
-                              vendorPhone: _vendorPhoneCtrl.text.trim().isEmpty ? '+971 4 000 0000' : _vendorPhoneCtrl.text.trim(),
-                              vendorEmail: _vendorEmailCtrl.text.trim().isEmpty ? 'info@supplier.com' : _vendorEmailCtrl.text.trim(),
+                              supplierId: selectedSup?.id,
+                              vendorName: selectedSup?.name ?? (_vendorNameCtrl.text.trim().isEmpty ? 'Direct Supplier' : _vendorNameCtrl.text.trim()),
+                              vendorCompany: selectedSup?.name ?? _vendorCompanyCtrl.text.trim(),
+                              vendorPhone: selectedSup?.phone ?? (_vendorPhoneCtrl.text.trim().isEmpty ? '—' : _vendorPhoneCtrl.text.trim()),
+                              vendorEmail: selectedSup?.email ?? (_vendorEmailCtrl.text.trim().isEmpty ? '—' : _vendorEmailCtrl.text.trim()),
                               billDate: DateTime.now(),
                               dueDate: DateTime.now().add(const Duration(days: 30)),
                               subtotal: subtotal,
@@ -1499,7 +2110,15 @@ class _CreatePurchaseBillModalState extends State<_CreatePurchaseBillModal> {
                               totalAmount: totalAmount,
                               paidAmount: _status == 'Paid' ? totalAmount : 0.0,
                               status: _status,
-                              paymentSource: _paymentSource,
+                              paymentSource: _status == 'Paid' ? (_paymentSource == 'CASH' ? 'Cash' : 'Bank') : 'Credit',
+                              fundingSource: _status == 'Paid' ? _paymentSource : 'CREDIT',
+                              fundedByUserId: isThirdParty ? parsedFunder.userId : null,
+                              fundedByPartyId: isThirdParty ? parsedFunder.partyId : null,
+                              fundedByLabel: isThirdParty
+                                  ? (_funderLabelCtrl.text.trim().isNotEmpty
+                                      ? _funderLabelCtrl.text.trim()
+                                      : selectedOptionLabel)
+                                  : null,
                               category: _category,
                               items: List.from(_items),
                               notes: _notesCtrl.text.trim(),
@@ -1678,4 +2297,343 @@ class _EditPurchaseBillModalState extends State<_EditPurchaseBillModal> {
       ),
     );
   }
+}
+
+/// Full Purchase Bill Editor (Unpaid / Pending bills):
+/// Edit supplier, dates, notes, and add/edit/delete line items while re-balancing the ledger.
+class _EditPurchaseBillLinesModal extends StatefulWidget {
+  final PurchaseBillModel bill;
+
+  const _EditPurchaseBillLinesModal({required this.bill});
+
+  @override
+  State<_EditPurchaseBillLinesModal> createState() => _EditPurchaseBillLinesModalState();
+}
+
+class _EditPurchaseBillLinesModalState extends State<_EditPurchaseBillLinesModal> {
+  String? _supplierId;
+  late DateTime _billDate;
+  late DateTime _dueDate;
+  late final TextEditingController _notesCtrl;
+  final List<_EditableBillLine> _lines = [];
+  bool _isSaving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _supplierId = widget.bill.supplierId;
+    _billDate = widget.bill.billDate;
+    _dueDate = widget.bill.dueDate;
+    _notesCtrl = TextEditingController(text: widget.bill.notes);
+    for (final it in widget.bill.items) {
+      _lines.add(_EditableBillLine(
+        productId: it.productId,
+        descCtrl: TextEditingController(text: it.description),
+        qtyCtrl: TextEditingController(text: it.quantity.toString()),
+        costCtrl: TextEditingController(text: it.unitCost.toStringAsFixed(3)),
+        taxRate: it.taxRate,
+      ));
+    }
+    if (_lines.isEmpty) {
+      _lines.add(_EditableBillLine(
+        descCtrl: TextEditingController(text: 'Purchase Item'),
+        qtyCtrl: TextEditingController(text: '1'),
+        costCtrl: TextEditingController(text: widget.bill.subtotal.toStringAsFixed(3)),
+        taxRate: widget.bill.taxAmount > 0 ? 0.10 : 0.0,
+      ));
+    }
+  }
+
+  @override
+  void dispose() {
+    _notesCtrl.dispose();
+    for (final l in _lines) {
+      l.dispose();
+    }
+    super.dispose();
+  }
+
+  double get _subtotal => _lines.fold(0.0, (s, l) => s + l.lineSub);
+  double get _tax => _lines.fold(0.0, (s, l) => s + l.lineTax);
+  double get _total => _subtotal + _tax;
+
+  @override
+  Widget build(BuildContext context) {
+    final store = ApexScope.of(context).apexStore;
+    final suppliers = store.suppliers;
+
+    return Dialog(
+      child: Container(
+        width: 700,
+        padding: const EdgeInsets.all(24),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text('Edit Purchase Bill: ${widget.bill.billNumber}', style: AppTypography.sectionHeading),
+                  IconButton(
+                    icon: const Icon(Icons.close, size: 18),
+                    onPressed: _isSaving ? null : () => Navigator.pop(context),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              if (suppliers.isNotEmpty) ...[
+                DropdownButtonFormField<String>(
+                  value: suppliers.any((s) => s.id == _supplierId) ? _supplierId : suppliers.first.id,
+                  decoration: const InputDecoration(labelText: 'Supplier / Vendor *'),
+                  items: suppliers
+                      .map((s) => DropdownMenuItem(value: s.id, child: Text(s.name)))
+                      .toList(),
+                  onChanged: (val) => setState(() => _supplierId = val),
+                ),
+                const SizedBox(height: 12),
+              ],
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () async {
+                        final picked = await showDatePicker(
+                          context: context,
+                          initialDate: _billDate,
+                          firstDate: DateTime(2020),
+                          lastDate: DateTime(2035),
+                        );
+                        if (picked != null) setState(() => _billDate = picked);
+                      },
+                      icon: const Icon(Icons.calendar_today, size: 15),
+                      label: Text('Bill Date: ${DateFormat('yyyy-MM-dd').format(_billDate)}'),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () async {
+                        final picked = await showDatePicker(
+                          context: context,
+                          initialDate: _dueDate,
+                          firstDate: DateTime(2020),
+                          lastDate: DateTime(2035),
+                        );
+                        if (picked != null) setState(() => _dueDate = picked);
+                      },
+                      icon: const Icon(Icons.event_outlined, size: 15),
+                      label: Text('Due Date: ${DateFormat('yyyy-MM-dd').format(_dueDate)}'),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text('LINE ITEMS', style: AppTypography.tableHeader),
+                  TextButton.icon(
+                    onPressed: () => setState(() {
+                      _lines.add(_EditableBillLine(
+                        descCtrl: TextEditingController(),
+                        qtyCtrl: TextEditingController(text: '1'),
+                        costCtrl: TextEditingController(text: '0.000'),
+                        taxRate: 0.10,
+                      ));
+                    }),
+                    icon: const Icon(Icons.add, size: 16),
+                    label: const Text('Add Item'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              ...List.generate(_lines.length, (idx) {
+                final line = _lines[idx];
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        flex: 4,
+                        child: TextField(
+                          controller: line.descCtrl,
+                          decoration: const InputDecoration(labelText: 'Item / Description'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        flex: 2,
+                        child: TextField(
+                          controller: line.qtyCtrl,
+                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                          onChanged: (_) => setState(() {}),
+                          decoration: const InputDecoration(labelText: 'Qty'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        flex: 2,
+                        child: TextField(
+                          controller: line.costCtrl,
+                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                          onChanged: (_) => setState(() {}),
+                          decoration: const InputDecoration(labelText: 'Unit Cost'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      SizedBox(
+                        width: 84,
+                        child: DropdownButtonFormField<double>(
+                          value: line.taxRate > 0 ? 0.10 : 0.0,
+                          decoration: const InputDecoration(labelText: 'VAT'),
+                          items: const [
+                            DropdownMenuItem(value: 0.10, child: Text('10%')),
+                            DropdownMenuItem(value: 0.0, child: Text('0%')),
+                          ],
+                          onChanged: (v) => setState(() => line.taxRate = v ?? 0.0),
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.delete_outline, color: AppColors.danger, size: 18),
+                        onPressed: _lines.length <= 1
+                            ? null
+                            : () => setState(() {
+                                  final removed = _lines.removeAt(idx);
+                                  removed.dispose();
+                                }),
+                      ),
+                    ],
+                  ),
+                );
+              }),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _notesCtrl,
+                maxLines: 2,
+                decoration: const InputDecoration(labelText: 'Notes / Memo'),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  Text('Subtotal: ${CurrencyFormatter.formatBHD(_subtotal)}  •  VAT: ${CurrencyFormatter.formatBHD(_tax)}  •  ', style: AppTypography.metadata),
+                  Text('Total: ${CurrencyFormatter.formatBHD(_total)}', style: AppTypography.cardHeading.copyWith(color: AppColors.primaryAccent)),
+                ],
+              ),
+              const SizedBox(height: 18),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  OutlinedButton(
+                    onPressed: _isSaving ? null : () => Navigator.pop(context),
+                    child: const Text('Cancel'),
+                  ),
+                  const SizedBox(width: 10),
+                  ElevatedButton(
+                    onPressed: _isSaving
+                        ? null
+                        : () async {
+                            final validItems = _lines
+                                .where((l) => l.descCtrl.text.trim().isNotEmpty && l.qty > 0)
+                                .map((l) => {
+                                      if (l.productId != null) 'productId': l.productId,
+                                      'description': l.descCtrl.text.trim(),
+                                      'quantity': l.qty,
+                                      'unitCost': l.cost,
+                                      'taxRate': l.taxRate,
+                                    })
+                                .toList();
+                            if (validItems.isEmpty) return;
+                            setState(() => _isSaving = true);
+                            final res = await store.updatePurchaseBill(widget.bill.id, {
+                              if (_supplierId != null) 'supplierId': _supplierId,
+                              'billDate': _billDate.toUtc().toIso8601String(),
+                              'dueDate': _dueDate.toUtc().toIso8601String(),
+                              'notes': _notesCtrl.text.trim(),
+                              'items': validItems,
+                            });
+                            if (!context.mounted) return;
+                            if (res.success) {
+                              Navigator.pop(context);
+                              ScaffoldMessenger.of(context)
+                                ..clearSnackBars()
+                                ..showSnackBar(
+                                  SnackBar(
+                                    content: Text(res.message),
+                                    backgroundColor: AppColors.success,
+                                    behavior: SnackBarBehavior.floating,
+                                  ),
+                                );
+                            } else {
+                              setState(() => _isSaving = false);
+                              ScaffoldMessenger.of(context)
+                                ..clearSnackBars()
+                                ..showSnackBar(
+                                  SnackBar(
+                                    content: Text(res.message),
+                                    backgroundColor: AppColors.danger,
+                                    behavior: SnackBarBehavior.floating,
+                                  ),
+                                );
+                            }
+                          },
+                    child: Text(_isSaving ? 'Saving...' : 'Save Changes & Re-Balance'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _EditableBillLine {
+  final String? productId;
+  final TextEditingController descCtrl;
+  final TextEditingController qtyCtrl;
+  final TextEditingController costCtrl;
+  double taxRate;
+
+  _EditableBillLine({
+    this.productId,
+    required this.descCtrl,
+    required this.qtyCtrl,
+    required this.costCtrl,
+    this.taxRate = 0.10,
+  });
+
+  double get qty => double.tryParse(qtyCtrl.text.trim()) ?? 0.0;
+  double get cost => double.tryParse(costCtrl.text.trim()) ?? 0.0;
+  double get lineSub => qty * cost;
+  double get lineTax => lineSub * taxRate;
+
+  void dispose() {
+    descCtrl.dispose();
+    qtyCtrl.dispose();
+    costCtrl.dispose();
+  }
+}
+
+/// Builds third-party funder options combining logged-in company members (`USER:<id>`)
+/// and, for Shareholder Loan / Owner Capital, external parties (`PARTY:<id>`).
+List<({String key, String label})> _buildFunderOptions(
+  dynamic store, {
+  required bool includeParties,
+}) {
+  final members = store.members as List;
+  final parties = includeParties ? (store.parties as List) : const [];
+  return [
+    ...members.map((m) => (key: 'USER:${m.userId}', label: '${m.name} (User · ${m.email})')),
+    ...parties.map((p) => (key: 'PARTY:${p.id}', label: '${p.name} (Party)')),
+  ];
+}
+
+({String? userId, String? partyId}) _parseFunderKey(String? key) {
+  if (key == null || key.isEmpty) return (userId: null, partyId: null);
+  if (key.startsWith('USER:')) return (userId: key.substring(5), partyId: null);
+  if (key.startsWith('PARTY:')) return (userId: null, partyId: key.substring(6));
+  return (userId: key, partyId: null);
 }

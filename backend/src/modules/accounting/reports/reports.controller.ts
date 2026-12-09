@@ -15,13 +15,25 @@ export const reportsRoutes: FastifyPluginAsync = async (app: FastifyInstance) =>
     {
       preHandler: [authenticate, requirePermissions('accounting.reports.view')],
       schema: {
-        description: 'Generate Trial Balance report verifying sum of debits equals sum of credits',
+        description:
+          'Generate Trial Balance report (As-Of Date or Date Range with Opening, Movement & Closing) verifying sum of debits equals sum of credits',
         tags: ['Financial Reports'],
         security: [{ bearerAuth: [] }],
         querystring: {
           type: 'object',
           properties: {
+            mode: { type: 'string', enum: ['AS_OF', 'RANGE'], default: 'AS_OF' },
             asOfDate: { type: 'string', example: '2026-12-31' },
+            startDate: { type: 'string', example: '2026-01-01' },
+            endDate: { type: 'string', example: '2026-12-31' },
+            compareAsOfDate: { type: 'string', example: '2025-12-31' },
+            accountFilter: {
+              type: 'string',
+              enum: ['ALL', 'WITH_TRANSACTIONS', 'NON_ZERO'],
+              default: 'ALL',
+            },
+            groupIds: { type: 'string', description: 'Comma-separated AccountGroup UUIDs' },
+            accountIds: { type: 'string', description: 'Comma-separated Account UUIDs' },
           },
         },
       },
@@ -29,7 +41,7 @@ export const reportsRoutes: FastifyPluginAsync = async (app: FastifyInstance) =>
     async (request, reply) => {
       const companyId = request.tenantContext!.companyId;
       const query = trialBalanceQuerySchema.parse(request.query);
-      const report = await ReportsService.getTrialBalance(companyId, query.asOfDate);
+      const report = await ReportsService.getTrialBalance(companyId, query);
       return reply.send({ report });
     }
   );
@@ -70,7 +82,8 @@ export const reportsRoutes: FastifyPluginAsync = async (app: FastifyInstance) =>
     {
       preHandler: [authenticate, requirePermissions('accounting.reports.view')],
       schema: {
-        description: 'Generate Profit & Loss Statement (Revenue, COGS, Gross Profit, Operating Expenses, Net Profit)',
+        description:
+          'Generate Profit & Loss Statement supporting Accrual/Cash basis, AccountGroup hierarchy, and Period Comparisons',
         tags: ['Financial Reports'],
         security: [{ bearerAuth: [] }],
         querystring: {
@@ -78,6 +91,16 @@ export const reportsRoutes: FastifyPluginAsync = async (app: FastifyInstance) =>
           properties: {
             startDate: { type: 'string', example: '2026-01-01' },
             endDate: { type: 'string', example: '2026-12-31' },
+            basis: { type: 'string', enum: ['ACCRUAL', 'CASH'], default: 'ACCRUAL' },
+            compareStartDate: { type: 'string', example: '2025-01-01' },
+            compareEndDate: { type: 'string', example: '2025-12-31' },
+            accountFilter: {
+              type: 'string',
+              enum: ['ALL', 'WITH_TRANSACTIONS', 'NON_ZERO'],
+              default: 'ALL',
+            },
+            groupIds: { type: 'string', description: 'Comma-separated AccountGroup UUIDs' },
+            accountIds: { type: 'string', description: 'Comma-separated Account UUIDs' },
           },
         },
       },
@@ -85,7 +108,7 @@ export const reportsRoutes: FastifyPluginAsync = async (app: FastifyInstance) =>
     async (request, reply) => {
       const companyId = request.tenantContext!.companyId;
       const query = profitAndLossQuerySchema.parse(request.query);
-      const report = await ReportsService.getProfitAndLoss(companyId, query.startDate, query.endDate);
+      const report = await ReportsService.getProfitAndLoss(companyId, query);
       return reply.send({ report });
     }
   );
@@ -96,13 +119,22 @@ export const reportsRoutes: FastifyPluginAsync = async (app: FastifyInstance) =>
     {
       preHandler: [authenticate, requirePermissions('accounting.reports.view')],
       schema: {
-        description: 'Generate Balance Sheet statement (Assets = Liabilities + Equity)',
+        description:
+          'Generate Balance Sheet statement (Assets = Liabilities + Equity) with AccountGroup hierarchy and As-Of comparisons',
         tags: ['Financial Reports'],
         security: [{ bearerAuth: [] }],
         querystring: {
           type: 'object',
           properties: {
             asOfDate: { type: 'string', example: '2026-12-31' },
+            compareAsOfDate: { type: 'string', example: '2025-12-31' },
+            accountFilter: {
+              type: 'string',
+              enum: ['ALL', 'WITH_TRANSACTIONS', 'NON_ZERO'],
+              default: 'ALL',
+            },
+            groupIds: { type: 'string', description: 'Comma-separated AccountGroup UUIDs' },
+            accountIds: { type: 'string', description: 'Comma-separated Account UUIDs' },
           },
         },
       },
@@ -110,7 +142,7 @@ export const reportsRoutes: FastifyPluginAsync = async (app: FastifyInstance) =>
     async (request, reply) => {
       const companyId = request.tenantContext!.companyId;
       const query = balanceSheetQuerySchema.parse(request.query);
-      const report = await ReportsService.getBalanceSheet(companyId, query.asOfDate);
+      const report = await ReportsService.getBalanceSheet(companyId, query);
       return reply.send({ report });
     }
   );

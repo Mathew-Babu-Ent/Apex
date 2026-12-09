@@ -4,6 +4,8 @@ import {
   adminLoginSchema,
   adminMfaSetupSchema,
   adminMfaVerifySchema,
+  provisionTenantSchema,
+  updateOnboardingRequestSchema,
   updateTenantStatusSchema,
 } from './admin.schemas.js';
 import { ReleasesService } from '../releases/releases.service.js';
@@ -274,6 +276,57 @@ export const adminRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
         const { isActive } = (request.body as { isActive?: boolean }) || {};
         const release = await ReleasesService.setReleaseActiveStatus(id, Boolean(isActive));
         return reply.send({ release });
+      }
+    );
+
+    // 8. Provision a new paid/approved tenant workspace + single-use Owner activation invite (Option A)
+    protectedAdmin.post(
+      '/tenants',
+      {
+        schema: {
+          description: 'Provision a new customer company and generate an Owner activation invite token',
+          tags: ['SaaS Super Admin'],
+          security: [{ bearerAuth: [] }],
+        },
+      },
+      async (request, reply) => {
+        const validated = provisionTenantSchema.parse(request.body);
+        const result = await AdminService.provisionTenantWithInvite(validated);
+        return reply.status(201).send(result);
+      }
+    );
+
+    // 9. List onboarding requests submitted from the public website
+    protectedAdmin.get(
+      '/onboarding-requests',
+      {
+        schema: {
+          description: 'List customer onboarding requests submitted from the public website',
+          tags: ['SaaS Super Admin'],
+          security: [{ bearerAuth: [] }],
+        },
+      },
+      async (_request, reply) => {
+        const requests = await AdminService.listOnboardingRequests();
+        return reply.send({ requests });
+      }
+    );
+
+    // 10. Reject or reopen an onboarding request
+    protectedAdmin.patch(
+      '/onboarding-requests/:id',
+      {
+        schema: {
+          description: 'Update onboarding request status (REJECTED or PENDING)',
+          tags: ['SaaS Super Admin'],
+          security: [{ bearerAuth: [] }],
+        },
+      },
+      async (request, reply) => {
+        const { id } = request.params as { id: string };
+        const validated = updateOnboardingRequestSchema.parse(request.body);
+        const updated = await AdminService.updateOnboardingRequestStatus(id, validated.status);
+        return reply.send({ request: updated });
       }
     );
   });

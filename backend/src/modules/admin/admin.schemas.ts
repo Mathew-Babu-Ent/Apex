@@ -32,3 +32,24 @@ export const broadcastAnnouncementSchema = z.object({
   level: z.enum(['INFO', 'WARNING', 'CRITICAL']),
   targetAudience: z.enum(['ALL', 'ACTIVE', 'TRIAL']).default('ALL'),
 });
+
+export const provisionTenantSchema = z
+  .object({
+    companyName: z.string().trim().min(2).max(160),
+    legalName: z.string().trim().min(2).max(160).optional(),
+    crNumber: z.string().trim().max(64).optional(),
+    vatNumber: z.string().trim().max(64).optional(),
+    address: z.string().trim().max(240).optional(),
+    ownerEmail: z.string().trim().email('Valid owner email is required').max(160),
+    planId: z.enum(['plan_starter', 'plan_growth', 'plan_enterprise']).default('plan_growth'),
+    billingCycle: z.enum(['MONTHLY', 'ANNUAL']).default('MONTHLY'),
+    status: z.enum(['ACTIVE', 'TRIAL']).default('ACTIVE'),
+    onboardingRequestId: z.string().uuid().optional(),
+  })
+  .strict();
+
+export const updateOnboardingRequestSchema = z
+  .object({
+    status: z.enum(['PENDING', 'REJECTED']),
+  })
+  .strict();

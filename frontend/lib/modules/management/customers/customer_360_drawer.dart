@@ -17,15 +17,24 @@ import '../../../core/widgets/date_range_filter_button.dart';
 class Customer360Drawer extends StatefulWidget {
   final String customerId;
   final String customerName;
+  final bool embedded;
+  final Function(String moduleKey)? onNavigate;
 
   const Customer360Drawer({
     super.key,
     required this.customerId,
     required this.customerName,
+    this.embedded = false,
+    this.onNavigate,
   });
 
   /// Opens the drawer as a smooth slide-in dialog from the right edge.
-  static void open(BuildContext context, {required String customerId, required String customerName}) {
+  static void open(
+    BuildContext context, {
+    required String customerId,
+    required String customerName,
+    Function(String moduleKey)? onNavigate,
+  }) {
     showGeneralDialog(
       context: context,
       barrierDismissible: true,
@@ -40,7 +49,11 @@ class Customer360Drawer extends StatefulWidget {
             child: SizedBox(
               width: MediaQuery.of(ctx).size.width.clamp(480.0, 720.0),
               height: double.infinity,
-              child: Customer360Drawer(customerId: customerId, customerName: customerName),
+              child: Customer360Drawer(
+                customerId: customerId,
+                customerName: customerName,
+                onNavigate: onNavigate,
+              ),
             ),
           ),
         );
@@ -59,6 +72,7 @@ class Customer360Drawer extends StatefulWidget {
 
 class _Customer360DrawerState extends State<Customer360Drawer> {
   bool _loading = true;
+  bool _didInit = false;
   Map<String, dynamic>? _statementData;
 
   String _dateRangeOption = 'ALL'; // ALL | THIS_MONTH | THIS_YEAR | CUSTOM
@@ -66,9 +80,14 @@ class _Customer360DrawerState extends State<Customer360Drawer> {
   DateTime? _customEnd;
 
   @override
-  void initState() {
-    super.initState();
-    _fetchStatement();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_didInit) {
+      _didInit = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _fetchStatement();
+      });
+    }
   }
 
   Future<void> _fetchStatement() async {
@@ -290,63 +309,67 @@ class _Customer360DrawerState extends State<Customer360Drawer> {
     final rawTxs = _statementData?['transactions'] as List? ?? [];
 
     return Container(
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         color: AppColors.primaryBackground,
-        boxShadow: [
-          BoxShadow(color: Colors.black26, blurRadius: 20, spreadRadius: 4),
-        ],
+        boxShadow: widget.embedded
+            ? null
+            : const [
+                BoxShadow(color: Colors.black26, blurRadius: 20, spreadRadius: 4),
+              ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Drawer Header
-          Container(
-            padding: const EdgeInsets.fromLTRB(24, 20, 16, 20),
-            color: AppColors.surface,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Expanded(
-                  child: Row(
-                    children: [
-                      Container(
-                        width: 44,
-                        height: 44,
-                        decoration: BoxDecoration(
-                          color: AppColors.primaryAccent.withOpacity(0.12),
-                          borderRadius: BorderRadius.circular(8),
+          if (!widget.embedded) ...[
+            // Drawer Header
+            Container(
+              padding: const EdgeInsets.fromLTRB(24, 20, 16, 20),
+              color: AppColors.surface,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 44,
+                          height: 44,
+                          decoration: BoxDecoration(
+                            color: AppColors.primaryAccent.withOpacity(0.12),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: const Icon(Icons.person, color: AppColors.primaryAccent, size: 24),
                         ),
-                        child: const Icon(Icons.person, color: AppColors.primaryAccent, size: 24),
-                      ),
-                      const SizedBox(width: 14),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(widget.customerName,
-                                style: AppTypography.cardHeading.copyWith(fontSize: 18),
-                                overflow: TextOverflow.ellipsis),
-                            const SizedBox(height: 2),
-                            Text(
-                              cust['phone']?.toString() ?? cust['email']?.toString() ?? 'Customer 360 & Ledger',
-                              style: AppTypography.metadata,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ],
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(widget.customerName,
+                                  style: AppTypography.cardHeading.copyWith(fontSize: 18),
+                                  overflow: TextOverflow.ellipsis),
+                              const SizedBox(height: 2),
+                              Text(
+                                cust['phone']?.toString() ?? cust['email']?.toString() ?? 'Customer 360 & Ledger',
+                                style: AppTypography.metadata,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
-                IconButton(
-                  icon: const Icon(Icons.close),
-                  onPressed: () => Navigator.pop(context),
-                  tooltip: 'Close Drawer',
-                ),
-              ],
+                  IconButton(
+                    icon: const Icon(Icons.close),
+                    onPressed: () => Navigator.pop(context),
+                    tooltip: 'Close Drawer',
+                  ),
+                ],
+              ),
             ),
-          ),
-          const Divider(height: 1, color: AppColors.border),
+            const Divider(height: 1, color: AppColors.border),
+          ],
 
           // Date Filter Bar & Export Actions
           Container(
@@ -515,8 +538,44 @@ class _Customer360DrawerState extends State<Customer360Drawer> {
                                     ),
                                     Padding(
                                       padding: const EdgeInsets.all(10),
-                                      child: Text(m['reference']?.toString() ?? '',
-                                          style: AppTypography.bodyMedium.copyWith(fontWeight: FontWeight.w600)),
+                                      child: Builder(
+                                        builder: (context) {
+                                          final ref = m['reference']?.toString() ?? '';
+                                          final upper = ref.toUpperCase();
+                                          final isLinkable = widget.onNavigate != null &&
+                                              (upper.startsWith('INV-') ||
+                                                  upper.startsWith('REC-') ||
+                                                  upper.startsWith('CN-') ||
+                                                  upper.startsWith('BILL-'));
+                                          if (!isLinkable) {
+                                            return Text(
+                                              ref,
+                                              style: AppTypography.bodyMedium.copyWith(fontWeight: FontWeight.w600),
+                                            );
+                                          }
+                                          return InkWell(
+                                            onTap: () {
+                                              final store = ApexScope.of(context).apexStore;
+                                              if (!widget.embedded) Navigator.pop(context);
+                                              if (upper.startsWith('BILL-')) {
+                                                store.requestOpenPurchaseBill(ref);
+                                                widget.onNavigate!('purchases');
+                                              } else {
+                                                store.requestOpenInvoice(ref);
+                                                widget.onNavigate!('invoicing');
+                                              }
+                                            },
+                                            child: Text(
+                                              ref,
+                                              style: AppTypography.bodyMedium.copyWith(
+                                                fontWeight: FontWeight.w600,
+                                                color: AppColors.primaryAccent,
+                                                decoration: TextDecoration.underline,
+                                              ),
+                                            ),
+                                          );
+                                        },
+                                      ),
                                     ),
                                     Padding(
                                       padding: const EdgeInsets.all(10),

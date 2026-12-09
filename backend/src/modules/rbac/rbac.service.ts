@@ -43,9 +43,49 @@ export class RbacService {
   }
 
   /**
+   * Ensures the Discord-style `@everyone` base role (`Members`) exists for the
+   * tenant and is attached to every company membership.
+   */
+  static async ensureMembersDefaultRole(companyId: string, tx: any = rawPrisma) {
+    let membersRole = await tx.role.findFirst({
+      where: { companyId, name: 'Members' },
+    });
+
+    if (!membersRole) {
+      membersRole = await tx.role.create({
+        data: {
+          companyId,
+          name: 'Members',
+          description: 'Default base role automatically assigned to all company members (like @everyone).',
+          colorHex: 0x64748B,
+          priority: 100,
+          isSystem: true,
+        },
+      });
+    }
+
+    const memberships = await tx.companyMembership.findMany({
+      where: { companyId },
+      select: { id: true },
+    });
+    if (memberships.length > 0) {
+      await tx.membershipRole.createMany({
+        data: memberships.map((m: { id: string }) => ({
+          membershipId: m.id,
+          roleId: membersRole.id,
+        })),
+        skipDuplicates: true,
+      });
+    }
+
+    return membersRole;
+  }
+
+  /**
    * List all company roles with their permission keys and assigned member counts.
    */
   static async listRoles(companyId: string) {
+    await this.ensureMembersDefaultRole(companyId);
     const roles = await rawPrisma.role.findMany({
       where: { companyId },
       include: {
@@ -135,8 +175,11 @@ export class RbacService {
       throw new NotFoundError('Role', roleId);
     }
 
+    const isMembersDefault = role.name === 'Members';
+
     // Prevent permission stripping or renaming on built-in system roles such as Owner (STRIDE: EoP).
-    if (role.isSystem) {
+    // The `@everyone`-style `Members` base role may have its permissions edited, but cannot be renamed/re-ranked.
+    if (role.isSystem && !isMembersDefault) {
       throw new ForbiddenError('System default roles (e.g. Owner, Cashier) cannot be modified.');
     }
 
@@ -157,10 +200,10 @@ export class RbacService {
       const updated = await tx.role.update({
         where: { id: roleId },
         data: {
-          name: input.name,
+          name: isMembersDefault ? 'Members' : input.name,
           description: input.description,
           colorHex: input.colorHex,
-          priority: input.priority,
+          priority: isMembersDefault ? 100 : input.priority,
         },
         include: {
           permissions: {

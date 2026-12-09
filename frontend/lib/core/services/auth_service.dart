@@ -289,6 +289,8 @@ class AuthService extends ChangeNotifier {
     String? vatNumber,
     String? address,
     String? skuPrefix,
+    int? fiscalYearStartMonth,
+    int? fiscalYearStartDay,
     Map<String, dynamic>? invoiceSettings,
   }) async {
     try {
@@ -300,6 +302,8 @@ class AuthService extends ChangeNotifier {
         if (address != null) 'address': address.trim(),
         if (skuPrefix != null && skuPrefix.trim().isNotEmpty)
           'skuPrefix': skuPrefix.trim().toUpperCase(),
+        if (fiscalYearStartMonth != null) 'fiscalYearStartMonth': fiscalYearStartMonth,
+        if (fiscalYearStartDay != null) 'fiscalYearStartDay': fiscalYearStartDay,
         if (invoiceSettings != null) 'invoiceSettings': invoiceSettings,
       });
       if (res['company'] is Map<String, dynamic>) {

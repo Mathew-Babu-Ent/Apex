@@ -22,11 +22,15 @@ model Company {
   currency         String   @default("BHD")
   currencyDecimals Int      @default(3) @map("currency_decimals")
   country          String   @default("BHR")
-  timezone         String   @default("Asia/Bahrain")
-  address          String?
+  timezone             String   @default("Asia/Bahrain")
+  fiscalYearStartMonth Int      @default(1) @map("fiscal_year_start_month")
+  fiscalYearStartDay   Int      @default(1) @map("fiscal_year_start_day")
+  address              String?
   skuPrefix        String   @default("PR") @map("sku_prefix")
   invoiceSettings  Json?    @map("invoice_settings")
   status           String   @default("ACTIVE")
+  planId           String   @default("plan_growth") @map("plan_id")
+  billingCycle     String   @default("MONTHLY") @map("billing_cycle")
   hasInventory     Boolean  @default(true) @map("has_inventory")
   createdAt        DateTime @default(now()) @map("created_at")
   updatedAt        DateTime @updatedAt @map("updated_at")
@@ -59,6 +63,15 @@ model Company {
   auditLogs          AuditLog[]
   idempotencyRecords IdempotencyRecord[]
   outboxEvents       OutboxEvent[]
+  parties            Party[]
+  customerProfiles   CustomerProfile[]
+  supplierProfiles   SupplierProfile[]
+  partyLedgers       PartyLedger[]
+  accountGroups      AccountGroup[]
+  receiptAllocations       ReceiptAllocation[]
+  paymentAllocations       PaymentAllocation[]
+  expensePayments          ExpensePayment[]
+  reimbursementSettlements ReimbursementSettlement[]
 
   @@map("companies")
 }
@@ -95,7 +108,13 @@ model User {
   deliveryNotes     DeliveryNote[]      @relation("DeliveryNoteCreatedBy")
   createdReconciliations   BankReconciliation[] @relation("ReconciliationCreatedBy")
   completedReconciliations BankReconciliation[] @relation("ReconciliationCompletedBy")
-  termsAcceptances  TermsAcceptanceLog[]
+  termsAcceptances         TermsAcceptanceLog[]
+  fundedExpenses           Expense[]                @relation("ExpenseFundedBy")
+  fundedPurchaseBills      PurchaseBill[]           @relation("PurchaseBillFundedBy")
+  fundedPaymentVouchers    PaymentVoucher[]         @relation("PaymentVoucherFundedBy")
+  fundedExpensePayments    ExpensePayment[]         @relation("ExpensePaymentFundedBy")
+  reimbursementBeneficiary ReimbursementSettlement[] @relation("ReimbursementBeneficiary")
+  reimbursementCreatedBy   ReimbursementSettlement[] @relation("ReimbursementCreatedBy")
 
   @@map("users")
 }
@@ -227,6 +246,55 @@ enum NormalBalance {
   CREDIT
 }
 
+enum GroupRootType {
+  ASSET
+  LIABILITY
+  EQUITY
+  INCOME
+  EXPENSE
+}
+
+enum ReportType {
+  BALANCE_SHEET
+  PROFIT_LOSS
+}
+
+enum PartyType {
+  INDIVIDUAL
+  COMPANY
+}
+
+enum PartyLedgerType {
+  CUSTOMER
+  SUPPLIER
+}
+
+model AccountGroup {
+  id            String        @id @default(uuid())
+  companyId     String        @map("company_id")
+  name          String
+  code          String?
+  parentGroupId String?       @map("parent_group_id")
+  rootType      GroupRootType @map("root_type")
+  normalBalance NormalBalance @map("normal_balance")
+  reportType    ReportType    @map("report_type")
+  sortOrder     Int           @default(0) @map("sort_order")
+  isSystem      Boolean       @default(false) @map("is_system")
+  isActive      Boolean       @default(true) @map("is_active")
+  createdAt     DateTime      @default(now()) @map("created_at")
+  updatedAt     DateTime      @updatedAt @map("updated_at")
+
+  company      Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  parentGroup  AccountGroup? @relation("AccountGroupHierarchy", fields: [parentGroupId], references: [id])
+  subgroups    AccountGroup[] @relation("AccountGroupHierarchy")
+  accounts     Account[]
+  partyLedgers PartyLedger[]
+
+  @@unique([companyId, name, parentGroupId])
+  @@index([companyId, rootType])
+  @@map("account_groups")
+}
+
 model Account {
   id            String          @id @default(uuid())
   companyId     String          @map("company_id")
@@ -235,23 +303,27 @@ model Account {
   category      AccountCategory
   normalBalance NormalBalance   @map("normal_balance")
   parentId      String?         @map("parent_id")
+  groupId       String?         @map("group_id")
   isActive      Boolean         @default(true) @map("is_active")
   isSystem      Boolean         @default(false) @map("is_system")
   createdAt     DateTime        @default(now()) @map("created_at")
 
-  company           Company           @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  parent            Account?          @relation("AccountHierarchy", fields: [parentId], references: [id])
-  children          Account[]         @relation("AccountHierarchy")
-  journalLines      JournalLine[]
-  expenseCategories ExpenseCategory[]
-  purchaseBills     PurchaseBill[]
-  vendorCredits     VendorCredit[]
-  purchaseOrders    PurchaseOrder[]
-  paymentVouchers   PaymentVoucher[]
+  company             Company              @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  parent              Account?             @relation("AccountHierarchy", fields: [parentId], references: [id])
+  children            Account[]            @relation("AccountHierarchy")
+  group               AccountGroup?        @relation(fields: [groupId], references: [id])
+  partyLedgers        PartyLedger[]
+  journalLines        JournalLine[]
+  expenseCategories   ExpenseCategory[]
+  purchaseBills       PurchaseBill[]
+  vendorCredits       VendorCredit[]
+  purchaseOrders      PurchaseOrder[]
+  paymentVouchers     PaymentVoucher[]
   bankReconciliations BankReconciliation[]
 
   @@unique([companyId, code])
   @@index([companyId, category])
+  @@index([groupId])
   @@map("accounts")
 }
 
@@ -289,8 +361,12 @@ model JournalEntry {
   vendorCredits   VendorCredit[]
   receiptVouchers ReceiptVoucher[]
   paymentVouchers PaymentVoucher[]
-  stockMovements  StockMovement[]
-  editAudits     JournalEditAudit[]
+  stockMovements     StockMovement[]
+  editAudits         JournalEditAudit[]
+  receiptAllocations       ReceiptAllocation[]
+  paymentAllocations       PaymentAllocation[]
+  expensePayments          ExpensePayment[]
+  reimbursementSettlements ReimbursementSettlement[]
 
   @@unique([companyId, entryNumber])
   @@index([companyId, transactionDate])
@@ -317,16 +393,22 @@ model JournalLine {
   id             String  @id @default(uuid())
   journalEntryId String  @map("journal_entry_id")
   accountId      String  @map("account_id")
+  partyId        String? @map("party_id")
+  partyLedgerId  String? @map("party_ledger_id")
   debit          Decimal @default(0) @db.Decimal(18, 3)
   credit         Decimal @default(0) @db.Decimal(18, 3)
   description    String?
 
   journalEntry        JournalEntry             @relation(fields: [journalEntryId], references: [id], onDelete: Cascade)
   account             Account                  @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  party               Party?                   @relation(fields: [partyId], references: [id], onDelete: SetNull)
+  partyLedger         PartyLedger?             @relation(fields: [partyLedgerId], references: [id], onDelete: SetNull)
   reconciliationLines BankReconciliationLine[]
 
   @@index([accountId])
   @@index([journalEntryId])
+  @@index([partyId])
+  @@index([partyLedgerId])
   @@map("journal_lines")
 }
 
@@ -427,25 +509,128 @@ model StockMovement {
   @@map("stock_movements")
 }
 
+model Party {
+  id            String    @id @default(uuid())
+  companyId     String    @map("company_id")
+  name          String
+  partyType     PartyType @default(INDIVIDUAL) @map("party_type")
+  contactPerson String?   @map("contact_person")
+  email         String?
+  phone         String?
+  crNumber      String?   @map("cr_number")
+  vatNumber     String?   @map("vat_number")
+  address       String?
+  notes         String?
+  isActive      Boolean   @default(true) @map("is_active")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  company         Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  customerProfile CustomerProfile?
+  supplierProfile SupplierProfile?
+  ledgers         PartyLedger[]
+  journalLines    JournalLine[]
+  customers       Customer[]
+  suppliers       Supplier[]
+  expenses        Expense[]
+  purchaseBills   PurchaseBill[]
+  fundedExpenses           Expense[]                 @relation("ExpenseFundedParty")
+  fundedPurchaseBills      PurchaseBill[]            @relation("PurchaseBillFundedParty")
+  fundedPaymentVouchers    PaymentVoucher[]          @relation("PaymentVoucherFundedParty")
+  fundedExpensePayments    ExpensePayment[]          @relation("ExpensePaymentFundedParty")
+  reimbursementBeneficiary ReimbursementSettlement[] @relation("ReimbursementBeneficiaryParty")
+
+  @@index([companyId, partyType])
+  @@index([companyId, isActive])
+  @@map("parties")
+}
+
+model CustomerProfile {
+  id               String   @id @default(uuid())
+  companyId        String   @map("company_id")
+  partyId          String   @unique @map("party_id")
+  legacyCustomerId String?  @unique @map("legacy_customer_id")
+  creditLimit      Decimal  @default(0) @map("credit_limit") @db.Decimal(18, 3)
+  paymentTerms     String   @default("DUE_ON_RECEIPT") @map("payment_terms")
+  allowCredit      Boolean  @default(true) @map("allow_credit")
+  allowTab         Boolean  @default(false) @map("allow_tab")
+  isActive         Boolean  @default(true) @map("is_active")
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  party   Party   @relation(fields: [partyId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, isActive])
+  @@map("customer_profiles")
+}
+
+model SupplierProfile {
+  id               String   @id @default(uuid())
+  companyId        String   @map("company_id")
+  partyId          String   @unique @map("party_id")
+  legacySupplierId String?  @unique @map("legacy_supplier_id")
+  paymentTerms     String   @default("NET_30") @map("payment_terms")
+  isActive         Boolean  @default(true) @map("is_active")
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  party   Party   @relation(fields: [partyId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, isActive])
+  @@map("supplier_profiles")
+}
+
+model PartyLedger {
+  id               String          @id @default(uuid())
+  companyId        String          @map("company_id")
+  partyId          String          @map("party_id")
+  ledgerType       PartyLedgerType @map("ledger_type")
+  controlAccountId String          @map("control_account_id")
+  groupId          String?         @map("group_id")
+  code             String // e.g. "AR-0001", "AP-0001"
+  name             String
+  isActive         Boolean         @default(true) @map("is_active")
+  createdAt        DateTime        @default(now()) @map("created_at")
+
+  company        Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  party          Party         @relation(fields: [partyId], references: [id], onDelete: Cascade)
+  controlAccount Account       @relation(fields: [controlAccountId], references: [id], onDelete: Restrict)
+  group          AccountGroup? @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  journalLines   JournalLine[]
+
+  @@unique([partyId, ledgerType])
+  @@unique([companyId, code])
+  @@index([companyId, ledgerType])
+  @@map("party_ledgers")
+}
+
 model Supplier {
   id            String   @id @default(uuid())
   companyId     String   @map("company_id")
+  partyId       String?  @map("party_id")
   name          String
   contactPerson String?  @map("contact_person")
   email         String?
   phone         String?
+  crNumber      String?  @map("cr_number")
   vatNumber     String?  @map("vat_number")
   address       String?
+  notes         String?
+  isActive      Boolean  @default(true) @map("is_active")
   createdAt     DateTime @default(now()) @map("created_at")
 
-  company        Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  expenses       Expense[]
-  purchaseBills  PurchaseBill[]
+  company         Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  party           Party?           @relation(fields: [partyId], references: [id], onDelete: SetNull)
+  expenses        Expense[]
+  purchaseBills   PurchaseBill[]
   vendorCredits   VendorCredit[]
   purchaseOrders  PurchaseOrder[]
   paymentVouchers PaymentVoucher[]
   stockMovements  StockMovement[]
 
+  @@index([partyId])
   @@map("suppliers")
 }
 
@@ -456,6 +641,7 @@ model Supplier {
 model Customer {
   id              String   @id @default(uuid())
   companyId       String   @map("company_id")
+  partyId         String?  @map("party_id")
   name            String
   category        String   @default("CUSTOMER") // CUSTOMER, CORPORATE, TAB
   email           String?
@@ -468,8 +654,9 @@ model Customer {
   isActive        Boolean  @default(true) @map("is_active")
   createdAt       DateTime @default(now()) @map("created_at")
 
-  company     Company      @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  sales       Sale[]
+  company         Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  party           Party?           @relation(fields: [partyId], references: [id], onDelete: SetNull)
+  sales           Sale[]
   invoices        Invoice[]
   creditNotes     CreditNote[]
   estimates       Estimate[]
@@ -477,6 +664,7 @@ model Customer {
   deliveryNotes   DeliveryNote[]
 
   @@index([companyId, category])
+  @@index([partyId])
   @@map("customers")
 }
 
@@ -613,10 +801,11 @@ model Invoice {
   company     Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
   sale        Sale?         @relation(fields: [saleId], references: [id])
   customer    Customer?     @relation(fields: [customerId], references: [id])
-  lines           InvoiceLine[]
-  creditNotes     CreditNote[]
-  receiptVouchers ReceiptVoucher[]
-  deliveryNotes   DeliveryNote[]
+  lines              InvoiceLine[]
+  creditNotes        CreditNote[]
+  receiptVouchers    ReceiptVoucher[]
+  receiptAllocations ReceiptAllocation[]
+  deliveryNotes      DeliveryNote[]
 
   @@unique([companyId, invoiceNumber])
   @@index([companyId, status])
@@ -672,6 +861,22 @@ enum PaymentSource {
   CREDIT
 }
 
+enum DisbursementSource {
+  CASH
+  BANK_TRANSFER
+  CREDIT
+  EMPLOYEE_REIMBURSABLE
+  SHAREHOLDER_LOAN
+  OWNER_CAPITAL
+}
+
+enum ExpensePaymentStatus {
+  PAID
+  PARTIALLY_PAID
+  PENDING
+  CANCELLED
+}
+
 enum RecurringFrequency {
   DAILY
   WEEKLY
@@ -702,29 +907,104 @@ model ExpenseCategory {
 }
 
 model Expense {
-  id             String   @id @default(uuid())
-  companyId      String   @map("company_id")
-  categoryId     String   @map("category_id")
-  supplierId     String?  @map("supplier_id")
-  journalEntryId String?  @map("journal_entry_id")
-  amount         Decimal  @db.Decimal(18, 3)
-  taxAmount      Decimal  @default(0) @map("tax_amount") @db.Decimal(18, 3)
-  total          Decimal  @db.Decimal(18, 3)
-  paymentMethod   String   @map("payment_method") // CASH, BANK_TRANSFER, PETTY_CASH
-  expenseDate     DateTime @default(now()) @map("expense_date") @db.Date
-  description     String
-  receiptUrl      String?  @map("receipt_url")
-  receiptFileName String?  @map("receipt_file_name")
-  receiptFileData String?  @map("receipt_file_data")
-  createdAt       DateTime @default(now()) @map("created_at")
+  id                  String                @id @default(uuid())
+  companyId           String                @map("company_id")
+  categoryId          String                @map("category_id")
+  supplierId          String?               @map("supplier_id")
+  partyId             String?               @map("party_id")
+  payeeName           String?               @map("payee_name")
+  journalEntryId      String?               @map("journal_entry_id")
+  amount              Decimal               @db.Decimal(18, 3)
+  taxAmount           Decimal               @default(0) @map("tax_amount") @db.Decimal(18, 3)
+  total               Decimal               @db.Decimal(18, 3)
+  paidAmount          Decimal               @default(0) @map("paid_amount") @db.Decimal(18, 3)
+  balanceDue          Decimal               @default(0) @map("balance_due") @db.Decimal(18, 3)
+  status              String                @default("PAID") // PAID | PARTIALLY_PAID | PENDING | CANCELLED (legacy UNPAID/PARTIAL supported)
+  paymentMethod       String                @map("payment_method") // CASH, BANK_TRANSFER, PETTY_CASH, CREDIT, EMPLOYEE_REIMBURSABLE, SHAREHOLDER_LOAN, OWNER_CAPITAL
+  fundingSource       DisbursementSource?   @map("funding_source")
+  fundedByUserId      String?               @map("funded_by_user_id")
+  fundedByPartyId     String?               @map("funded_by_party_id")
+  fundedByLabel       String?               @map("funded_by_label")
+  reimbursementStatus ExpensePaymentStatus? @map("reimbursement_status")
+  reimbursedAmount    Decimal               @default(0) @map("reimbursed_amount") @db.Decimal(18, 3)
+  expenseDate         DateTime              @default(now()) @map("expense_date") @db.Date
+  dueDate             DateTime?             @map("due_date") @db.Date
+  description         String
+  receiptUrl          String?               @map("receipt_url")
+  receiptFileName     String?               @map("receipt_file_name")
+  receiptFileData     String?               @map("receipt_file_data")
+  createdAt           DateTime              @default(now()) @map("created_at")
 
-  company      Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  category     ExpenseCategory @relation(fields: [categoryId], references: [id])
-  supplier     Supplier?       @relation(fields: [supplierId], references: [id])
-  journalEntry JournalEntry?   @relation(fields: [journalEntryId], references: [id])
+  company            Company             @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  category           ExpenseCategory     @relation(fields: [categoryId], references: [id])
+  supplier           Supplier?           @relation(fields: [supplierId], references: [id])
+  party              Party?              @relation(fields: [partyId], references: [id])
+  fundedByUser       User?               @relation("ExpenseFundedBy", fields: [fundedByUserId], references: [id])
+  fundedByParty      Party?              @relation("ExpenseFundedParty", fields: [fundedByPartyId], references: [id])
+  journalEntry       JournalEntry?       @relation(fields: [journalEntryId], references: [id])
+  paymentAllocations PaymentAllocation[]
+  expensePayments    ExpensePayment[]
 
   @@index([companyId, expenseDate])
+  @@index([companyId, status])
+  @@index([companyId, reimbursementStatus])
   @@map("expenses")
+}
+
+model ExpensePayment {
+  id                  String                @id @default(uuid())
+  companyId           String                @map("company_id")
+  expenseId           String                @map("expense_id")
+  amount              Decimal               @db.Decimal(18, 3)
+  paymentDate         DateTime              @default(now()) @map("payment_date") @db.Date
+  paymentSource       DisbursementSource    @map("payment_source")
+  fundedByUserId      String?               @map("funded_by_user_id")
+  fundedByPartyId     String?               @map("funded_by_party_id")
+  fundedByLabel       String?               @map("funded_by_label")
+  reimbursementStatus ExpensePaymentStatus? @map("reimbursement_status")
+  reimbursedAmount    Decimal               @default(0) @map("reimbursed_amount") @db.Decimal(18, 3)
+  reference           String?
+  notes               String?
+  journalEntryId      String?               @map("journal_entry_id")
+  isReversed          Boolean               @default(false) @map("is_reversed")
+  createdAt           DateTime              @default(now()) @map("created_at")
+
+  company      Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  expense      Expense       @relation(fields: [expenseId], references: [id], onDelete: Cascade)
+  fundedByUser User?         @relation("ExpensePaymentFundedBy", fields: [fundedByUserId], references: [id])
+  fundedByParty Party?       @relation("ExpensePaymentFundedParty", fields: [fundedByPartyId], references: [id])
+  journalEntry JournalEntry? @relation(fields: [journalEntryId], references: [id])
+
+  @@index([companyId, expenseId])
+  @@index([companyId, reimbursementStatus])
+  @@map("expense_payments")
+}
+
+model ReimbursementSettlement {
+  id                   String             @id @default(uuid())
+  companyId            String             @map("company_id")
+  liabilityAccountCode String             @map("liability_account_code") // 2030 or 2040
+  beneficiaryUserId    String?            @map("beneficiary_user_id")
+  beneficiaryPartyId   String?            @map("beneficiary_party_id")
+  beneficiaryLabel     String?            @map("beneficiary_label")
+  sourceType           String             @map("source_type") // EXPENSE | PURCHASE_BILL | BILL_PAYMENT | EXPENSE_PAYMENT
+  sourceId             String             @map("source_id")
+  amount               Decimal            @db.Decimal(18, 3)
+  disbursementSource   DisbursementSource @map("disbursement_source") // CASH | BANK_TRANSFER
+  journalEntryId       String?            @map("journal_entry_id")
+  createdById          String             @map("created_by")
+  notes                String?
+  createdAt            DateTime           @default(now()) @map("created_at")
+
+  company         Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  beneficiaryUser User?         @relation("ReimbursementBeneficiary", fields: [beneficiaryUserId], references: [id])
+  beneficiaryParty Party?       @relation("ReimbursementBeneficiaryParty", fields: [beneficiaryPartyId], references: [id])
+  createdBy       User          @relation("ReimbursementCreatedBy", fields: [createdById], references: [id])
+  journalEntry    JournalEntry? @relation(fields: [journalEntryId], references: [id])
+
+  @@index([companyId, liabilityAccountCode])
+  @@index([companyId, sourceType, sourceId])
+  @@map("reimbursement_settlements")
 }
 
 model RecurringExpense {
@@ -737,9 +1017,11 @@ model RecurringExpense {
   taxRate         Decimal            @default(0.10) @map("tax_rate") @db.Decimal(5, 4)
   paymentSource   PaymentSource      @default(BANK) @map("payment_source")
   frequency       RecurringFrequency @default(MONTHLY)
-  lastExpenseDate DateTime?          @map("last_expense_date") @db.Date
-  nextExpenseDate DateTime           @map("next_expense_date") @db.Date
-  status          RecurringStatus    @default(ACTIVE)
+  lastExpenseDate DateTime?            @map("last_expense_date") @db.Date
+  nextExpenseDate DateTime             @map("next_expense_date") @db.Date
+  status          RecurringStatus      @default(ACTIVE)
+  defaultStatus   ExpensePaymentStatus @default(PAID) @map("default_status")
+  dueDaysOffset   Int                  @default(0) @map("due_days_offset")
   createdAt       DateTime           @default(now()) @map("created_at")
   updatedAt       DateTime           @updatedAt @map("updated_at")
 
@@ -755,6 +1037,7 @@ model PurchaseBill {
   companyId        String        @map("company_id")
   billNumber       String        @map("bill_number") // e.g. BILL-2026-0001
   supplierId       String        @map("supplier_id")
+  partyId          String?       @map("party_id")
   billDate         DateTime      @default(now()) @map("bill_date") @db.Date
   dueDate          DateTime      @map("due_date") @db.Date
   subtotal         Decimal       @db.Decimal(18, 3)
@@ -764,6 +1047,12 @@ model PurchaseBill {
   creditedAmount   Decimal       @default(0) @map("credited_amount") @db.Decimal(18, 3)
   status           BillStatus    @default(PENDING)
   paymentSource    PaymentSource @default(CREDIT) @map("payment_source")
+  fundingSource       DisbursementSource    @default(CREDIT) @map("funding_source")
+  fundedByUserId      String?               @map("funded_by_user_id")
+  fundedByPartyId     String?               @map("funded_by_party_id")
+  fundedByLabel       String?               @map("funded_by_label")
+  reimbursementStatus ExpensePaymentStatus? @map("reimbursement_status")
+  reimbursedAmount    Decimal               @default(0) @map("reimbursed_amount") @db.Decimal(18, 3)
   expenseAccountId String?       @map("expense_account_id")
   journalEntryId   String?       @map("journal_entry_id")
   createdById      String        @map("created_by")
@@ -773,12 +1062,16 @@ model PurchaseBill {
 
   company        Company            @relation(fields: [companyId], references: [id], onDelete: Cascade)
   supplier       Supplier           @relation(fields: [supplierId], references: [id])
+  party          Party?             @relation(fields: [partyId], references: [id])
+  fundedByUser   User?              @relation("PurchaseBillFundedBy", fields: [fundedByUserId], references: [id])
+  fundedByParty  Party?             @relation("PurchaseBillFundedParty", fields: [fundedByPartyId], references: [id])
   createdBy      User               @relation(fields: [createdById], references: [id])
   expenseAccount Account?           @relation(fields: [expenseAccountId], references: [id])
   journalEntry   JournalEntry?      @relation(fields: [journalEntryId], references: [id])
-  items           PurchaseBillItem[]
-  vendorCredits   VendorCredit[]
-  paymentVouchers PaymentVoucher[]
+  items              PurchaseBillItem[]
+  vendorCredits      VendorCredit[]
+  paymentVouchers    PaymentVoucher[]
+  paymentAllocations PaymentAllocation[]
 
   @@unique([companyId, billNumber])
   @@index([companyId, status])
@@ -951,8 +1244,9 @@ model CreditNote {
   customer     Customer?        @relation(fields: [customerId], references: [id])
   invoice      Invoice?         @relation(fields: [invoiceId], references: [id])
   journalEntry JournalEntry?    @relation(fields: [journalEntryId], references: [id])
-  createdBy    User             @relation("CreditNoteCreatedBy", fields: [createdById], references: [id])
-  items        CreditNoteItem[]
+  createdBy          User                @relation("CreditNoteCreatedBy", fields: [createdById], references: [id])
+  receiptAllocations ReceiptAllocation[]
+  items              CreditNoteItem[]
 
   @@unique([companyId, creditNoteNumber])
   @@index([companyId, customerId])
@@ -1004,8 +1298,9 @@ model VendorCredit {
   bill           PurchaseBill?      @relation(fields: [billId], references: [id])
   expenseAccount Account?           @relation(fields: [expenseAccountId], references: [id])
   journalEntry   JournalEntry?      @relation(fields: [journalEntryId], references: [id])
-  createdBy      User               @relation("VendorCreditCreatedBy", fields: [createdById], references: [id])
-  items          VendorCreditItem[]
+  createdBy          User                @relation("VendorCreditCreatedBy", fields: [createdById], references: [id])
+  items              VendorCreditItem[]
+  paymentAllocations PaymentAllocation[]
 
   @@unique([companyId, creditNumber])
   @@index([companyId, supplierId])
@@ -1194,13 +1489,37 @@ model ReceiptVoucher {
   company      Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
   customer     Customer?     @relation(fields: [customerId], references: [id])
   invoice      Invoice?      @relation(fields: [invoiceId], references: [id])
-  journalEntry JournalEntry? @relation(fields: [journalEntryId], references: [id])
-  createdBy    User          @relation("ReceiptVoucherCreatedBy", fields: [createdById], references: [id])
+  journalEntry JournalEntry?       @relation(fields: [journalEntryId], references: [id])
+  createdBy    User                @relation("ReceiptVoucherCreatedBy", fields: [createdById], references: [id])
+  allocations  ReceiptAllocation[]
 
   @@unique([companyId, voucherNumber])
   @@index([companyId, customerId])
   @@index([companyId, invoiceId])
   @@map("receipt_vouchers")
+}
+
+model ReceiptAllocation {
+  id               String   @id @default(uuid())
+  companyId        String   @map("company_id")
+  receiptVoucherId String?  @map("receipt_voucher_id")
+  creditNoteId     String?  @map("credit_note_id")
+  journalEntryId   String?  @map("journal_entry_id")
+  invoiceId        String   @map("invoice_id")
+  amount           Decimal  @db.Decimal(18, 3)
+  allocationDate   DateTime @default(now()) @map("allocation_date") @db.Date
+  notes            String?
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  company        Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  receiptVoucher ReceiptVoucher? @relation(fields: [receiptVoucherId], references: [id], onDelete: Cascade)
+  creditNote     CreditNote?     @relation(fields: [creditNoteId], references: [id], onDelete: Cascade)
+  journalEntry   JournalEntry?   @relation(fields: [journalEntryId], references: [id], onDelete: SetNull)
+  invoice        Invoice         @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, invoiceId])
+  @@index([companyId, allocationDate])
+  @@map("receipt_allocations")
 }
 
 model PaymentVoucher {
@@ -1217,24 +1536,59 @@ model PaymentVoucher {
   amount           Decimal       @db.Decimal(18, 3)
   paidTo           String?       @map("paid_to")
   reference        String?
-  notes            String?       @db.Text
-  status           VoucherStatus @default(POSTED)
-  journalEntryId   String?       @map("journal_entry_id")
-  createdById      String        @map("created_by")
-  createdAt        DateTime      @default(now()) @map("created_at")
-  updatedAt        DateTime      @updatedAt @map("updated_at")
+  notes               String?               @db.Text
+  status              VoucherStatus         @default(POSTED)
+  fundingSource       DisbursementSource?   @map("funding_source")
+  fundedByUserId      String?               @map("funded_by_user_id")
+  fundedByPartyId     String?               @map("funded_by_party_id")
+  fundedByLabel       String?               @map("funded_by_label")
+  reimbursementStatus ExpensePaymentStatus? @map("reimbursement_status")
+  reimbursedAmount    Decimal               @default(0) @map("reimbursed_amount") @db.Decimal(18, 3)
+  journalEntryId      String?               @map("journal_entry_id")
+  createdById         String                @map("created_by")
+  createdAt           DateTime              @default(now()) @map("created_at")
+  updatedAt           DateTime              @updatedAt @map("updated_at")
 
   company        Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
   supplier       Supplier?     @relation(fields: [supplierId], references: [id])
   bill           PurchaseBill? @relation(fields: [billId], references: [id])
   expenseAccount Account?      @relation(fields: [expenseAccountId], references: [id])
-  journalEntry   JournalEntry? @relation(fields: [journalEntryId], references: [id])
-  createdBy      User          @relation("PaymentVoucherCreatedBy", fields: [createdById], references: [id])
+  fundedByUser   User?         @relation("PaymentVoucherFundedBy", fields: [fundedByUserId], references: [id])
+  fundedByParty  Party?        @relation("PaymentVoucherFundedParty", fields: [fundedByPartyId], references: [id])
+  journalEntry   JournalEntry?       @relation(fields: [journalEntryId], references: [id])
+  createdBy      User                @relation("PaymentVoucherCreatedBy", fields: [createdById], references: [id])
+  allocations    PaymentAllocation[]
 
   @@unique([companyId, voucherNumber])
   @@index([companyId, supplierId])
   @@index([companyId, billId])
   @@map("payment_vouchers")
+}
+
+model PaymentAllocation {
+  id               String   @id @default(uuid())
+  companyId        String   @map("company_id")
+  paymentVoucherId String?  @map("payment_voucher_id")
+  vendorCreditId   String?  @map("vendor_credit_id")
+  journalEntryId   String?  @map("journal_entry_id")
+  purchaseBillId   String?  @map("purchase_bill_id")
+  expenseId        String?  @map("expense_id")
+  amount           Decimal  @db.Decimal(18, 3)
+  allocationDate   DateTime @default(now()) @map("allocation_date") @db.Date
+  notes            String?
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  company        Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  paymentVoucher PaymentVoucher? @relation(fields: [paymentVoucherId], references: [id], onDelete: Cascade)
+  vendorCredit   VendorCredit?   @relation(fields: [vendorCreditId], references: [id], onDelete: Cascade)
+  journalEntry   JournalEntry?   @relation(fields: [journalEntryId], references: [id], onDelete: SetNull)
+  purchaseBill   PurchaseBill?   @relation(fields: [purchaseBillId], references: [id], onDelete: Cascade)
+  expense        Expense?        @relation(fields: [expenseId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, purchaseBillId])
+  @@index([companyId, expenseId])
+  @@index([companyId, allocationDate])
+  @@map("payment_allocations")
 }
 
 model DeliveryNote {
@@ -1337,4 +1691,37 @@ model BankReconciliationLine {
   @@index([reconciliationId, isMatched])
   @@index([journalLineId])
   @@map("bank_reconciliation_lines")
+}
+
+// -------------------------------------------------------------
+// 11. SAAS ONBOARDING REQUESTS (OPTION A: ADMIN-PROVISIONED)
+// -------------------------------------------------------------
+
+enum OnboardingRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+model OnboardingRequest {
+  id                   String                  @id @default(uuid())
+  referenceCode        String                  @unique @map("reference_code")
+  companyName          String                  @map("company_name")
+  crNumber             String?                 @map("cr_number")
+  vatNumber            String?                 @map("vat_number")
+  contactName          String                  @map("contact_name")
+  email                String
+  phone                String
+  planId               String                  @default("plan_growth") @map("plan_id")
+  billingCycle         String                  @default("MONTHLY") @map("billing_cycle")
+  notes                String?                 @db.Text
+  status               OnboardingRequestStatus @default(PENDING)
+  provisionedCompanyId String?                 @map("provisioned_company_id")
+  reviewedAt           DateTime?               @map("reviewed_at")
+  createdAt            DateTime                @default(now()) @map("created_at")
+  updatedAt            DateTime                @updatedAt @map("updated_at")
+
+  @@index([status, createdAt])
+  @@index([email])
+  @@map("onboarding_requests")
 }

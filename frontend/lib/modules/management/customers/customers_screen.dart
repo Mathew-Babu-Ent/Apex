@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
 import '../../../core/models/apex_models.dart';
 import '../../../core/services/apex_scope.dart';
 import '../../../core/theme/app_colors.dart';
@@ -10,6 +9,7 @@ import '../../../core/widgets/app_card.dart';
 import '../../../core/widgets/app_table_pagination.dart';
 import '../../../core/widgets/date_range_filter_button.dart';
 import '../../../core/widgets/status_badge.dart';
+import 'customer_360_drawer.dart';
 
 /// Customer Directory, Categories (Customers / Corporates / Tabs), & Credit Tab Ledger:
 /// - Removes Payment Terms field per workflow simplification.
@@ -18,7 +18,9 @@ import '../../../core/widgets/status_badge.dart';
 /// - Sub-tab 1: Customer Directory (filterable by All / Customers / Corporates / Tabs).
 /// - Sub-tab 2: Customer Tabs (credit tabs with quick Charge, Collect Payment & Payables actions updating 1200/2010/1010/1020).
 class CustomersScreen extends StatefulWidget {
-  const CustomersScreen({super.key});
+  final Function(String moduleKey)? onNavigate;
+
+  const CustomersScreen({super.key, this.onNavigate});
 
   @override
   State<CustomersScreen> createState() => _CustomersScreenState();
@@ -29,6 +31,7 @@ class _CustomersScreenState extends State<CustomersScreen> with SingleTickerProv
   String _searchQuery = '';
   DateTimeRange? _dateRange;
   String _selectedCategoryFilter = 'ALL'; // ALL | CUSTOMER | CORPORATE | TAB
+  CustomerModel? _selectedCustomer;
   int _dirPage = 1;
   int _dirPageSize = 15;
   int _tabsPage = 1;
@@ -332,229 +335,116 @@ class _CustomersScreenState extends State<CustomersScreen> with SingleTickerProv
     );
   }
 
-  /// Detailed Customer Popup showing Contact, Receivables, Payables, Invoices & Quick Ledger Actions.
-  Future<void> _openCustomerDetailsPopup(CustomerModel customer) async {
-    final store = ApexScope.of(context).apexStore;
-    final details = await store.getCustomerDetails(customer.id);
-    if (!mounted) return;
+  /// Opens the full-page Customer 360 & Statement of Accounts Hub.
+  void _openCustomerDetailsPopup(CustomerModel customer) {
+    setState(() => _selectedCustomer = customer);
+  }
 
-    final rawInvoices = (details?['invoices'] is List)
-        ? (details!['invoices'] as List).whereType<Map<String, dynamic>>().map(InvoiceModel.fromJson).toList()
-        : store.invoices.where((i) => i.customerId == customer.id).toList();
-    final receivables = (details?['receivablesBalance'] as num?)?.toDouble() ?? customer.receivablesBalance;
-    final payables = (details?['payablesBalance'] as num?)?.toDouble() ?? customer.payablesBalance;
-
-    showDialog(
-      context: context,
-      builder: (ctx) => Dialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        backgroundColor: AppColors.surface,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 680, maxHeight: 720),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+  Widget _buildCustomerHubView(CustomerModel customer) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+          decoration: const BoxDecoration(
+            color: AppColors.surface,
+            border: Border(bottom: BorderSide(color: AppColors.border)),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(24, 20, 24, 12),
+              Expanded(
                 child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Row(
-                      children: [
-                        const Icon(Icons.account_circle_outlined, size: 26, color: AppColors.primaryAccent),
-                        const SizedBox(width: 10),
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                Text(customer.name, style: AppTypography.sectionHeading),
-                                const SizedBox(width: 10),
-                                _categoryPill(customer.category),
-                              ],
-                            ),
-                            Text(
-                              'Phone: ${customer.phone.isEmpty ? "—" : customer.phone} • Email: ${customer.email.isEmpty ? "—" : customer.email}',
-                              style: AppTypography.metadata,
-                            ),
-                          ],
-                        ),
-                      ],
+                    OutlinedButton.icon(
+                      onPressed: () => setState(() => _selectedCustomer = null),
+                      icon: const Icon(Icons.arrow_back, size: 16),
+                      label: const Text('Back to Customers'),
                     ),
-                    IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(ctx)),
-                  ],
-                ),
-              ),
-              const Divider(height: 1, color: AppColors.border),
-              Flexible(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.all(24),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      // Receivables & Payables KPI Cards
-                      Row(
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          _buildSummaryCard(
-                            'Receivables (To Receive)',
-                            CurrencyFormatter.formatBHD(receivables),
-                            Icons.call_received_outlined,
-                            color: receivables > 0 ? AppColors.warning : AppColors.success,
-                          ),
-                          const SizedBox(width: 12),
-                          _buildSummaryCard(
-                            'Payables (To Pay)',
-                            CurrencyFormatter.formatBHD(payables),
-                            Icons.call_made_outlined,
-                            color: payables > 0 ? AppColors.danger : AppColors.secondaryText,
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 16),
-
-                      // Quick Ledger Actions
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          ElevatedButton.icon(
-                            onPressed: () {
-                              Navigator.pop(ctx);
-                              _openTabTransactionModal(customer, initialAction: 'CHARGE');
-                            },
-                            icon: const Icon(Icons.add_card_outlined, size: 16),
-                            label: const Text('Charge Tab'),
-                          ),
-                          OutlinedButton.icon(
-                            onPressed: () {
-                              Navigator.pop(ctx);
-                              _openTabTransactionModal(customer, initialAction: 'COLLECT_PAYMENT');
-                            },
-                            icon: const Icon(Icons.payments_outlined, size: 16),
-                            label: const Text('Collect Receivable'),
-                          ),
-                          OutlinedButton.icon(
-                            onPressed: () {
-                              Navigator.pop(ctx);
-                              _openTabTransactionModal(customer, initialAction: 'ADD_PAYABLE');
-                            },
-                            icon: const Icon(Icons.credit_card_outlined, size: 16),
-                            label: const Text('Record Payable'),
-                          ),
-                          if (payables > 0)
-                            OutlinedButton.icon(
-                              onPressed: () {
-                                Navigator.pop(ctx);
-                                _openTabTransactionModal(customer, initialAction: 'SETTLE_PAYABLE');
-                              },
-                              icon: const Icon(Icons.check_circle_outline, size: 16),
-                              label: const Text('Settle Payable'),
-                            ),
-                        ],
-                      ),
-
-                      const SizedBox(height: 20),
-                      Text('Customer Details & Tax Info', style: AppTypography.cardHeading),
-                      const SizedBox(height: 8),
-                      Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: AppColors.primaryBackground,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: AppColors.border),
-                        ),
-                        child: Column(
-                          children: [
-                            _detailRow('CR Number', customer.crNumber.isEmpty ? '—' : customer.crNumber),
-                            const SizedBox(height: 6),
-                            _detailRow('VAT TRN', customer.vatNumber.isEmpty ? '—' : customer.vatNumber),
-                            const SizedBox(height: 6),
-                            _detailRow('Address', customer.address.isEmpty ? '—' : customer.address),
-                            if (customer.notes.isNotEmpty) ...[
-                              const SizedBox(height: 6),
-                              _detailRow('Notes', customer.notes),
+                          Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  customer.name,
+                                  style: AppTypography.sectionHeading,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              _categoryPill(customer.category),
                             ],
-                          ],
-                        ),
-                      ),
-
-                      const SizedBox(height: 20),
-                      Text('Linked Invoices & Tab Charges (${rawInvoices.length})', style: AppTypography.cardHeading),
-                      const SizedBox(height: 8),
-                      if (rawInvoices.isEmpty)
-                        Text('No invoices or tab charges logged for this customer yet.', style: AppTypography.metadata)
-                      else
-                        Table(
-                          columnWidths: const {
-                            0: FlexColumnWidth(1.5),
-                            1: FlexColumnWidth(1.2),
-                            2: FlexColumnWidth(1.2),
-                            3: FlexColumnWidth(1.2),
-                            4: FlexColumnWidth(1.1),
-                          },
-                          border: const TableBorder(
-                            horizontalInside: BorderSide(color: AppColors.borderSubtle),
                           ),
-                          children: [
-                            TableRow(
-                              decoration: const BoxDecoration(color: AppColors.tableHeaderBackground),
-                              children: [
-                                Padding(padding: const EdgeInsets.all(8), child: Text('Ref #', style: AppTypography.tableHeader)),
-                                Padding(padding: const EdgeInsets.all(8), child: Text('Date', style: AppTypography.tableHeader)),
-                                Padding(padding: const EdgeInsets.all(8), child: Text('Total', textAlign: TextAlign.right, style: AppTypography.tableHeader)),
-                                Padding(padding: const EdgeInsets.all(8), child: Text('Due', textAlign: TextAlign.right, style: AppTypography.tableHeader)),
-                                Padding(padding: const EdgeInsets.all(8), child: Text('Status', style: AppTypography.tableHeader)),
-                              ],
-                            ),
-                            ...rawInvoices.map((inv) => TableRow(
-                                  children: [
-                                    Padding(
-                                      padding: const EdgeInsets.all(8),
-                                      child: Text(inv.invoiceNumber, style: const TextStyle(fontFamily: 'monospace', fontSize: 12)),
-                                    ),
-                                    Padding(
-                                      padding: const EdgeInsets.all(8),
-                                      child: Text(DateFormat('yyyy-MM-dd').format(inv.issueDate), style: AppTypography.metadata),
-                                    ),
-                                    Padding(
-                                      padding: const EdgeInsets.all(8),
-                                      child: Text(CurrencyFormatter.formatBHD(inv.totalAmount, includeSymbol: false), textAlign: TextAlign.right),
-                                    ),
-                                    Padding(
-                                      padding: const EdgeInsets.all(8),
-                                      child: Text(
-                                        CurrencyFormatter.formatBHD(inv.balanceDue, includeSymbol: false),
-                                        textAlign: TextAlign.right,
-                                        style: TextStyle(
-                                          fontWeight: FontWeight.w700,
-                                          color: inv.balanceDue > 0 ? AppColors.warning : AppColors.success,
-                                        ),
-                                      ),
-                                    ),
-                                    Padding(padding: const EdgeInsets.all(8), child: StatusBadge.fromStatus(inv.status)),
-                                  ],
-                                )),
-                          ],
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-              const Divider(height: 1, color: AppColors.border),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    ElevatedButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Phone: ${customer.phone.isEmpty ? "—" : customer.phone} • Email: ${customer.email.isEmpty ? "—" : customer.email}'
+                            '${customer.crNumber.isNotEmpty ? " • CR: ${customer.crNumber}" : ""}'
+                            '${customer.vatNumber.isNotEmpty ? " • TRN: ${customer.vatNumber}" : ""}',
+                            style: AppTypography.metadata,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
+                      ),
+                    ),
                   ],
                 ),
+              ),
+              const SizedBox(width: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  ElevatedButton.icon(
+                    onPressed: () => _openTabTransactionModal(customer, initialAction: 'CHARGE'),
+                    icon: const Icon(Icons.add_card_outlined, size: 16),
+                    label: const Text('Charge Tab'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => _openTabTransactionModal(customer, initialAction: 'COLLECT_PAYMENT'),
+                    icon: const Icon(Icons.payments_outlined, size: 16),
+                    label: const Text('Collect Receivable'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => _openTabTransactionModal(customer, initialAction: 'ADD_PAYABLE'),
+                    icon: const Icon(Icons.credit_card_outlined, size: 16),
+                    label: const Text('Record Payable'),
+                  ),
+                  if (customer.payablesBalance > 0)
+                    OutlinedButton.icon(
+                      onPressed: () => _openTabTransactionModal(customer, initialAction: 'SETTLE_PAYABLE'),
+                      icon: const Icon(Icons.check_circle_outline, size: 16),
+                      label: const Text('Settle Payable'),
+                    ),
+                  OutlinedButton.icon(
+                    onPressed: () => _openEditCustomerModal(customer),
+                    icon: const Icon(Icons.edit_outlined, size: 16),
+                    label: const Text('Edit'),
+                  ),
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(foregroundColor: AppColors.danger),
+                    onPressed: () => _confirmArchiveCustomer(customer),
+                    icon: const Icon(Icons.archive_outlined, size: 16),
+                    label: const Text('Archive'),
+                  ),
+                ],
               ),
             ],
           ),
         ),
-      ),
+        Expanded(
+          child: Customer360Drawer(
+            key: ValueKey('customer_hub_${customer.id}'),
+            customerId: customer.id,
+            customerName: customer.name,
+            embedded: true,
+            onNavigate: widget.onNavigate,
+          ),
+        ),
+      ],
     );
   }
 
@@ -698,16 +588,6 @@ class _CustomersScreenState extends State<CustomersScreen> with SingleTickerProv
     );
   }
 
-  Widget _detailRow(String label, String val) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Text(label, style: AppTypography.metadata),
-        Text(val, style: AppTypography.bodyMedium.copyWith(fontWeight: FontWeight.w600)),
-      ],
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final store = ApexScope.of(context).apexStore;
@@ -719,6 +599,17 @@ class _CustomersScreenState extends State<CustomersScreen> with SingleTickerProv
 
   Widget _buildView(BuildContext context) {
     final store = ApexScope.of(context).apexStore;
+
+    if (_selectedCustomer != null) {
+      final liveCust = store.customers.where((c) => c.id == _selectedCustomer!.id).firstOrNull;
+      if (liveCust == null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) setState(() => _selectedCustomer = null);
+        });
+      } else {
+        return _buildCustomerHubView(liveCust);
+      }
+    }
     final filteredCustomers = store.customers.where((c) {
       if (_selectedCategoryFilter != 'ALL' && c.category != _selectedCategoryFilter) {
         return false;

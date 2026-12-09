@@ -13,6 +13,7 @@ import {
   createRateLimiter,
   enforceCriticalClientLock,
 } from '../../core/security/security.middleware.js';
+import { ForbiddenError } from '../../core/errors/app.error.js';
 
 const loginRateLimiter = createRateLimiter({ keyPrefix: 'auth-login', maxRequests: 30, windowMs: 60_000 });
 const registerRateLimiter = createRateLimiter({ keyPrefix: 'auth-register', maxRequests: 15, windowMs: 60_000 });
@@ -47,6 +48,13 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
       },
     },
     async (request, reply) => {
+      // Option A: public self-registration is disabled by default; tenants are provisioned by Platform Admin after payment/approval.
+      if (process.env.ALLOW_PUBLIC_REGISTRATION !== 'true') {
+        throw new ForbiddenError(
+          'Public company registration is disabled. Please request access on the Apex website and redeem your activation invite.'
+        );
+      }
+
       const validated = registerCompanySchema.parse(request.body);
       const result = await AuthService.registerCompany(validated);
 
@@ -222,6 +230,8 @@ export const authRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
             vatNumber: { type: 'string' },
             address: { type: 'string' },
             timezone: { type: 'string' },
+            fiscalYearStartMonth: { type: 'integer', minimum: 1, maximum: 12 },
+            fiscalYearStartDay: { type: 'integer', minimum: 1, maximum: 31 },
             skuPrefix: { type: 'string' },
             invoiceSettings: { type: 'object' },
           },

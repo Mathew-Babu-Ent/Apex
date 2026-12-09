@@ -60,6 +60,16 @@ describe('Auth Validation & System Permission Bootstrap', () => {
           { id: 'acc-6090', code: '6090' },
           { id: 'acc-6010', code: '6010' },
         ]),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+        update: vi.fn().mockResolvedValue({}),
+      },
+      accountGroup: {
+        findMany: vi.fn().mockResolvedValue([]),
+        createMany: vi.fn().mockResolvedValue({ count: 0 }),
+        create: vi.fn().mockImplementation(async ({ data }: any) => ({
+          id: `grp-${data.code ?? data.name}`,
+          ...data,
+        })),
       },
       expenseCategory: {
         createMany: vi.fn().mockResolvedValue({ count: 7 }),

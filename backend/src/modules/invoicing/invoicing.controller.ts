@@ -215,6 +215,36 @@ export const invoicingRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
     }
   );
 
+  // 4e. Quick Set Due Date (resolves NO_DUE_DATE flags from Receivables Aging)
+  app.patch(
+    '/invoices/:id/due-date',
+    {
+      preHandler: [authenticate, requirePermissions('invoicing.edit')],
+      schema: {
+        description: 'Set or update an invoice due date without modifying line items or ledger entries',
+        tags: ['Invoicing & Customers'],
+        security: [{ bearerAuth: [] }],
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const companyId = request.tenantContext!.companyId;
+      const userId = request.tenantContext!.userId;
+      const body = (request.body || {}) as { dueDate?: string; paymentTerms?: string };
+      if (!body.dueDate || isNaN(Date.parse(body.dueDate))) {
+        return reply.status(400).send({ status: 400, message: 'Valid ISO dueDate is required.' });
+      }
+      const invoice = await InvoicingService.setInvoiceDueDate(
+        companyId,
+        userId,
+        id,
+        new Date(body.dueDate),
+        body.paymentTerms
+      );
+      return reply.send({ invoice });
+    }
+  );
+
   // 5. Create Customer
   app.post(
     '/customers',

@@ -239,21 +239,23 @@ class SyncEngine extends ChangeNotifier {
 
       do {
         _resyncRequested = false;
-        // 1. Push pending local mutations in batched chunks
-        await _pushMutations();
+        try {
+          // 1. Push pending local mutations in batched chunks
+          await _pushMutations();
 
-        // 2. Pull incremental updates from cloud (model decoding runs in background isolate)
-        await _pullUpdates();
+          // 2. Pull incremental updates from cloud (model decoding runs in background isolate)
+          await _pullUpdates();
+
+          // 3. Update pending count & clear any prior transient error
+          _pendingCount = await OutboxRepository.getPendingCount();
+          _lastSyncTime = DateTime.now();
+          _lastError = null;
+          _status = SyncStatus.idle;
+        } catch (e) {
+          _lastError = e.toString();
+          _status = _isOnline ? SyncStatus.error : SyncStatus.offline;
+        }
       } while (_resyncRequested && _isOnline && !_disposed);
-
-      // 3. Update pending count
-      _pendingCount = await OutboxRepository.getPendingCount();
-      _lastSyncTime = DateTime.now();
-      _lastError = null;
-      _status = SyncStatus.idle;
-    } catch (e) {
-      _lastError = e.toString();
-      _status = _isOnline ? SyncStatus.error : SyncStatus.offline;
     } finally {
       notifyListeners();
     }

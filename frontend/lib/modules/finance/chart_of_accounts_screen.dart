@@ -10,6 +10,7 @@ import '../../core/utils/currency_formatter.dart';
 import '../../core/widgets/app_card.dart';
 import '../../core/widgets/date_range_filter_button.dart';
 import '../../core/widgets/status_badge.dart';
+import 'coa_hierarchy_view.dart';
 
 /// Chart of Accounts Screen adhering to updated V1.1 specifications.
 class ChartOfAccountsScreen extends StatefulWidget {
@@ -32,6 +33,7 @@ class _ChartOfAccountsScreenState extends State<ChartOfAccountsScreen> {
   DateTimeRange? _accountDateRange;
   bool _refreshing = false;
   bool _triggeredInitialLoad = false;
+  bool _showHierarchyTree = true;
 
   @override
   void didChangeDependencies() {
@@ -39,11 +41,17 @@ class _ChartOfAccountsScreenState extends State<ChartOfAccountsScreen> {
     if (!_triggeredInitialLoad) {
       _triggeredInitialLoad = true;
       final store = ApexScope.of(context).apexStore;
-      if (store.chartOfAccounts.isEmpty && !store.isLoadingAccounting) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) store.loadAccounting();
-        });
-      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (store.chartOfAccounts.isEmpty && !store.isLoadingAccounting) {
+          store.loadAccounting();
+        } else if (store.accountHierarchy == null) {
+          store.loadAccountHierarchy();
+        }
+        if (store.parties.isEmpty && !store.isLoadingParties) {
+          store.loadParties(role: 'ALL', includeInactive: false);
+        }
+      });
     }
   }
 
@@ -485,13 +493,28 @@ class _ChartOfAccountsScreenState extends State<ChartOfAccountsScreen> {
                             width: 95,
                             child: InkWell(
                               onTap: () {
-                                if (ref.startsWith('INV-') && widget.onNavigate != null) {
+                                final store = ApexScope.of(context).apexStore;
+                                final upperRef = ref.toUpperCase();
+                                if ((upperRef.startsWith('INV-') ||
+                                        upperRef.startsWith('REC-') ||
+                                        upperRef.startsWith('CN-')) &&
+                                    widget.onNavigate != null) {
+                                  store.requestOpenInvoice(ref);
                                   widget.onNavigate!('invoicing');
-                                } else if ((ref.startsWith('EXP-') || ref.contains('EXP')) && widget.onNavigate != null) {
+                                } else if ((upperRef.startsWith('EXP-') || upperRef.contains('EXP')) &&
+                                    widget.onNavigate != null) {
+                                  if (upperRef.startsWith('EXP-')) {
+                                    store.requestOpenExpense(ref);
+                                  }
                                   widget.onNavigate!('expenses');
-                                } else if ((ref.startsWith('BILL-') || ref.startsWith('PUR-')) && widget.onNavigate != null) {
+                                } else if ((upperRef.startsWith('BILL-') || upperRef.startsWith('PUR-')) &&
+                                    widget.onNavigate != null) {
+                                  store.requestOpenPurchaseBill(ref);
                                   widget.onNavigate!('purchases');
                                 } else if (widget.onNavigate != null) {
+                                  if (upperRef.startsWith('JE-')) {
+                                    store.requestOpenJournalEntry(ref);
+                                  }
                                   widget.onNavigate!('journal_entries');
                                 }
                               },
@@ -857,6 +880,14 @@ class _ChartOfAccountsScreenState extends State<ChartOfAccountsScreen> {
               Wrap(
                 spacing: 10,
                 children: [
+                  SegmentedButton<bool>(
+                    segments: const [
+                      ButtonSegment(value: true, label: Text('Hierarchy'), icon: Icon(Icons.account_tree_outlined, size: 15)),
+                      ButtonSegment(value: false, label: Text('Flat List'), icon: Icon(Icons.table_rows_outlined, size: 15)),
+                    ],
+                    selected: {_showHierarchyTree},
+                    onSelectionChanged: (sel) => setState(() => _showHierarchyTree = sel.first),
+                  ),
                   OutlinedButton.icon(
                     onPressed: _refreshing ? null : _refresh,
                     icon: _refreshing
@@ -923,8 +954,16 @@ class _ChartOfAccountsScreenState extends State<ChartOfAccountsScreen> {
 
           const SizedBox(height: 20),
 
-          AppCard(
-            padding: EdgeInsets.zero,
+          if (_showHierarchyTree && store.accountHierarchy != null && _searchQuery.trim().isEmpty && _selectedCategory == 'All' && _currentSmartView == 'All Accounts')
+            CoaHierarchyView(
+              tree: store.accountHierarchy!,
+              canManage: canManage,
+              onSelectAccount: (acc) => setState(() => _selectedAccount = acc),
+              onRefresh: _refresh,
+            )
+          else
+            AppCard(
+              padding: EdgeInsets.zero,
             child: filteredAccounts.isEmpty
                 ? Padding(
                     padding: const EdgeInsets.symmetric(vertical: 40),

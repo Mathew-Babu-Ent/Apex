@@ -27,6 +27,7 @@ const runtimeConfig = {
   apiBaseUrl: (process.env.APEX_API_BASE_URL || '').trim(),
   webAppUrl: (process.env.APEX_WEB_APP_URL || '').trim(),
   defaultDownloadUrl: (process.env.APEX_DOWNLOADS_URL || '').trim(),
+  whatsappNumber: (process.env.APEX_WHATSAPP_NUMBER || '').trim(),
 };
 
 const server = http.createServer((req, res) => {

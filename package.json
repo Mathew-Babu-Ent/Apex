@@ -1,0 +1,9 @@
+{
+  "name": "apex-workspace",
+  "private": true,
+  "scripts": {
+    "megalodon": "powershell -ExecutionPolicy Bypass -File scripts/megalodon.ps1 -Mode full",
+    "megalodon:seed": "powershell -ExecutionPolicy Bypass -File scripts/megalodon.ps1 -Mode seed -KeepUp",
+    "megalodon:resume": "powershell -ExecutionPolicy Bypass -File scripts/megalodon.ps1 -Mode resume"
+  }
+}

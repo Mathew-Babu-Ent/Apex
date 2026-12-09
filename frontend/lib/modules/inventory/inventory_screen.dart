@@ -24,7 +24,9 @@ import '../onboarding/month1_onboarding_dialog.dart';
 /// - Real OS File Explorer bill/receipt attachments, live Category management, and Reorder Reminder dates.
 /// - Accounting-safe Edit & Delete actions on Stock Movement History.
 class InventoryScreen extends StatefulWidget {
-  const InventoryScreen({super.key});
+  final Function(String moduleKey)? onNavigate;
+
+  const InventoryScreen({super.key, this.onNavigate});
 
   @override
   State<InventoryScreen> createState() => _InventoryScreenState();
@@ -326,8 +328,14 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
             }
           }
 
-          final needsPayment = (isNewProductMode && qtyVal > 0 && totalCost > 0) ||
-              (!isNewProductMode && existingActionType == 'PURCHASE_RECEIPT' && totalCost > 0);
+          final showPaymentBox = (isNewProductMode && qtyVal > 0 && grossCost > 0) ||
+              (!isNewProductMode && existingActionType == 'PURCHASE_RECEIPT' && grossCost > 0);
+          final needsPayment = showPaymentBox && totalCost > 0;
+
+          String? discountError;
+          if (showPaymentBox && (discountVal < 0 || discountVal > grossCost)) {
+            discountError = 'Cannot exceed BHD ${grossCost.toStringAsFixed(3)}';
+          }
 
           String? splitError;
           if (needsPayment && paymentMethod == 'SPLIT') {
@@ -342,6 +350,7 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
           }
 
           final canSubmit = !isSubmitting &&
+              discountError == null &&
               (isNewProductMode
                   ? (nameCtrl.text.trim().length >= 2 && skuError == null && splitError == null)
                   : (selectedProduct != null && splitError == null));
@@ -456,7 +465,7 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                               maxLines: 2,
                               decoration: const InputDecoration(
                                 labelText: 'Technical Specifications / Details',
-                                hintText: 'e.g. AMD Ryzen 5 7535HS | 16GB DDR5 | 512GB NVMe SSD | RTX 2050 4GB | 15.6" FHD 144Hz',
+                                hintText: 'e.g. AMD Ryzen 5 7535HS | 16GB DDR5',
                                 helperText: 'Specs auto-populate onto invoice lines when this item is selected.',
                               ),
                             ),
@@ -770,7 +779,7 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                           ),
 
                           // 4. Payment Source & Accounting Impact (Cash / Bank / Split / Credit)
-                          if (needsPayment) ...[
+                          if (showPaymentBox) ...[
                             const SizedBox(height: 18),
                             Container(
                               padding: const EdgeInsets.all(14),
@@ -843,9 +852,11 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                                             final d = double.tryParse(discountCtrl.text.trim()) ?? 0;
                                             syncSplitDefaults((q * c - d).clamp(0.0, 9999999.0));
                                           }),
-                                          decoration: const InputDecoration(
+                                          decoration: InputDecoration(
                                             labelText: 'Supplier Discount (BHD)',
                                             hintText: '0.000',
+                                            errorText: discountError,
+                                            errorMaxLines: 2,
                                             fillColor: Colors.white,
                                             filled: true,
                                           ),
@@ -1349,27 +1360,53 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
 
   void _confirmDeleteProduct(ProductModel p) {
     final store = ApexScope.of(context).apexStore;
+    bool isArchiving = false;
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Archive Product: ${p.sku}'),
-        content: Text(
-          'Archive "${p.name}"? Historical ledger entries and invoices remain preserved in PostgreSQL.',
-        ),
-        actions: [
-          OutlinedButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: AppColors.danger),
-            onPressed: () async {
-              final res = await store.updateProduct(p.id, {'isActive': false});
-              if (!ctx.mounted) return;
-              Navigator.pop(ctx);
-              await store.loadProductsAndInventory();
-              _showFeedback(res.success, res.success ? '${p.name} archived.' : res.message);
-            },
-            child: const Text('Archive Product'),
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: Text('Archive Product: ${p.sku}'),
+          content: Text(
+            'Archive "${p.name}"? It will be hidden from POS and new Invoices, while historical ledger entries and invoices remain preserved in PostgreSQL.',
           ),
-        ],
+          actions: [
+            OutlinedButton(
+              onPressed: isArchiving ? null : () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: AppColors.danger),
+              onPressed: isArchiving
+                  ? null
+                  : () async {
+                      setDialogState(() => isArchiving = true);
+                      final res = await store.updateProduct(p.id, {'isActive': false});
+                      if (!ctx.mounted) return;
+                      Navigator.pop(ctx);
+                      _showFeedback(res.success, res.success ? '${p.name} moved to Recycle Bin.' : res.message);
+                    },
+              child: isArchiving
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                    )
+                  : const Text('Archive Product'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openArchivedProductsDialog() async {
+    final store = ApexScope.of(context).apexStore;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => _ArchivedProductsDialog(
+        store: store,
+        onFeedback: _showFeedback,
       ),
     );
   }
@@ -1605,9 +1642,9 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                       setModalState(() => isDeleting = true);
                       final res = await store.deleteStockMovement(mov.id);
                       if (!ctx.mounted) return;
-                      if (res.success) {
+                      if (res.success || res.message.contains('already deleted')) {
                         Navigator.pop(ctx);
-                        _showFeedback(true, res.message);
+                        _showFeedback(res.success, res.message);
                       } else {
                         setModalState(() => isDeleting = false);
                         _showFeedback(false, res.message);
@@ -1924,6 +1961,7 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
     }
 
     final filteredProducts = store.products.where((p) {
+      if (!p.isActive) return false;
       if (_lowStockOnly && !p.isLowStock) return false;
       if (_selectedCategoryFilter != 'All' && p.category != _selectedCategoryFilter) return false;
       if (!matchesDateRange(p.createdAt, _dateRange)) return false;
@@ -2020,6 +2058,11 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                     onPressed: () => Month1OnboardingDialog.open(context, initialTab: 2),
                     icon: const Icon(Icons.upload_file_outlined, size: 17),
                     label: const Text('Import Stock'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: _openArchivedProductsDialog,
+                    icon: const Icon(Icons.restore_from_trash_outlined, size: 17),
+                    label: const Text('Recycle Bin'),
                   ),
                   OutlinedButton.icon(
                     onPressed: _openSkuFormatDialog,
@@ -2530,10 +2573,41 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
                                         ],
                                       ),
                                     ),
-                                    _td(
-                                      mov.reference,
-                                      style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
-                                    ),
+                                    mov.reference.startsWith('BILL-')
+                                        ? Padding(
+                                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                                            child: InkWell(
+                                              onTap: () {
+                                                store.pendingPurchaseBillNumber = mov.reference;
+                                                widget.onNavigate?.call('purchases');
+                                              },
+                                              borderRadius: BorderRadius.circular(4),
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  const Icon(Icons.receipt_long_outlined, size: 13, color: AppColors.primaryAccent),
+                                                  const SizedBox(width: 4),
+                                                  Flexible(
+                                                    child: Text(
+                                                      mov.reference,
+                                                      style: const TextStyle(
+                                                        fontFamily: 'monospace',
+                                                        fontSize: 12,
+                                                        color: AppColors.primaryAccent,
+                                                        fontWeight: FontWeight.w600,
+                                                        decoration: TextDecoration.underline,
+                                                      ),
+                                                      overflow: TextOverflow.ellipsis,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          )
+                                        : _td(
+                                            mov.reference,
+                                            style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+                                          ),
                                     Padding(
                                       padding: const EdgeInsets.symmetric(
                                         horizontal: 8,
@@ -2670,6 +2744,127 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
         textAlign: alignRight ? TextAlign.right : TextAlign.left,
         style: style ?? AppTypography.bodyMedium,
         overflow: TextOverflow.ellipsis,
+      ),
+    );
+  }
+}
+
+class _ArchivedProductsDialog extends StatefulWidget {
+  final dynamic store;
+  final void Function(bool success, String message) onFeedback;
+
+  const _ArchivedProductsDialog({
+    required this.store,
+    required this.onFeedback,
+  });
+
+  @override
+  State<_ArchivedProductsDialog> createState() => _ArchivedProductsDialogState();
+}
+
+class _ArchivedProductsDialogState extends State<_ArchivedProductsDialog> {
+  bool _loading = true;
+  List<ProductModel> _archived = [];
+  String? _restoringId;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() => _loading = true);
+    final items = await widget.store.fetchArchivedProducts() as List<ProductModel>;
+    if (!mounted) return;
+    setState(() {
+      _archived = items;
+      _loading = false;
+    });
+  }
+
+  Future<void> _restore(ProductModel p) async {
+    if (_restoringId != null) return;
+    setState(() => _restoringId = p.id);
+    final res = await widget.store.updateProduct(p.id, {'isActive': true});
+    if (!mounted) return;
+    setState(() {
+      _restoringId = null;
+      if (res.success == true) {
+        _archived.removeWhere((item) => item.id == p.id);
+      }
+    });
+    widget.onFeedback(res.success == true, res.success == true ? '${p.name} restored to catalog.' : '${res.message}');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog(
+      child: SizedBox(
+        width: 660,
+        height: 480,
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.restore_from_trash_outlined, color: AppColors.secondaryText),
+                      const SizedBox(width: 8),
+                      Text('Recycle Bin (Archived Products)', style: AppTypography.sectionHeading),
+                    ],
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close, size: 18),
+                    onPressed: () => Navigator.pop(context),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Archived products are hidden from Product Catalog, POS, and Invoices while preserving historical ledger & invoice records.',
+                style: AppTypography.metadata,
+              ),
+              const SizedBox(height: 12),
+              Expanded(
+                child: _loading
+                    ? const Center(child: CircularProgressIndicator())
+                    : _archived.isEmpty
+                        ? const Center(child: Text('Recycle Bin is empty.'))
+                        : ListView.separated(
+                            itemCount: _archived.length,
+                            separatorBuilder: (_, _) => const Divider(height: 1),
+                            itemBuilder: (_, idx) {
+                              final p = _archived[idx];
+                              final busy = _restoringId == p.id;
+                              return ListTile(
+                                dense: true,
+                                title: Text('${p.sku}  •  ${p.name}', style: const TextStyle(fontWeight: FontWeight.w600)),
+                                subtitle: Text(
+                                  'Category: ${p.category}  •  Stock: ${p.stockQuantity} ${p.unit}  •  Sell: ${CurrencyFormatter.formatBHD(p.sellingPrice)}',
+                                ),
+                                trailing: OutlinedButton.icon(
+                                  onPressed: busy ? null : () => _restore(p),
+                                  icon: busy
+                                      ? const SizedBox(
+                                          width: 14,
+                                          height: 14,
+                                          child: CircularProgressIndicator(strokeWidth: 2),
+                                        )
+                                      : const Icon(Icons.restore_outlined, size: 16, color: AppColors.success),
+                                  label: const Text('Restore', style: TextStyle(color: AppColors.success)),
+                                ),
+                              );
+                            },
+                          ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

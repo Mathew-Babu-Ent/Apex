@@ -9,7 +9,9 @@ import '../../../core/widgets/status_badge.dart';
 /// Professional B2B SaaS implementation with standard 3-panel architecture:
 /// [Left: Role List] | [Center: Role Details, Color Palette & Permissions] | [Right: Assigned Members]
 class RolesPermissionsScreen extends StatefulWidget {
-  const RolesPermissionsScreen({super.key});
+  final bool embedded;
+
+  const RolesPermissionsScreen({super.key, this.embedded = false});
 
   @override
   State<RolesPermissionsScreen> createState() => _RolesPermissionsScreenState();
@@ -43,7 +45,9 @@ class _RolesPermissionsScreenState extends State<RolesPermissionsScreen> {
     super.didChangeDependencies();
     final store = ApexScope.of(context).apexStore;
     if (store.permissionCatalog.isEmpty) {
-      store.loadTeamAndRbac();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) store.loadTeamAndRbac();
+      });
     }
     if (_selectedRole == null && store.roles.isNotEmpty) {
       _selectedRole = store.roles.first;
@@ -295,22 +299,31 @@ class _RolesPermissionsScreenState extends State<RolesPermissionsScreen> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         // Page Title & Subtitle Bar (Wrap prevents overflow)
-        Padding(
-          padding: const EdgeInsets.fromLTRB(28, 24, 28, 16),
-          child: Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 16,
-            runSpacing: 12,
-            children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Roles & Permissions', style: AppTypography.pageHeading),
-                  const SizedBox(height: 4),
-                  Text('Control what members can see and do within your company.', style: AppTypography.bodySecondary),
-                ],
-              ),
+        if (!widget.embedded || _hasUnsavedChanges)
+          Padding(
+            padding: widget.embedded
+                ? const EdgeInsets.fromLTRB(24, 10, 24, 10)
+                : const EdgeInsets.fromLTRB(28, 24, 28, 16),
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 16,
+              runSpacing: 12,
+              children: [
+                if (!widget.embedded)
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Roles & Permissions', style: AppTypography.pageHeading),
+                      const SizedBox(height: 4),
+                      Text('Control what members can see and do within your company.', style: AppTypography.bodySecondary),
+                    ],
+                  )
+                else
+                  Text(
+                    'Members is the default base role for all users. Stack extra roles for more permissions.',
+                    style: AppTypography.metadata,
+                  ),
               if (_hasUnsavedChanges)
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
@@ -465,7 +478,9 @@ class _RolesPermissionsScreenState extends State<RolesPermissionsScreen> {
                                     Text(activeRole.name, style: AppTypography.sectionHeading),
                                     const SizedBox(width: 10),
                                     if (activeRole.name == 'Owner')
-                                      const StatusBadge(label: 'Immutable Owner Role', variant: BadgeVariant.neutral),
+                                      const StatusBadge(label: 'Immutable Owner Role', variant: BadgeVariant.neutral)
+                                    else if (activeRole.name == 'Members')
+                                      const StatusBadge(label: 'Default • All Members (@all)', variant: BadgeVariant.neutral),
                                   ],
                                 ),
                               ],

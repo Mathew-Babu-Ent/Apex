@@ -1,7 +1,7 @@
 import { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { PosService } from './pos.service.js';
-import { openSessionSchema, closeSessionSchema, checkoutSchema } from './pos.schemas.js';
-import { authenticate, requirePermissions } from '../rbac/rbac.guard.js';
+import { openSessionSchema, closeSessionSchema, checkoutSchema, refundSaleSchema } from './pos.schemas.js';
+import { authenticate, requireAnyPermission, requirePermissions } from '../rbac/rbac.guard.js';
 import { clampPagination, enforceCriticalClientLock } from '../../core/security/security.middleware.js';
 
 export const posRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
@@ -185,6 +185,34 @@ export const posRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
       const companyId = request.tenantContext!.companyId;
       const sale = await PosService.getSaleById(companyId, id);
       return reply.send({ sale });
+    }
+  );
+
+  // 6. Process POS Return / Refund
+  app.post(
+    '/sales/:id/refund',
+    {
+      preHandler: [authenticate, requireAnyPermission('sales.refund', 'sales.create')],
+      schema: {
+        description: 'Process a full or partial POS return/refund with optional inventory restock and GL reversal',
+        tags: ['Point of Sale (POS)'],
+        security: [{ bearerAuth: [] }],
+        params: {
+          type: 'object',
+          required: ['id'],
+          properties: {
+            id: { type: 'string', format: 'uuid' },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const companyId = request.tenantContext!.companyId;
+      const userId = request.tenantContext!.userId;
+      const validated = refundSaleSchema.parse(request.body);
+      const result = await PosService.refundSale(companyId, userId, id, validated);
+      return reply.send(result);
     }
   );
 };

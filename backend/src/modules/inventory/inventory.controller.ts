@@ -30,14 +30,20 @@ export const inventoryRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
           properties: {
             search: { type: 'string', description: 'Filter by name, SKU, or barcode' },
             categoryId: { type: 'string', format: 'uuid' },
+            archivedOnly: { type: 'boolean', description: 'When true, list archived (inactive) products' },
           },
         },
       },
     },
     async (request, reply) => {
       const companyId = request.tenantContext!.companyId;
-      const { search, categoryId } = request.query as { search?: string; categoryId?: string };
-      const products = await InventoryService.listProducts(companyId, search, categoryId);
+      const { search, categoryId, archivedOnly } = request.query as {
+        search?: string;
+        categoryId?: string;
+        archivedOnly?: boolean | string;
+      };
+      const isArchived = archivedOnly === true || archivedOnly === 'true';
+      const products = await InventoryService.listProducts(companyId, search, categoryId, isArchived);
       return reply.send({ products });
     }
   );

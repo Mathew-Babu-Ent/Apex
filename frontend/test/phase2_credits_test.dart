@@ -158,7 +158,7 @@ void main() {
           'email': 'owner@apex.bh',
           'fullName': 'Test Owner',
           'isMfaEnabled': true,
-          'tosAcceptedVersion': '1.2.2',
+          'tosAcceptedVersion': '1.2.3',
         },
         'company': {'id': 'c1', 'name': 'Apex Test WLL', 'currency': 'BHD'},
         'roles': ['Owner'],

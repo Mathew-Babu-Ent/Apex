@@ -35,6 +35,9 @@ import { vouchersRoutes } from './modules/vouchers/vouchers.controller.js';
 import { deliveryNotesRoutes } from './modules/delivery-notes/delivery-notes.controller.js';
 import { reconciliationRoutes } from './modules/reconciliation/reconciliation.controller.js';
 import { onboardingRoutes } from './modules/onboarding/onboarding.controller.js';
+import { partiesRoutes } from './modules/parties/parties.controller.js';
+import { agingRoutes } from './modules/aging/aging.controller.js';
+import { publicRoutes } from './modules/public/public.controller.js';
 
 export async function buildApp(): Promise<FastifyInstance> {
   const app = fastify({
@@ -208,6 +211,9 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(syncRoutes, { prefix: '/api/v1/sync' });
   await app.register(legalRoutes, { prefix: '/api/v1/legal' });
   await app.register(onboardingRoutes, { prefix: '/api/v1/onboarding' });
+  await app.register(partiesRoutes, { prefix: '/api/v1' });
+  await app.register(agingRoutes, { prefix: '/api/v1' });
+  await app.register(publicRoutes, { prefix: '/api/v1/public' });
 
   // Healthcheck Route with Live DB Probe
   app.get(

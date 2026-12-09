@@ -2,18 +2,22 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../../core/models/apex_models.dart';
 import '../../../core/services/apex_scope.dart';
+import '../../../core/services/apex_store.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/app_card.dart';
 import '../../../core/widgets/date_range_filter_button.dart';
 import '../../../core/widgets/status_badge.dart';
+import '../roles_permissions/roles_permissions_screen.dart';
 
-/// Employee & Member Management Screen adhering to Section 15 of the Blueprint.
-/// Includes multi-role assignment and effective permission preview inspection.
+/// Unified Employee, Role & Permission Management Screen.
+/// - `Members` is the Discord-style `@all` default role automatically attached to every user.
+/// - Users can hold multiple roles; effective permissions are the union across all assigned roles.
 class MembersScreen extends StatefulWidget {
   final Function(String moduleKey)? onNavigate;
+  final int initialTab;
 
-  const MembersScreen({super.key, this.onNavigate});
+  const MembersScreen({super.key, this.onNavigate, this.initialTab = 0});
 
   @override
   State<MembersScreen> createState() => _MembersScreenState();
@@ -258,6 +262,153 @@ class _MembersScreenState extends State<MembersScreen> {
     );
   }
 
+  void _openManageRolesDialog(MemberModel member) {
+    final store = ApexScope.of(context).apexStore;
+    final membersBaseRole = store.roles.where((r) => r.name == 'Members').firstOrNull;
+    final selectedRoleIds = <String>{
+      ...member.roleIds,
+      if (membersBaseRole != null) membersBaseRole.id,
+    };
+    bool isSaving = false;
+
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          final effectivePerms = <String>{};
+          for (final rId in selectedRoleIds) {
+            final role = store.roles.where((r) => r.id == rId).firstOrNull;
+            if (role != null) {
+              effectivePerms.addAll(role.permissions);
+            }
+          }
+
+          return AlertDialog(
+            title: Row(
+              children: [
+                const Icon(Icons.admin_panel_settings_outlined, color: AppColors.primaryAccent),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Manage Roles — ${member.name}',
+                    style: AppTypography.sectionHeading,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+            content: SizedBox(
+              width: 520,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Select one or more roles. Permissions from all assigned roles combine automatically.',
+                    style: AppTypography.bodySecondary,
+                  ),
+                  const SizedBox(height: 12),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 280),
+                    child: ListView(
+                      shrinkWrap: true,
+                      children: store.roles.map((role) {
+                        final isBaseMembers = role.name == 'Members';
+                        final isChecked = isBaseMembers || selectedRoleIds.contains(role.id);
+                        return CheckboxListTile(
+                          dense: true,
+                          value: isChecked,
+                          onChanged: isSaving || isBaseMembers
+                              ? null
+                              : (val) {
+                                  setDialogState(() {
+                                    if (val == true) {
+                                      selectedRoleIds.add(role.id);
+                                    } else {
+                                      selectedRoleIds.remove(role.id);
+                                    }
+                                  });
+                                },
+                          secondary: Container(
+                            width: 12,
+                            height: 12,
+                            decoration: BoxDecoration(
+                              color: Color(role.colorHex),
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          title: Row(
+                            children: [
+                              Text(role.name, style: AppTypography.bodyMedium.copyWith(fontWeight: FontWeight.w600)),
+                              if (isBaseMembers) ...[
+                                const SizedBox(width: 8),
+                                const StatusBadge(label: 'Default @all', variant: BadgeVariant.neutral),
+                              ],
+                            ],
+                          ),
+                          subtitle: Text(
+                            isBaseMembers
+                                ? 'Always active for all members (${role.permissions.length} base perms)'
+                                : '${role.permissions.length} permissions • ${role.description}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppTypography.metadata,
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                  ),
+                  const Divider(height: 20),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: AppColors.primaryAccentLight,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      'Combined Effective Permissions: ${effectivePerms.length} capabilities across ${selectedRoleIds.length} role(s)',
+                      style: AppTypography.bodyMedium.copyWith(
+                        color: AppColors.primaryAccent,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              OutlinedButton(
+                onPressed: isSaving ? null : () => Navigator.pop(ctx),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                onPressed: isSaving
+                    ? null
+                    : () async {
+                        setDialogState(() => isSaving = true);
+                        final res = await store.updateMemberRoles(member.id, selectedRoleIds.toList());
+                        if (!ctx.mounted) return;
+                        Navigator.pop(ctx);
+                        if (!mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(res.message),
+                            backgroundColor: res.success ? AppColors.success : AppColors.danger,
+                            behavior: SnackBarBehavior.floating,
+                          ),
+                        );
+                      },
+                child: Text(isSaving ? 'Saving...' : 'Save Roles'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
   void _viewMemberPermissions(MemberModel member) {
     final store = ApexScope.of(context).apexStore;
     final Set<String> grantedKeys = {};
@@ -358,6 +509,85 @@ class _MembersScreenState extends State<MembersScreen> {
 
   Widget _buildView(BuildContext context) {
     final store = ApexScope.of(context).apexStore;
+
+    return DefaultTabController(
+      length: 2,
+      initialIndex: widget.initialTab.clamp(0, 1),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            padding: const EdgeInsets.fromLTRB(28, 24, 28, 0),
+            color: AppColors.surface,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Members & Roles', style: AppTypography.pageHeading),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Every member has the default Members (@all) role; assign additional roles to combine permissions.',
+                          style: AppTypography.bodySecondary,
+                        ),
+                      ],
+                    ),
+                    Row(
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed: _openTransferOwnershipDialog,
+                          icon: const Icon(Icons.swap_horiz, size: 18),
+                          label: const Text('Transfer Ownership'),
+                        ),
+                        const SizedBox(width: 10),
+                        ElevatedButton.icon(
+                          onPressed: _openInviteDialog,
+                          icon: const Icon(Icons.person_add_outlined, size: 18),
+                          label: const Text('Invite Member'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                TabBar(
+                  isScrollable: true,
+                  labelColor: AppColors.primaryAccent,
+                  unselectedLabelColor: AppColors.secondaryText,
+                  indicatorColor: AppColors.primaryAccent,
+                  tabs: [
+                    Tab(
+                      icon: const Icon(Icons.groups_outlined, size: 18),
+                      text: 'Members (${store.members.length})',
+                    ),
+                    Tab(
+                      icon: const Icon(Icons.shield_outlined, size: 18),
+                      text: 'Roles & Permissions (${store.roles.length})',
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const Divider(height: 1, color: AppColors.border),
+          Expanded(
+            child: TabBarView(
+              children: [
+                _buildMembersTab(store),
+                const RolesPermissionsScreen(embedded: true),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMembersTab(ApexStore store) {
     final activeCount = store.members.where((m) => m.status.toUpperCase() == 'ACTIVE').length;
     final pendingCount = store.members.where((m) => m.status.toUpperCase() == 'PENDING').length;
 
@@ -377,37 +607,6 @@ class _MembersScreenState extends State<MembersScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Header & Invite Action
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Members', style: AppTypography.pageHeading),
-                  const SizedBox(height: 4),
-                  Text("Manage your company's employees, access, and roles.", style: AppTypography.bodySecondary),
-                ],
-              ),
-              Row(
-                children: [
-                  OutlinedButton.icon(
-                    onPressed: _openTransferOwnershipDialog,
-                    icon: const Icon(Icons.swap_horiz, size: 18),
-                    label: const Text('Transfer Ownership'),
-                  ),
-                  const SizedBox(width: 10),
-                  ElevatedButton.icon(
-                    onPressed: _openInviteDialog,
-                    icon: const Icon(Icons.person_add_outlined, size: 18),
-                    label: const Text('Invite Member'),
-                  ),
-                ],
-              ),
-            ],
-          ),
-
-          const SizedBox(height: 24),
 
           // Summary Metric Cards (Section 15.1)
           Row(
@@ -542,7 +741,7 @@ class _MembersScreenState extends State<MembersScreen> {
                         child: Wrap(
                           spacing: 6,
                           runSpacing: 4,
-                          children: member.roleIds.map((rId) {
+                          children: member.roleIds.map<Widget>((rId) {
                             final matches = store.roles.where((r) => r.id == rId);
                             if (matches.isEmpty) return const SizedBox.shrink();
                             final role = matches.first;
@@ -576,10 +775,19 @@ class _MembersScreenState extends State<MembersScreen> {
                       ),
                       // Actions Menu
                       Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                        child: TextButton(
-                          onPressed: () => _viewMemberPermissions(member),
-                          child: Text('Inspect', style: AppTypography.buttonText.copyWith(color: AppColors.primaryAccent)),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        child: Wrap(
+                          spacing: 4,
+                          children: [
+                            TextButton(
+                              onPressed: () => _openManageRolesDialog(member),
+                              child: Text('Roles', style: AppTypography.buttonText.copyWith(color: AppColors.primaryAccent)),
+                            ),
+                            TextButton(
+                              onPressed: () => _viewMemberPermissions(member),
+                              child: Text('Inspect', style: AppTypography.buttonText.copyWith(color: AppColors.secondaryText)),
+                            ),
+                          ],
                         ),
                       ),
                     ],

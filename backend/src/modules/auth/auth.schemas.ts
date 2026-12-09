@@ -28,6 +28,8 @@ export const updateCompanySettingsSchema = z.object({
   vatNumber: z.string().optional(),
   address: z.string().optional(),
   timezone: z.string().optional(),
+  fiscalYearStartMonth: z.coerce.number().int().min(1).max(12).optional(),
+  fiscalYearStartDay: z.coerce.number().int().min(1).max(31).optional(),
   skuPrefix: z
     .string()
     .trim()

@@ -5,6 +5,23 @@ import { SaaSInvoice } from '../types/invoice';
 import { SaaSMetrics } from '../types/analytics';
 import { AppRelease, PlatformAdminUser, ReleaseSeverity } from '../types/release';
 
+export interface OnboardingRequestRecord {
+  id: string;
+  referenceCode: string;
+  companyName: string;
+  crNumber?: string | null;
+  vatNumber?: string | null;
+  contactName: string;
+  email: string;
+  phone: string;
+  planId: 'plan_starter' | 'plan_growth' | 'plan_enterprise';
+  billingCycle: 'MONTHLY' | 'ANNUAL';
+  notes?: string | null;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  provisionedCompanyId?: string | null;
+  createdAt: string;
+}
+
 function buildAdminHeaders(extra: Record<string, string> = {}): Record<string, string> {
   const token = StorageService.getAdminToken() || StorageService.getAdminApiKey();
   return {
@@ -249,6 +266,74 @@ export const ApiService = {
 
   async fetchInvoices(): Promise<SaaSInvoice[]> {
     return StorageService.getInvoices();
+  },
+
+  async fetchOnboardingRequests(): Promise<OnboardingRequestRecord[]> {
+    const backendUrl = StorageService.getBackendUrl();
+    try {
+      const res = await fetch(`${backendUrl}/api/v1/admin/onboarding-requests`, {
+        headers: buildAdminHeaders(),
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!res.ok) return [];
+      const data = await res.json();
+      return data.requests || [];
+    } catch {
+      return [];
+    }
+  },
+
+  async updateOnboardingRequestStatus(
+    id: string,
+    status: 'PENDING' | 'REJECTED'
+  ): Promise<boolean> {
+    const backendUrl = StorageService.getBackendUrl();
+    try {
+      const res = await fetch(`${backendUrl}/api/v1/admin/onboarding-requests/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: buildAdminHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ status }),
+        signal: AbortSignal.timeout(5000),
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  },
+
+  async provisionTenant(payload: {
+    companyName: string;
+    legalName?: string;
+    crNumber?: string;
+    vatNumber?: string;
+    address?: string;
+    ownerEmail: string;
+    planId: 'plan_starter' | 'plan_growth' | 'plan_enterprise';
+    billingCycle: 'MONTHLY' | 'ANNUAL';
+    status: 'ACTIVE' | 'TRIAL';
+    onboardingRequestId?: string;
+  }): Promise<{
+    success: boolean;
+    company?: { id: string; name: string; status: string; planId: string; billingCycle: string };
+    invitation?: { id: string; email: string; token: string; inviteLink: string; expiresAt: string };
+    error?: string;
+  }> {
+    const backendUrl = StorageService.getBackendUrl();
+    try {
+      const res = await fetch(`${backendUrl}/api/v1/admin/tenants`, {
+        method: 'POST',
+        headers: buildAdminHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(8000),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { success: false, error: data.message || `Provisioning failed (${res.status})` };
+      }
+      return { success: true, company: data.company, invitation: data.invitation };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Unable to reach backend' };
+    }
   },
 
   async testBackendHealth(): Promise<{ online: boolean; latencyMs?: number; message?: string }> {

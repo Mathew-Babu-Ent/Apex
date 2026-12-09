@@ -7,6 +7,7 @@ import { BHDDecimal } from '../../core/math/decimal.util.js';
 import { assertTenantOwned } from '../../core/security/security.middleware.js';
 import { JournalService } from '../accounting/journal.service.js';
 import { ReconciliationService } from '../reconciliation/reconciliation.service.js';
+import { PartiesService } from '../parties/parties.service.js';
 import {
   CategorizeBankLineInput,
   CreateRuleInput,
@@ -361,6 +362,9 @@ export class OnboardingService {
       let totalAp = new Decimal(0);
       const shortBatchTag = batchId.slice(0, 6).toUpperCase();
 
+      const arOpeningLines: Array<{ partyId: string; partyLedgerId: string; name: string; amount: Decimal }> = [];
+      const apOpeningLines: Array<{ partyId: string; partyLedgerId: string; name: string; amount: Decimal }> = [];
+
       for (let i = 0; i < input.rows.length; i++) {
         const row = input.rows[i];
         const balance = BHDDecimal.roundBHD(row.openingBalance);
@@ -387,6 +391,8 @@ export class OnboardingService {
             });
             createdCustomerIds.push(customer.id);
           }
+
+          const partyCtx = await PartiesService.ensurePartyForCustomerIdInTx(tx, companyId, customer.id);
 
           const invNumber = row.referenceNumber || `OPN-INV-${shortBatchTag}-${i + 1}`;
           const invoice = await tx.invoice.create({
@@ -418,6 +424,7 @@ export class OnboardingService {
           });
           createdInvoiceIds.push(invoice.id);
           totalAr = totalAr.add(balance);
+          arOpeningLines.push({ partyId: partyCtx.partyId, partyLedgerId: partyCtx.partyLedgerId, name: customer.name, amount: balance });
         } else {
           let supplier = await tx.supplier.findFirst({
             where: {
@@ -437,6 +444,8 @@ export class OnboardingService {
             });
             createdSupplierIds.push(supplier.id);
           }
+
+          const partyCtx = await PartiesService.ensurePartyForSupplierIdInTx(tx, companyId, supplier.id);
 
           const billNumber = row.referenceNumber || `OPN-BILL-${shortBatchTag}-${i + 1}`;
           const bill = await tx.purchaseBill.create({
@@ -469,26 +478,31 @@ export class OnboardingService {
           });
           createdPurchaseBillIds.push(bill.id);
           totalAp = totalAp.add(balance);
+          apOpeningLines.push({ partyId: partyCtx.partyId, partyLedgerId: partyCtx.partyLedgerId, name: supplier.name, amount: balance });
         }
       }
 
       if (input.postAccountingEntry && (totalAr.gt(0) || totalAp.gt(0))) {
         await this.ensureOpeningEquityAccount(companyId, tx);
-        const lines: Array<{ accountCode: string; debit: Decimal; credit: Decimal; description?: string }> = [];
-        if (totalAr.gt(0)) {
+        const lines: Array<{ accountCode: string; debit: Decimal; credit: Decimal; description?: string; partyId?: string; partyLedgerId?: string }> = [];
+        for (const item of arOpeningLines) {
           lines.push({
             accountCode: '1200',
-            debit: totalAr,
+            debit: item.amount,
             credit: new Decimal(0),
-            description: `Opening Accounts Receivable (${input.cutOffDate})`,
+            description: `Opening AR - ${item.name} (${input.cutOffDate})`,
+            partyId: item.partyId,
+            partyLedgerId: item.partyLedgerId,
           });
         }
-        if (totalAp.gt(0)) {
+        for (const item of apOpeningLines) {
           lines.push({
             accountCode: '2010',
             debit: new Decimal(0),
-            credit: totalAp,
-            description: `Opening Accounts Payable (${input.cutOffDate})`,
+            credit: item.amount,
+            description: `Opening AP - ${item.name} (${input.cutOffDate})`,
+            partyId: item.partyId,
+            partyLedgerId: item.partyLedgerId,
           });
         }
         const equityDiff = BHDDecimal.roundBHD(totalAr.minus(totalAp));

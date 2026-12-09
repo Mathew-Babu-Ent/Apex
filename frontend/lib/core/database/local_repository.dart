@@ -9,12 +9,31 @@ class LocalRepository {
   // PRODUCTS
   // =========================================================================
 
-  static Future<void> saveProducts(List<ProductModel> products, String companyId) async {
-    if (!LocalDatabase.isInitialized || products.isEmpty) return;
+  static Future<void> saveProducts(
+    List<ProductModel> products,
+    String companyId, {
+    bool pruneMissing = false,
+  }) async {
+    if (!LocalDatabase.isInitialized) return;
     final db = LocalDatabase.instance;
+    if (pruneMissing) {
+      final keepIds = products.where((p) => p.isActive).map((p) => p.id).toSet();
+      if (keepIds.isEmpty) {
+        await db.delete('local_products', where: 'company_id = ?', whereArgs: [companyId]);
+      } else {
+        final placeholders = List.filled(keepIds.length, '?').join(',');
+        await db.delete(
+          'local_products',
+          where: 'company_id = ? AND id NOT IN ($placeholders)',
+          whereArgs: [companyId, ...keepIds],
+        );
+      }
+    }
+    if (products.isEmpty) return;
     final batch = db.batch();
 
     for (final p in products) {
+      if (!p.isActive) continue;
       batch.insert(
         'local_products',
         {
@@ -39,6 +58,15 @@ class LocalRepository {
       );
     }
     await batch.commit(noResult: true);
+  }
+
+  static Future<void> deleteProduct(String productId, String companyId) async {
+    if (!LocalDatabase.isInitialized) return;
+    await LocalDatabase.instance.delete(
+      'local_products',
+      where: 'id = ? AND company_id = ?',
+      whereArgs: [productId, companyId],
+    );
   }
 
   static Future<List<ProductModel>> loadProducts(String companyId) async {
@@ -118,10 +146,17 @@ class LocalRepository {
     }).toList();
   }
 
-  static Future<void> saveStockMovements(List<StockMovementModel> movements, String companyId) async {
-    if (!LocalDatabase.isInitialized || movements.isEmpty) return;
+  static Future<void> saveStockMovements(
+    List<StockMovementModel> movements,
+    String companyId, {
+    bool pruneMissing = false,
+  }) async {
+    if (!LocalDatabase.isInitialized) return;
     final db = LocalDatabase.instance;
     final batch = db.batch();
+    if (pruneMissing) {
+      batch.delete('local_stock_movements', where: 'company_id = ?', whereArgs: [companyId]);
+    }
     for (final m in movements) {
       batch.insert(
         'local_stock_movements',
@@ -139,6 +174,16 @@ class LocalRepository {
       );
     }
     await batch.commit(noResult: true);
+  }
+
+  static Future<void> deleteStockMovement(String movementId, String companyId) async {
+    if (!LocalDatabase.isInitialized || companyId.isEmpty) return;
+    final db = LocalDatabase.instance;
+    await db.delete(
+      'local_stock_movements',
+      where: 'id = ? AND company_id = ?',
+      whereArgs: [movementId, companyId],
+    );
   }
 
   static Future<List<StockMovementModel>> loadStockMovements(String companyId) async {
@@ -388,12 +433,26 @@ class LocalRepository {
           'expense_code': exp.expenseCode,
           'category_id': exp.categoryId ?? '',
           'category_name': exp.category,
+          'supplier_id': exp.supplierId,
+          'supplier_name': exp.supplierName,
+          'party_id': exp.partyId,
+          'payee_name': exp.payeeName,
           'description': exp.description,
           'amount': exp.amount,
           'tax_amount': exp.taxAmount,
           'total': exp.amount + exp.taxAmount,
+          'paid_amount': exp.paidAmount,
+          'balance_due': exp.balanceDue,
+          'status': exp.status,
           'payment_source': exp.paymentSource,
+          'funding_source': exp.fundingSource,
+          'funded_by_user_id': exp.fundedByUserId,
+          'funded_by_party_id': exp.fundedByPartyId,
+          'funded_by_label': exp.fundedByLabel,
+          'reimbursement_status': exp.reimbursementStatus,
+          'reimbursed_amount': exp.reimbursedAmount,
           'expense_date': exp.date.toIso8601String(),
+          'due_date': exp.dueDate?.toIso8601String(),
           'created_at': exp.createdAt.toIso8601String(),
         },
         conflictAlgorithm: ConflictAlgorithm.replace,
@@ -417,18 +476,40 @@ class LocalRepository {
     );
 
     return rows.map((r) {
+      final src = r['payment_source'] as String? ?? 'BANK';
+      final amt = (r['amount'] as num?)?.toDouble() ?? 0.0;
+      final tax = (r['tax_amount'] as num?)?.toDouble() ?? 0.0;
+      final isCredit = src.toLowerCase() == 'credit';
+      final paid = (r['paid_amount'] as num?)?.toDouble() ?? (isCredit ? 0.0 : amt + tax);
+      final bal = (r['balance_due'] as num?)?.toDouble() ?? (isCredit ? amt + tax : 0.0);
+      final st = (r['status'] as String?) ?? (isCredit ? (bal <= 0.0005 ? 'PAID' : 'UNPAID') : 'PAID');
+      final supName = r['supplier_name'] as String?;
       return ExpenseModel(
         id: r['id'] as String,
         expenseCode: r['expense_code'] as String? ?? 'EXP-000',
         categoryId: r['category_id'] as String?,
         category: r['category_name'] as String? ?? 'General Expense',
+        supplierId: r['supplier_id'] as String?,
+        supplierName: supName,
+        partyId: r['party_id'] as String?,
+        payeeName: r['payee_name'] as String?,
         description: r['description'] as String? ?? '',
-        amount: (r['amount'] as num?)?.toDouble() ?? 0.0,
-        taxAmount: (r['tax_amount'] as num?)?.toDouble() ?? 0.0,
-        paymentSource: r['payment_source'] as String? ?? 'BANK',
+        amount: amt,
+        taxAmount: tax,
+        paymentSource: src,
+        fundingSource: r['funding_source'] as String? ?? src.toUpperCase(),
+        fundedByUserId: r['funded_by_user_id'] as String?,
+        fundedByPartyId: r['funded_by_party_id'] as String?,
+        fundedByLabel: r['funded_by_label'] as String?,
+        reimbursementStatus: r['reimbursement_status'] as String?,
+        reimbursedAmount: (r['reimbursed_amount'] as num?)?.toDouble() ?? 0.0,
         date: DateTime.tryParse(r['expense_date'] as String? ?? '') ?? DateTime.now(),
+        dueDate: r['due_date'] != null ? DateTime.tryParse(r['due_date'] as String) : null,
+        paidAmount: paid,
+        balanceDue: bal,
+        status: st,
         createdAt: DateTime.tryParse(r['created_at'] as String? ?? '') ?? DateTime.now(),
-        loggedBy: 'Cashier',
+        loggedBy: (supName != null && supName.isNotEmpty) ? supName : 'Cashier',
       );
     }).toList();
   }
@@ -456,6 +537,12 @@ class LocalRepository {
     }
 
     for (final a in accounts) {
+      // Prevent duplicate account codes when a locally-created UUID is replaced by a server UUID.
+      batch.delete(
+        'local_accounts',
+        where: 'company_id = ? AND code = ? AND id != ?',
+        whereArgs: [companyId, a.code, a.id],
+      );
       batch.insert(
         'local_accounts',
         {
@@ -598,6 +685,7 @@ class LocalRepository {
           'company_id': companyId,
           'bill_number': p.billNumber,
           'supplier_id': p.supplierId,
+          'party_id': p.partyId,
           'supplier_name': p.vendorCompany,
           'bill_date': p.billDate.toIso8601String(),
           'due_date': p.dueDate.toIso8601String(),
@@ -609,6 +697,12 @@ class LocalRepository {
           'status': p.status,
           'notes': p.notes,
           'payment_source': p.paymentSource,
+          'funding_source': p.fundingSource,
+          'funded_by_user_id': p.fundedByUserId,
+          'funded_by_party_id': p.fundedByPartyId,
+          'funded_by_label': p.fundedByLabel,
+          'reimbursement_status': p.reimbursementStatus,
+          'reimbursed_amount': p.reimbursedAmount,
           'category': p.category,
           'items_json': jsonEncode(p.items.map((i) => i.toJson()).toList()),
           'created_at': DateTime.now().toIso8601String(),
@@ -645,6 +739,7 @@ class LocalRepository {
         id: r['id'] as String,
         billNumber: r['bill_number'] as String,
         supplierId: r['supplier_id'] as String?,
+        partyId: r['party_id'] as String?,
         vendorName: r['supplier_name'] as String? ?? 'Supplier',
         vendorCompany: r['supplier_name'] as String? ?? 'Supplier',
         vendorPhone: '—',
@@ -658,6 +753,12 @@ class LocalRepository {
         creditedAmount: (r['credited_amount'] as num?)?.toDouble() ?? 0.0,
         status: r['status'] as String? ?? 'ISSUED',
         paymentSource: r['payment_source'] as String? ?? 'CASH',
+        fundingSource: r['funding_source'] as String? ?? r['payment_source'] as String? ?? 'CREDIT',
+        fundedByUserId: r['funded_by_user_id'] as String?,
+        fundedByPartyId: r['funded_by_party_id'] as String?,
+        fundedByLabel: r['funded_by_label'] as String?,
+        reimbursementStatus: r['reimbursement_status'] as String?,
+        reimbursedAmount: (r['reimbursed_amount'] as num?)?.toDouble() ?? 0.0,
         category: r['category'] as String? ?? 'Stock',
         items: items,
         notes: r['notes'] as String? ?? '',
@@ -693,6 +794,10 @@ class LocalRepository {
         'debit': l.debit,
         'credit': l.credit,
         'description': l.description,
+        if (l.partyId != null) 'partyId': l.partyId,
+        if (l.partyName != null) 'partyName': l.partyName,
+        if (l.partyLedgerId != null) 'partyLedgerId': l.partyLedgerId,
+        if (l.partyLedgerCode != null) 'partyLedgerCode': l.partyLedgerCode,
       }).toList());
 
       batch.insert(
@@ -739,6 +844,10 @@ class LocalRepository {
               debit: (m['debit'] as num?)?.toDouble() ?? 0.0,
               credit: (m['credit'] as num?)?.toDouble() ?? 0.0,
               description: m['description']?.toString() ?? '',
+              partyId: m['partyId']?.toString(),
+              partyName: m['partyName']?.toString(),
+              partyLedgerId: m['partyLedgerId']?.toString(),
+              partyLedgerCode: m['partyLedgerCode']?.toString(),
             );
           }).toList();
         }
@@ -1355,9 +1464,27 @@ class LocalRepository {
   // TEAM, RBAC, AUDIT LOGS & EXPENSE CONFIG (Complete Local DB Coverage)
   // =========================================================================
 
-  static Future<void> saveMembers(List<MemberModel> items, String companyId) async {
-    if (!LocalDatabase.isInitialized || items.isEmpty) return;
+  static Future<void> saveMembers(
+    List<MemberModel> items,
+    String companyId, {
+    bool pruneMissing = false,
+  }) async {
+    if (!LocalDatabase.isInitialized) return;
     final db = LocalDatabase.instance;
+    if (pruneMissing) {
+      final keepIds = items.map((m) => m.id).where((id) => id.isNotEmpty).toSet();
+      if (keepIds.isEmpty) {
+        await db.delete('local_members', where: 'company_id = ?', whereArgs: [companyId]);
+      } else {
+        final placeholders = List.filled(keepIds.length, '?').join(',');
+        await db.delete(
+          'local_members',
+          where: 'company_id = ? AND (id = \'\' OR id NOT IN ($placeholders))',
+          whereArgs: [companyId, ...keepIds],
+        );
+      }
+    }
+    if (items.isEmpty) return;
     final batch = db.batch();
     for (final m in items) {
       batch.insert(
@@ -1682,5 +1809,118 @@ class LocalRepository {
       where: 'id = ? AND company_id = ?',
       whereArgs: [id, companyId],
     );
+  }
+
+  static Future<void> saveCachedReceipt({
+    required String movementId,
+    required String companyId,
+    String? fileName,
+    required String fileData,
+  }) async {
+    if (!LocalDatabase.isInitialized || movementId.isEmpty || fileData.isEmpty) return;
+    await LocalDatabase.instance.insert(
+      'local_receipt_cache',
+      {
+        'movement_id': movementId,
+        'company_id': companyId,
+        'file_name': fileName ?? 'receipt',
+        'file_data': fileData,
+        'cached_at': DateTime.now().toIso8601String(),
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  static Future<({String? fileName, String? fileData})?> loadCachedReceipt(
+    String movementId,
+    String companyId,
+  ) async {
+    if (!LocalDatabase.isInitialized || movementId.isEmpty) return null;
+    final rows = await LocalDatabase.instance.query(
+      'local_receipt_cache',
+      where: 'movement_id = ? AND company_id = ?',
+      whereArgs: [movementId, companyId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    final r = rows.first;
+    final data = r['file_data']?.toString();
+    if (data == null || data.isEmpty) return null;
+    return (fileName: r['file_name']?.toString(), fileData: data);
+  }
+
+  // =========================================================================
+  // PARTIES & ACCOUNT HIERARCHY CACHE
+  // =========================================================================
+
+  static Future<void> saveParties(List<PartyModel> parties, String companyId) async {
+    if (!LocalDatabase.isInitialized || companyId.isEmpty) return;
+    final db = LocalDatabase.instance;
+    final batch = db.batch();
+    batch.delete('local_parties', where: 'company_id = ?', whereArgs: [companyId]);
+    final nowIso = DateTime.now().toIso8601String();
+    for (final p in parties) {
+      batch.insert(
+        'local_parties',
+        {
+          'id': p.id,
+          'company_id': companyId,
+          'name': p.name,
+          'party_type': p.partyType,
+          'json_data': jsonEncode(p.toJson()),
+          'updated_at': nowIso,
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  static Future<List<PartyModel>> loadParties(String companyId) async {
+    if (!LocalDatabase.isInitialized || companyId.isEmpty) return [];
+    final rows = await LocalDatabase.instance.query(
+      'local_parties',
+      where: 'company_id = ?',
+      whereArgs: [companyId],
+      orderBy: 'name ASC',
+    );
+    final out = <PartyModel>[];
+    for (final r in rows) {
+      try {
+        final raw = jsonDecode(r['json_data'].toString());
+        if (raw is Map<String, dynamic>) out.add(PartyModel.fromJson(raw));
+      } catch (_) {}
+    }
+    return out;
+  }
+
+  static Future<void> saveAccountHierarchy(AccountHierarchyTreeModel tree, String companyId) async {
+    if (!LocalDatabase.isInitialized || companyId.isEmpty) return;
+    await LocalDatabase.instance.insert(
+      'local_account_groups',
+      {
+        'id': 'hierarchy_$companyId',
+        'company_id': companyId,
+        'json_data': jsonEncode(tree.toJson()),
+        'updated_at': DateTime.now().toIso8601String(),
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  static Future<AccountHierarchyTreeModel?> loadAccountHierarchy(String companyId) async {
+    if (!LocalDatabase.isInitialized || companyId.isEmpty) return null;
+    final rows = await LocalDatabase.instance.query(
+      'local_account_groups',
+      where: 'id = ? AND company_id = ?',
+      whereArgs: ['hierarchy_$companyId', companyId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    try {
+      final raw = jsonDecode(rows.first['json_data'].toString());
+      if (raw is Map<String, dynamic>) return AccountHierarchyTreeModel.fromJson(raw);
+    } catch (_) {}
+    return null;
   }
 }

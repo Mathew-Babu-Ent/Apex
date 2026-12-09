@@ -66,12 +66,25 @@ class _JournalEntriesScreenState extends State<JournalEntriesScreen> {
       return;
     }
 
+    if (store.parties.isEmpty && !store.isLoadingParties) {
+      store.loadParties(role: 'ALL', includeInactive: false);
+    }
+    if (store.expenseCategories.isEmpty) {
+      store.loadExpenses();
+    }
+    if (store.suppliers.isEmpty) {
+      store.loadPurchases();
+    }
+    if (store.customers.isEmpty) {
+      store.loadInvoicingAndCustomers();
+    }
+
     showDialog(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => _CreateManualJournalModal(
         accounts: activeAccounts,
-        onPost: (description, lines) async {
+        onPost: (description, lines, linkOperational) async {
           final res = await store.postManualJournal({
             'description': description,
             'lines': lines
@@ -80,19 +93,38 @@ class _JournalEntriesScreenState extends State<JournalEntriesScreen> {
                       'debit': l.debit,
                       'credit': l.credit,
                       if (l.description.isNotEmpty) 'description': l.description,
+                      if (l.partyId != null && l.partyId!.isNotEmpty) 'partyId': l.partyId,
                     })
                 .toList(),
+            if (linkOperational != null) 'linkOperational': linkOperational,
           });
           if (!mounted) return;
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text(res.success ? 'Manual journal entry posted to ledger.' : res.message),
+              content: Text(
+                res.success
+                    ? (linkOperational != null
+                        ? 'Manual journal entry & linked ${linkOperational['kind']} posted.'
+                        : 'Manual journal entry posted to ledger.')
+                    : res.message,
+              ),
               backgroundColor: res.success ? AppColors.success : AppColors.danger,
             ),
           );
         },
       ),
     );
+  }
+
+  void _handleOpenLinkedInvoice(dynamic store, InvoiceModel inv) {
+    final numStr = inv.invoiceNumber.trim();
+    if (numStr.toUpperCase().startsWith('BILL-') || numStr.toUpperCase().startsWith('PUR-')) {
+      store.requestOpenPurchaseBill(numStr);
+      widget.onNavigate?.call('purchases');
+    } else {
+      store.requestOpenInvoice(numStr);
+      widget.onNavigate?.call('invoicing');
+    }
   }
 
   void _openEditDialog(JournalEntryModel entry) {
@@ -102,6 +134,7 @@ class _JournalEntriesScreenState extends State<JournalEntriesScreen> {
   void _openReverseDialog(JournalEntryModel entry) {
     final store = ApexScope.of(context).apexStore;
     final reasonCtrl = TextEditingController();
+
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -288,6 +321,42 @@ class _JournalEntriesScreenState extends State<JournalEntriesScreen> {
 
   Widget _buildView(BuildContext context) {
     final store = ApexScope.of(context).apexStore;
+
+    final pendingJeRef = store.pendingJournalEntryRef;
+    if (pendingJeRef != null && pendingJeRef.isNotEmpty) {
+      final upper = pendingJeRef.trim().toUpperCase();
+      final match = store.journalEntries
+          .where((je) => je.referenceNumber.toUpperCase() == upper || je.id.toUpperCase() == upper)
+          .firstOrNull;
+      if (match != null) {
+        store.pendingJournalEntryRef = null;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            JournalEntryDetailModal.show(
+              context,
+              entry: match,
+              onOpenInvoice: (inv) => _handleOpenLinkedInvoice(store, inv),
+            );
+          }
+        });
+      } else if (store.journalEntries.isEmpty) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) store.loadAccounting();
+        });
+      } else {
+        store.pendingJournalEntryRef = null;
+        WidgetsBinding.instance.addPostFrameCallback((_) async {
+          final fetched = await store.fetchLinkedJournalEntry(searchQuery: pendingJeRef);
+          if (context.mounted && fetched != null) {
+            JournalEntryDetailModal.show(
+              context,
+              entry: fetched,
+              onOpenInvoice: (inv) => _handleOpenLinkedInvoice(store, inv),
+            );
+          }
+        });
+      }
+    }
     final auth = ApexScope.of(context).authService;
     final canPost = auth.hasPermission('accounting.journal.post');
     final canEdit = auth.hasPermission('accounting.journal.edit');
@@ -485,7 +554,7 @@ class _JournalEntriesScreenState extends State<JournalEntriesScreen> {
                                 onTap: () => JournalEntryDetailModal.show(
                                   context,
                                   entry: je,
-                                  onOpenInvoice: (inv) => widget.onNavigate?.call('invoicing'),
+                                  onOpenInvoice: (inv) => _handleOpenLinkedInvoice(store, inv),
                                 ),
                                 child: Container(
                                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -618,7 +687,11 @@ class _JournalEntriesScreenState extends State<JournalEntriesScreen> {
 
 class _CreateManualJournalModal extends StatefulWidget {
   final List<AccountModel> accounts;
-  final Future<void> Function(String description, List<JournalLineModel> lines) onPost;
+  final Future<void> Function(
+    String description,
+    List<JournalLineModel> lines,
+    Map<String, dynamic>? linkOperational,
+  ) onPost;
 
   const _CreateManualJournalModal({required this.accounts, required this.onPost});
 
@@ -629,20 +702,33 @@ class _CreateManualJournalModal extends StatefulWidget {
 class _CreateManualJournalModalState extends State<_CreateManualJournalModal> {
   final _descCtrl = TextEditingController();
   late List<JournalLineModel> _lines;
+  String _linkKind = 'NONE'; // NONE | EXPENSE | PURCHASE_BILL | INVOICE
+  String? _selectedCategoryId;
+  String? _selectedSupplierOrPartyKey; // SUP:<id> | PARTY:<id>
+  String? _selectedCustomerOrPartyKey; // WALKIN | CUST:<id> | PARTY:<id>
+
+  List<AccountModel> get _uniqueAccounts {
+    final seen = <String>{};
+    return [
+      for (final a in widget.accounts)
+        if (seen.add(a.code)) a,
+    ];
+  }
 
   @override
   void initState() {
     super.initState();
+    final accs = _uniqueAccounts;
     _lines = [
       JournalLineModel(
-        accountCode: widget.accounts[0].code,
-        accountName: widget.accounts[0].name,
+        accountCode: accs[0].code,
+        accountName: accs[0].name,
         debit: 0,
         credit: 0,
       ),
       JournalLineModel(
-        accountCode: widget.accounts[1].code,
-        accountName: widget.accounts[1].name,
+        accountCode: accs[1].code,
+        accountName: accs[1].name,
         debit: 0,
         credit: 0,
       ),
@@ -651,11 +737,21 @@ class _CreateManualJournalModalState extends State<_CreateManualJournalModal> {
 
   double get totalDebits => _lines.fold(0.0, (sum, l) => sum + l.debit);
   double get totalCredits => _lines.fold(0.0, (sum, l) => sum + l.credit);
+  bool get hasMissingControlParty => _lines.any(
+        (l) =>
+            (l.debit > 0 || l.credit > 0) &&
+            (l.accountCode == '1200' || l.accountCode == '2010') &&
+            (l.partyId == null || l.partyId!.isEmpty),
+      );
   bool get isValid =>
       _descCtrl.text.trim().length >= 3 &&
       _lines.length >= 2 &&
       totalDebits > 0 &&
-      (totalDebits - totalCredits).abs() < 0.001;
+      (totalDebits - totalCredits).abs() < 0.001 &&
+      !hasMissingControlParty &&
+      (_linkKind != 'PURCHASE_BILL' ||
+          (_selectedSupplierOrPartyKey != null && _selectedSupplierOrPartyKey!.isNotEmpty) ||
+          _lines.any((l) => l.accountCode == '2010' && l.partyId != null && l.partyId!.isNotEmpty));
 
   @override
   Widget build(BuildContext context) {
@@ -716,6 +812,16 @@ class _CreateManualJournalModalState extends State<_CreateManualJournalModal> {
               const SizedBox(height: 8),
               ...List.generate(_lines.length, (idx) {
                 final line = _lines[idx];
+                final accounts = _uniqueAccounts;
+                final store = ApexScope.of(context).apexStore;
+                final needsParty = line.accountCode == '1200' || line.accountCode == '2010';
+                final seenPartyIds = <String>{};
+                final eligibleParties = (line.accountCode == '1200' ? store.receivableParties : store.payableParties)
+                    .where((p) => seenPartyIds.add(p.id))
+                    .toList();
+                final activeCode = accounts.any((a) => a.code == line.accountCode)
+                    ? line.accountCode
+                    : accounts.first.code;
                 return Padding(
                   padding: const EdgeInsets.only(bottom: 10),
                   child: Row(
@@ -723,10 +829,10 @@ class _CreateManualJournalModalState extends State<_CreateManualJournalModal> {
                       Expanded(
                         flex: 3,
                         child: DropdownButtonFormField<String>(
-                          value: line.accountCode,
+                          value: activeCode,
                           isExpanded: true,
                           decoration: const InputDecoration(labelText: 'Account', isDense: true),
-                          items: widget.accounts
+                          items: accounts
                               .map((a) => DropdownMenuItem(
                                     value: a.code,
                                     child: Text('${a.code} - ${a.name}', overflow: TextOverflow.ellipsis),
@@ -734,18 +840,49 @@ class _CreateManualJournalModalState extends State<_CreateManualJournalModal> {
                               .toList(),
                           onChanged: (code) {
                             if (code == null) return;
-                            final acc = widget.accounts.firstWhere((a) => a.code == code);
+                            final acc = accounts.firstWhere((a) => a.code == code);
                             setState(() {
                               _lines[idx] = JournalLineModel(
                                 accountCode: acc.code,
                                 accountName: acc.name,
                                 debit: line.debit,
                                 credit: line.credit,
+                                partyId: (acc.code == '1200' || acc.code == '2010') ? line.partyId : null,
                               );
                             });
                           },
                         ),
                       ),
+                      if (needsParty) ...[
+                        const SizedBox(width: 8),
+                        Expanded(
+                          flex: 2,
+                          child: DropdownButtonFormField<String>(
+                            value: (line.partyId != null && eligibleParties.any((p) => p.id == line.partyId))
+                                ? line.partyId
+                                : null,
+                            isExpanded: true,
+                            decoration: InputDecoration(
+                              labelText: line.accountCode == '1200' ? 'Customer *' : 'Supplier *',
+                              isDense: true,
+                            ),
+                            items: eligibleParties
+                                .map((p) => DropdownMenuItem(value: p.id, child: Text(p.name, overflow: TextOverflow.ellipsis)))
+                                .toList(),
+                            onChanged: (pid) {
+                              setState(() {
+                                _lines[idx] = JournalLineModel(
+                                  accountCode: line.accountCode,
+                                  accountName: line.accountName,
+                                  debit: line.debit,
+                                  credit: line.credit,
+                                  partyId: pid,
+                                );
+                              });
+                            },
+                          ),
+                        ),
+                      ],
                       const SizedBox(width: 8),
                       Expanded(
                         flex: 2,
@@ -759,6 +896,7 @@ class _CreateManualJournalModalState extends State<_CreateManualJournalModal> {
                               accountName: line.accountName,
                               debit: double.tryParse(val) ?? 0.0,
                               credit: line.credit,
+                              partyId: line.partyId,
                             );
                           }),
                         ),
@@ -776,6 +914,7 @@ class _CreateManualJournalModalState extends State<_CreateManualJournalModal> {
                               accountName: line.accountName,
                               debit: line.debit,
                               credit: double.tryParse(val) ?? 0.0,
+                              partyId: line.partyId,
                             );
                           }),
                         ),
@@ -821,6 +960,106 @@ class _CreateManualJournalModalState extends State<_CreateManualJournalModal> {
                   ],
                 ),
               ),
+              const SizedBox(height: 14),
+              Builder(
+                builder: (context) {
+                  final store = ApexScope.of(context).apexStore;
+                  final categories = store.expenseCategories;
+                  if (_selectedCategoryId == null && categories.isNotEmpty) {
+                    _selectedCategoryId = categories.first.id;
+                  }
+                  final supOptions = <({String key, String label})>[
+                    ...store.suppliers.map((s) => (key: 'SUP:${s.id}', label: '${s.name} (Supplier)')),
+                    ...store.parties.map((p) => (key: 'PARTY:${p.id}', label: '${p.name} (Party)')),
+                  ];
+                  if (_selectedSupplierOrPartyKey == null && supOptions.isNotEmpty) {
+                    _selectedSupplierOrPartyKey = supOptions.first.key;
+                  }
+                  final custOptions = <({String key, String label})>[
+                    const (key: 'WALKIN', label: 'Walk-in Customer'),
+                    ...store.customers.map((c) => (key: 'CUST:${c.id}', label: '${c.name} (Customer)')),
+                    ...store.parties.map((p) => (key: 'PARTY:${p.id}', label: '${p.name} (Party)')),
+                  ];
+                  _selectedCustomerOrPartyKey ??= 'WALKIN';
+
+                  return Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AppColors.surfaceSubtle,
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: AppColors.borderSubtle),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        DropdownButtonFormField<String>(
+                          value: _linkKind,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Also Create Operational Record (Optional)',
+                            isDense: true,
+                          ),
+                          items: const [
+                            DropdownMenuItem(value: 'NONE', child: Text('Journal Entry Only (No Operational Record)')),
+                            DropdownMenuItem(value: 'EXPENSE', child: Text('Also Create Expense (Shows on Expenses Page)')),
+                            DropdownMenuItem(value: 'PURCHASE_BILL', child: Text('Also Create Non-Stock Purchase Bill (Purchases Page)')),
+                            DropdownMenuItem(value: 'INVOICE', child: Text('Also Create Service Invoice (Invoicing Page)')),
+                          ],
+                          onChanged: (val) => setState(() => _linkKind = val ?? 'NONE'),
+                        ),
+                        if (_linkKind == 'EXPENSE' && categories.isNotEmpty) ...[
+                          const SizedBox(height: 10),
+                          DropdownButtonFormField<String>(
+                            value: categories.any((c) => c.id == _selectedCategoryId)
+                                ? _selectedCategoryId
+                                : categories.first.id,
+                            isExpanded: true,
+                            decoration: const InputDecoration(labelText: 'Expense Category *', isDense: true),
+                            items: categories
+                                .map((c) => DropdownMenuItem(value: c.id, child: Text(c.name, overflow: TextOverflow.ellipsis)))
+                                .toList(),
+                            onChanged: (val) => setState(() => _selectedCategoryId = val),
+                          ),
+                        ],
+                        if (_linkKind == 'PURCHASE_BILL') ...[
+                          const SizedBox(height: 10),
+                          if (supOptions.isNotEmpty)
+                            DropdownButtonFormField<String>(
+                              value: supOptions.any((o) => o.key == _selectedSupplierOrPartyKey)
+                                  ? _selectedSupplierOrPartyKey
+                                  : supOptions.first.key,
+                              isExpanded: true,
+                              decoration: const InputDecoration(labelText: 'Supplier / Party *', isDense: true),
+                              items: supOptions
+                                  .map((o) => DropdownMenuItem(value: o.key, child: Text(o.label, overflow: TextOverflow.ellipsis)))
+                                  .toList(),
+                              onChanged: (val) => setState(() => _selectedSupplierOrPartyKey = val),
+                            )
+                          else
+                            Text(
+                              'Please create a Supplier or Party first to link a Purchase Bill.',
+                              style: AppTypography.metadata.copyWith(color: AppColors.danger),
+                            ),
+                        ],
+                        if (_linkKind == 'INVOICE') ...[
+                          const SizedBox(height: 10),
+                          DropdownButtonFormField<String>(
+                            value: custOptions.any((o) => o.key == _selectedCustomerOrPartyKey)
+                                ? _selectedCustomerOrPartyKey
+                                : 'WALKIN',
+                            isExpanded: true,
+                            decoration: const InputDecoration(labelText: 'Customer / Party', isDense: true),
+                            items: custOptions
+                                .map((o) => DropdownMenuItem(value: o.key, child: Text(o.label, overflow: TextOverflow.ellipsis)))
+                                .toList(),
+                            onChanged: (val) => setState(() => _selectedCustomerOrPartyKey = val),
+                          ),
+                        ],
+                      ],
+                    ),
+                  );
+                },
+              ),
               const SizedBox(height: 18),
               Row(
                 mainAxisAlignment: MainAxisAlignment.end,
@@ -832,8 +1071,29 @@ class _CreateManualJournalModalState extends State<_CreateManualJournalModal> {
                         ? null
                         : () async {
                             final desc = _descCtrl.text.trim();
+                            Map<String, dynamic>? linkPayload;
+                            if (_linkKind == 'EXPENSE') {
+                              linkPayload = {
+                                'kind': 'EXPENSE',
+                                if (_selectedCategoryId != null) 'categoryId': _selectedCategoryId,
+                              };
+                            } else if (_linkKind == 'PURCHASE_BILL') {
+                              final key = _selectedSupplierOrPartyKey ?? '';
+                              linkPayload = {
+                                'kind': 'PURCHASE_BILL',
+                                if (key.startsWith('SUP:')) 'supplierId': key.substring(4),
+                                if (key.startsWith('PARTY:')) 'partyId': key.substring(6),
+                              };
+                            } else if (_linkKind == 'INVOICE') {
+                              final key = _selectedCustomerOrPartyKey ?? 'WALKIN';
+                              linkPayload = {
+                                'kind': 'INVOICE',
+                                if (key.startsWith('CUST:')) 'customerId': key.substring(5),
+                                if (key.startsWith('PARTY:')) 'partyId': key.substring(6),
+                              };
+                            }
                             Navigator.pop(context);
-                            await widget.onPost(desc, _lines);
+                            await widget.onPost(desc, _lines, linkPayload);
                           },
                     child: const Text('Post Journal Entry'),
                   ),

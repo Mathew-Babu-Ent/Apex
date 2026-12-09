@@ -6,6 +6,7 @@ import { BHDDecimal } from '../../core/math/decimal.util.js';
 import { assertTenantOwned } from '../../core/security/security.middleware.js';
 import { JournalService } from '../accounting/journal.service.js';
 import { TransactionEngine } from '../transactions/transaction.engine.js';
+import { PartiesService } from '../parties/parties.service.js';
 import {
   CancelInvoiceInput,
   CreateCustomerInput,
@@ -197,6 +198,10 @@ export class InvoicingService {
       },
     });
 
+    const partyCtx = customer
+      ? await PartiesService.ensurePartyForCustomerIdInTx(tx, companyId, customer.id)
+      : null;
+
     const journalEntry = await TransactionEngine.executeTransaction(
       'SALE_CREDIT',
       {
@@ -209,6 +214,7 @@ export class InvoicingService {
         taxAmount: taxTotal,
         totalAmount: grandTotal,
         customerId: customer?.id ?? 'walk-in',
+        partyId: partyCtx?.partyId,
       },
       1,
       tx
@@ -321,6 +327,9 @@ export class InvoicingService {
       let paymentJournalNumber: string | null = null;
       if (deltaPaid.gt(0) && input.status !== 'CANCELLED') {
         const customerName = invoice.customer?.name || 'Customer';
+        const partyCtx = invoice.customerId
+          ? await PartiesService.ensurePartyForCustomerIdInTx(tx, companyId, invoice.customerId)
+          : null;
         const lines: any[] = [];
         if (input.paymentMethod === 'SPLIT') {
           const cashShare = input.cashAmount !== undefined
@@ -347,6 +356,8 @@ export class InvoicingService {
           debit: new Decimal(0),
           credit: deltaPaid,
           description: `AR settlement for ${invoice.invoiceNumber}`,
+          partyId: partyCtx?.partyId,
+          partyLedgerId: partyCtx?.partyLedgerId,
         });
 
         const je = await JournalService.postEntry(
@@ -361,6 +372,19 @@ export class InvoicingService {
           tx
         );
         paymentJournalNumber = je.entryNumber;
+
+        if (partyCtx) {
+          await tx.receiptAllocation.create({
+            data: {
+              companyId,
+              invoiceId: invoice.id,
+              journalEntryId: je.id,
+              amount: deltaPaid.toNumber(),
+              allocationDate: new Date(),
+              notes: `Invoice payment collected (${invoice.invoiceNumber})`,
+            },
+          });
+        }
       }
 
       const updated = await tx.invoice.update({
@@ -535,7 +559,9 @@ export class InvoicingService {
         companyId,
         invoiceNumber: bill.billNumber,
         invoiceType: 'PURCHASES',
-        categoryLabel: 'Purchases / Supplier Bill',
+        categoryLabel: bill.notes?.includes('Inventory Stock Purchase')
+          ? 'Purchases / Stock'
+          : 'Purchases / Supplier Bill',
         partyName: bill.supplier.name,
         customer: { id: bill.supplierId, name: bill.supplier.name },
         issueDate: bill.billDate,
@@ -643,19 +669,23 @@ export class InvoicingService {
   // =========================================================================
 
   static async createCustomer(companyId: string, input: CreateCustomerInput) {
-    return rawPrisma.customer.create({
-      data: {
-        companyId,
-        name: input.name,
-        category: input.category ?? 'CUSTOMER',
-        email: input.email || undefined,
-        phone: input.phone || undefined,
-        crNumber: input.crNumber || undefined,
-        vatNumber: input.vatNumber || undefined,
-        address: input.address || undefined,
-        notes: input.notes || undefined,
-        payablesBalance: input.payablesBalance ?? 0,
-      },
+    return rawPrisma.$transaction(async (tx) => {
+      const customer = await tx.customer.create({
+        data: {
+          companyId,
+          name: input.name,
+          category: input.category ?? 'CUSTOMER',
+          email: input.email || undefined,
+          phone: input.phone || undefined,
+          crNumber: input.crNumber || undefined,
+          vatNumber: input.vatNumber || undefined,
+          address: input.address || undefined,
+          notes: input.notes || undefined,
+          payablesBalance: input.payablesBalance ?? 0,
+        },
+      });
+      await PartiesService.ensurePartyForCustomerIdInTx(tx, companyId, customer.id);
+      return tx.customer.findUniqueOrThrow({ where: { id: customer.id } });
     });
   }
 
@@ -663,19 +693,41 @@ export class InvoicingService {
     const existing = await rawPrisma.customer.findFirst({ where: { id: customerId, companyId } });
     if (!existing) throw new NotFoundError('Customer', customerId);
 
-    return rawPrisma.customer.update({
-      where: { id: customerId },
-      data: {
-        ...(input.name !== undefined ? { name: input.name } : {}),
-        ...(input.category !== undefined ? { category: input.category } : {}),
-        ...(input.email !== undefined ? { email: input.email || null } : {}),
-        ...(input.phone !== undefined ? { phone: input.phone || null } : {}),
-        ...(input.crNumber !== undefined ? { crNumber: input.crNumber || null } : {}),
-        ...(input.vatNumber !== undefined ? { vatNumber: input.vatNumber || null } : {}),
-        ...(input.address !== undefined ? { address: input.address || null } : {}),
-        ...(input.notes !== undefined ? { notes: input.notes || null } : {}),
-        ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
-      },
+    return rawPrisma.$transaction(async (tx) => {
+      const updated = await tx.customer.update({
+        where: { id: customerId },
+        data: {
+          ...(input.name !== undefined ? { name: input.name } : {}),
+          ...(input.category !== undefined ? { category: input.category } : {}),
+          ...(input.email !== undefined ? { email: input.email || null } : {}),
+          ...(input.phone !== undefined ? { phone: input.phone || null } : {}),
+          ...(input.crNumber !== undefined ? { crNumber: input.crNumber || null } : {}),
+          ...(input.vatNumber !== undefined ? { vatNumber: input.vatNumber || null } : {}),
+          ...(input.address !== undefined ? { address: input.address || null } : {}),
+          ...(input.notes !== undefined ? { notes: input.notes || null } : {}),
+          ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
+        },
+      });
+      if (updated.partyId) {
+        await tx.party.update({
+          where: { id: updated.partyId },
+          data: {
+            ...(input.name !== undefined ? { name: input.name } : {}),
+            ...(input.category !== undefined
+              ? { partyType: input.category === 'CORPORATE' ? 'COMPANY' : 'INDIVIDUAL' }
+              : {}),
+            ...(input.email !== undefined ? { email: input.email || null } : {}),
+            ...(input.phone !== undefined ? { phone: input.phone || null } : {}),
+            ...(input.crNumber !== undefined ? { crNumber: input.crNumber || null } : {}),
+            ...(input.vatNumber !== undefined ? { vatNumber: input.vatNumber || null } : {}),
+            ...(input.address !== undefined ? { address: input.address || null } : {}),
+            ...(input.notes !== undefined ? { notes: input.notes || null } : {}),
+            ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
+          },
+        });
+      }
+      await PartiesService.ensurePartyForCustomerIdInTx(tx, companyId, updated.id);
+      return tx.customer.findUniqueOrThrow({ where: { id: updated.id } });
     });
   }
 
@@ -847,6 +899,7 @@ export class InvoicingService {
           },
         });
 
+        const partyCtx = await PartiesService.ensurePartyForCustomerIdInTx(tx, companyId, customer.id);
         const je = await JournalService.postEntry(
           {
             companyId,
@@ -855,7 +908,7 @@ export class InvoicingService {
             referenceType: 'CUSTOMER_TAB',
             referenceId: invoice.id,
             lines: [
-              { accountCode: '1200', debit: amtDec, credit: new Decimal(0), description: descBase },
+              { accountCode: '1200', debit: amtDec, credit: new Decimal(0), description: descBase, partyId: partyCtx.partyId, partyLedgerId: partyCtx.partyLedgerId },
               { accountCode: '4010', debit: new Decimal(0), credit: amtDec, description: descBase },
             ],
           },
@@ -865,6 +918,7 @@ export class InvoicingService {
       }
 
       if (input.action === 'COLLECT_PAYMENT') {
+        const partyCtx = await PartiesService.ensurePartyForCustomerIdInTx(tx, companyId, customer.id);
         // Apply received payment across oldest unpaid invoices FIFO
         const unpaid = await tx.invoice.findMany({
           where: {
@@ -875,6 +929,7 @@ export class InvoicingService {
           orderBy: { issueDate: 'asc' },
         });
 
+        const appliedInvoices: { invoiceId: string; amount: number }[] = [];
         let remaining = amtDec;
         for (const inv of unpaid) {
           if (remaining.lte(0)) break;
@@ -890,6 +945,7 @@ export class InvoicingService {
             where: { id: inv.id },
             data: { amountPaid: nextPaid.toNumber(), status: nextStatus },
           });
+          appliedInvoices.push({ invoiceId: inv.id, amount: BHDDecimal.roundBHD(apply).toNumber() });
           remaining = remaining.sub(apply);
         }
 
@@ -902,15 +958,29 @@ export class InvoicingService {
             referenceId: customer.id,
             lines: [
               { accountCode: cashOrBankCode, debit: amtDec, credit: new Decimal(0), description: descBase },
-              { accountCode: '1200', debit: new Decimal(0), credit: amtDec, description: descBase },
+              { accountCode: '1200', debit: new Decimal(0), credit: amtDec, description: descBase, partyId: partyCtx.partyId, partyLedgerId: partyCtx.partyLedgerId },
             ],
           },
           tx
         );
+        for (const alloc of appliedInvoices) {
+          await tx.receiptAllocation.create({
+            data: {
+              companyId,
+              invoiceId: alloc.invoiceId,
+              journalEntryId: je.id,
+              amount: alloc.amount,
+              allocationDate: new Date(),
+              notes: `Tab payment collection (${descBase})`,
+            },
+          });
+        }
         return { action: input.action, collected: amtDec.toNumber(), journalEntryNumber: je.entryNumber };
       }
 
       if (input.action === 'ADD_PAYABLE') {
+        const partyCtx = await PartiesService.ensurePartyForCustomerIdInTx(tx, companyId, customer.id);
+        await PartiesService.syncRolesAndLedgersInTx(tx, companyId, partyCtx.partyId, { ensureSupplier: true });
         let otherAcc = await tx.account.findUnique({ where: { companyId_code: { companyId, code: '6090' } } });
         if (!otherAcc) {
           otherAcc = await tx.account.create({
@@ -937,7 +1007,7 @@ export class InvoicingService {
             referenceId: customer.id,
             lines: [
               { accountCode: '6090', debit: amtDec, credit: new Decimal(0), description: descBase },
-              { accountCode: '2010', debit: new Decimal(0), credit: amtDec, description: descBase },
+              { accountCode: '2010', debit: new Decimal(0), credit: amtDec, description: descBase, partyId: partyCtx.partyId },
             ],
           },
           tx
@@ -946,6 +1016,8 @@ export class InvoicingService {
       }
 
       // SETTLE_PAYABLE
+      const partyCtx = await PartiesService.ensurePartyForCustomerIdInTx(tx, companyId, customer.id);
+      await PartiesService.syncRolesAndLedgersInTx(tx, companyId, partyCtx.partyId, { ensureSupplier: true });
       const currentPayable = new Decimal(customer.payablesBalance.toString());
       if (amtDec.gt(currentPayable)) {
         throw new BadRequestError(
@@ -965,7 +1037,7 @@ export class InvoicingService {
           referenceType: 'CUSTOMER_PAYABLE_SETTLED',
           referenceId: customer.id,
           lines: [
-            { accountCode: '2010', debit: amtDec, credit: new Decimal(0), description: descBase },
+            { accountCode: '2010', debit: amtDec, credit: new Decimal(0), description: descBase, partyId: partyCtx.partyId },
             { accountCode: cashOrBankCode, debit: new Decimal(0), credit: amtDec, description: descBase },
           ],
         },
@@ -1012,6 +1084,10 @@ export class InvoicingService {
       const amountPaid = new Decimal(invoice.amountPaid.toString());
       const reason = input?.reason;
 
+      const partyCtx = invoice.customerId
+        ? await PartiesService.ensurePartyForCustomerIdInTx(tx, companyId, invoice.customerId)
+        : null;
+
       // 1. Reversing Journal Entry for Invoice Creation:
       // DR 4010 (Sales Revenue), DR 2100 (VAT Output), CR 1200 (Accounts Receivable)
       const reversalLines: any[] = [];
@@ -1036,6 +1112,8 @@ export class InvoicingService {
         debit: new Decimal(0),
         credit: total,
         description: `AR write-off for cancelled invoice ${invoice.invoiceNumber}`,
+        partyId: partyCtx?.partyId,
+        partyLedgerId: partyCtx?.partyLedgerId,
       });
 
       const invReversalJe = await JournalService.postEntry(
@@ -1060,9 +1138,23 @@ export class InvoicingService {
           invoice.id,
           invoice.invoiceNumber,
           amountPaid,
-          `Payment refund/reversal for cancelled invoice ${invoice.invoiceNumber}`
+          `Payment refund/reversal for cancelled invoice ${invoice.invoiceNumber}`,
+          partyCtx?.partyId,
+          partyCtx?.partyLedgerId
         );
         paymentReversalJeNumber = payJe.entryNumber;
+        if (partyCtx) {
+          await tx.receiptAllocation.create({
+            data: {
+              companyId,
+              invoiceId: invoice.id,
+              journalEntryId: payJe.id,
+              amount: amountPaid.neg().toNumber(),
+              allocationDate: new Date(),
+              notes: `Reversal on invoice cancellation (${invoice.invoiceNumber})`,
+            },
+          });
+        }
       }
 
       // 3. Restore inventory for any products attached to invoice lines
@@ -1151,6 +1243,10 @@ export class InvoicingService {
       const prevPaid = new Decimal(existing.amountPaid.toString());
       let amountPaid = prevPaid;
 
+      const activePartyCtx = newCustomerId
+        ? await PartiesService.ensurePartyForCustomerIdInTx(tx, companyId, newCustomerId)
+        : null;
+
       // If user selected reversePayments:
       let paymentReversalJeNumber: string | null = null;
       if (input.reversePayments && prevPaid.gt(0)) {
@@ -1161,9 +1257,23 @@ export class InvoicingService {
           existing.id,
           existing.invoiceNumber,
           prevPaid,
-          `Payment reversed during invoice ${existing.invoiceNumber} modification`
+          `Payment reversed during invoice ${existing.invoiceNumber} modification`,
+          activePartyCtx?.partyId,
+          activePartyCtx?.partyLedgerId
         );
         paymentReversalJeNumber = payJe.entryNumber;
+        if (activePartyCtx) {
+          await tx.receiptAllocation.create({
+            data: {
+              companyId,
+              invoiceId: existing.id,
+              journalEntryId: payJe.id,
+              amount: prevPaid.neg().toNumber(),
+              allocationDate: new Date(),
+              notes: `Payment reversed on invoice edit (${existing.invoiceNumber})`,
+            },
+          });
+        }
         amountPaid = new Decimal(0);
       }
 
@@ -1233,7 +1343,7 @@ export class InvoicingService {
         if (!deltaTotal.isZero()) {
           const adjLines: any[] = [];
           if (deltaTotal.gt(0)) {
-            adjLines.push({ accountCode: '1200', debit: deltaTotal, credit: new Decimal(0), description: `AR increase for edited ${existing.invoiceNumber}` });
+            adjLines.push({ accountCode: '1200', debit: deltaTotal, credit: new Decimal(0), description: `AR increase for edited ${existing.invoiceNumber}`, partyId: activePartyCtx?.partyId, partyLedgerId: activePartyCtx?.partyLedgerId });
             if (deltaSub.gt(0)) adjLines.push({ accountCode: '4010', debit: new Decimal(0), credit: deltaSub, description: `Revenue increase for edited ${existing.invoiceNumber}` });
             if (deltaTax.gt(0)) adjLines.push({ accountCode: '2100', debit: new Decimal(0), credit: deltaTax, description: `VAT output increase for edited ${existing.invoiceNumber}` });
           } else {
@@ -1242,7 +1352,7 @@ export class InvoicingService {
             const absTax = deltaTax.abs();
             if (absSub.gt(0)) adjLines.push({ accountCode: '4010', debit: absSub, credit: new Decimal(0), description: `Revenue reduction for edited ${existing.invoiceNumber}` });
             if (absTax.gt(0)) adjLines.push({ accountCode: '2100', debit: absTax, credit: new Decimal(0), description: `VAT reduction for edited ${existing.invoiceNumber}` });
-            adjLines.push({ accountCode: '1200', debit: new Decimal(0), credit: absTotal, description: `AR reduction for edited ${existing.invoiceNumber}` });
+            adjLines.push({ accountCode: '1200', debit: new Decimal(0), credit: absTotal, description: `AR reduction for edited ${existing.invoiceNumber}`, partyId: activePartyCtx?.partyId, partyLedgerId: activePartyCtx?.partyLedgerId });
           }
 
           await JournalService.postEntry(
@@ -1326,7 +1436,9 @@ export class InvoicingService {
     invoiceId: string,
     invoiceNumber: string,
     amountToReverse: Decimal,
-    description: string
+    description: string,
+    partyId?: string,
+    partyLedgerId?: string
   ) {
     const paymentJes = await tx.journalEntry.findMany({
       where: {
@@ -1366,6 +1478,8 @@ export class InvoicingService {
         debit: amountToReverse,
         credit: new Decimal(0),
         description: `AR restore for payment reversal on ${invoiceNumber}`,
+        partyId,
+        partyLedgerId,
       },
     ];
     if (cashReversal.gt(0)) {
@@ -1426,6 +1540,10 @@ export class InvoicingService {
         throw new BadRequestError(`Invoice ${existing.invoiceNumber} has no recorded payments to revert.`);
       }
 
+      const partyCtx = existing.customerId
+        ? await PartiesService.ensurePartyForCustomerIdInTx(tx, companyId, existing.customerId)
+        : null;
+
       const payJe = await InvoicingService.postInvoicePaymentReversalJournal(
         tx,
         companyId,
@@ -1433,8 +1551,23 @@ export class InvoicingService {
         existing.id,
         existing.invoiceNumber,
         prevPaid,
-        `Reverted payment for invoice ${existing.invoiceNumber}${reason ? `: ${reason}` : ''}`
+        `Reverted payment for invoice ${existing.invoiceNumber}${reason ? `: ${reason}` : ''}`,
+        partyCtx?.partyId,
+        partyCtx?.partyLedgerId
       );
+
+      if (partyCtx) {
+        await tx.receiptAllocation.create({
+          data: {
+            companyId,
+            invoiceId: existing.id,
+            journalEntryId: payJe.id,
+            amount: prevPaid.neg().toNumber(),
+            allocationDate: new Date(),
+            notes: `Payment reverted (${existing.invoiceNumber})`,
+          },
+        });
+      }
 
       const credited = new Decimal((existing.creditedAmount ?? 0).toString());
       const nextStatus = credited.gt(0) ? 'PARTIALLY_PAID' : 'ISSUED';
@@ -1683,5 +1816,52 @@ export class InvoicingService {
       closingBalance: BHDDecimal.roundBHD(runningBalance).toNumber(),
       transactions,
     };
+  }
+
+  /**
+   * Explicitly sets or updates an invoice due date (especially for legacy NO_DUE_DATE invoices)
+   * without touching monetary totals or GL journal entries.
+   */
+  static async setInvoiceDueDate(
+    companyId: string,
+    userId: string,
+    invoiceId: string,
+    dueDate: Date,
+    paymentTerms?: string
+  ) {
+    return rawPrisma.$transaction(async (tx) => {
+      const existing = await tx.invoice.findFirst({ where: { id: invoiceId, companyId } });
+      if (!existing) throw new NotFoundError('Invoice', invoiceId);
+      if (existing.status === 'CANCELLED') {
+        throw new BadRequestError(`Cancelled invoice ${existing.invoiceNumber} cannot be modified.`);
+      }
+
+      const nextTerms =
+        paymentTerms && paymentTerms.trim().length > 0
+          ? paymentTerms.trim()
+          : existing.paymentTerms === 'NO_DUE_DATE'
+            ? 'Custom Due Date'
+            : existing.paymentTerms;
+
+      const updated = await tx.invoice.update({
+        where: { id: invoiceId },
+        data: { dueDate, paymentTerms: nextTerms },
+        include: { customer: true, lines: true },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          companyId,
+          userId,
+          action: 'INVOICE_DUE_DATE_UPDATED',
+          entityType: 'Invoice',
+          entityId: invoiceId,
+          previousState: { dueDate: existing.dueDate, paymentTerms: existing.paymentTerms },
+          newState: { dueDate: updated.dueDate, paymentTerms: updated.paymentTerms },
+        },
+      });
+
+      return updated;
+    });
   }
 }
