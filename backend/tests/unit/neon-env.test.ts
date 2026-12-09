@@ -24,7 +24,7 @@ describe('Neon Environment & Prisma Datasource Configuration', () => {
       expect(resolvePrismaDatasourceUrl('   ')).toBeUndefined();
     });
 
-    it('appends pgbouncer=true and connect_timeout=15 for Neon -pooler hostnames', () => {
+    it('appends pgbouncer=true, connect_timeout=30, and pool_timeout=30 for Neon -pooler hostnames', () => {
       const pooled =
         'postgresql://neondb_owner:pass@ep-cool-host-pooler.c-2.eu-west-2.aws.neon.tech/neondb?sslmode=require';
       const resolved = new URL(resolvePrismaDatasourceUrl(pooled)!);
@@ -32,7 +32,8 @@ describe('Neon Environment & Prisma Datasource Configuration', () => {
       expect(resolved.hostname).toContain('-pooler');
       expect(resolved.searchParams.get('sslmode')).toBe('require');
       expect(resolved.searchParams.get('pgbouncer')).toBe('true');
-      expect(resolved.searchParams.get('connect_timeout')).toBe('15');
+      expect(resolved.searchParams.get('connect_timeout')).toBe('30');
+      expect(resolved.searchParams.get('pool_timeout')).toBe('30');
     });
 
     it('preserves explicit pgbouncer and connect_timeout query parameters', () => {
